@@ -832,7 +832,15 @@ const DICT = {
     lv_blur_active: 'Mờ tầng chọn',
     lv_solo_active: 'Chỉ tầng chọn',
     lv_blur_btn_tip: 'Chạm để làm mờ / bỏ mờ tầng (X-Ray xuyên sàn)',
-    lv_vis_btn_tip: 'Bật / Tắt hiển thị tầng'
+    lv_vis_btn_tip: 'Bật / Tắt hiển thị tầng',
+    scope_by_level: 'Theo tầng',
+    scope_by_workshop: 'Theo xưởng',
+    workshop_prefix: 'Xưởng',
+    workshop_short_tag: 'X{n}',
+    add_workshop: 'Vẽ xưởng mới',
+    unmerge_slab: 'Tách gộp',
+    ws_unmerged_toast: 'Đã tách mặt bằng thành xưởng độc lập',
+    ws_picker_hint: 'Rê chuột lên từng xưởng để chọn · Nhấp để thao tác riêng xưởng · Esc đóng'
   },
 
   zh: {
@@ -1647,7 +1655,15 @@ const DICT = {
     lv_blur_active: '虚化当前层',
     lv_solo_active: '仅当前层',
     lv_blur_btn_tip: '点击切换该层透视虚化 (X-Ray)',
-    lv_vis_btn_tip: '显示 / 隐藏该楼层'
+    lv_vis_btn_tip: '显示 / 隐藏该楼层',
+    scope_by_level: '按楼层',
+    scope_by_workshop: '按车间',
+    workshop_prefix: '车间',
+    workshop_short_tag: '车{n}',
+    add_workshop: '新建车间',
+    unmerge_slab: '拆分合并',
+    ws_unmerged_toast: '已拆分为独立车间楼板',
+    ws_picker_hint: '悬停车间高亮 · 点击单独进入并操作该车间 · Esc 关闭'
   },
 
   en: {
@@ -2462,7 +2478,15 @@ const DICT = {
     lv_blur_active: 'Blur Selected',
     lv_solo_active: 'Solo Selected',
     lv_blur_btn_tip: 'Toggle translucent X-Ray blur on this floor',
-    lv_vis_btn_tip: 'Show / Hide this floor'
+    lv_vis_btn_tip: 'Show / Hide this floor',
+    scope_by_level: 'By Floor',
+    scope_by_workshop: 'By Workshop',
+    workshop_prefix: 'Workshop',
+    workshop_short_tag: 'W{n}',
+    add_workshop: 'Draw Workshop',
+    unmerge_slab: 'Unmerge',
+    ws_unmerged_toast: 'Split into an independent workshop slab',
+    ws_picker_hint: 'Hover workshop to highlight · Click to isolate & edit workshop · Esc to close'
   }
 };
 

@@ -255,7 +255,7 @@ function partAtPointer(clientX, clientY) {
   for (const h of hits) {
     const id = h.object?.userData?.partId;
     const p = store.factory.parts.find(x => x.id === id);
-    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+    if (p && store.isPartInteractive(p)) return p;
   }
   return null;
 }
@@ -272,7 +272,7 @@ function slabAtPointer(clientX, clientY) {
   for (const h of hits) {
     const sid = h.object?.userData?.slabId;
     const s = (store.factory.slabs || []).find(x => x.id === sid);
-    if (s && store.isLevelInteractive(s.levelId || 'lv-1')) return s;
+    if (s && store.isSlabInteractive(s)) return s;
   }
   return null;
 }
@@ -289,7 +289,7 @@ function markingAtPointer(clientX, clientY) {
   for (const h of hits) {
     const mid = h.object?.userData?.markingId;
     const m = (store.factory.floorMarkings || []).find(x => x.id === mid);
-    if (m && store.isLevelInteractive(m.levelId || 'lv-1')) return m;
+    if (m && store.isMarkingInteractive(m)) return m;
   }
   return null;
 }
@@ -306,7 +306,7 @@ function aisleAtPointer(clientX, clientY) {
   for (const h of hits) {
     const pid = h.object?.userData?.pathId;
     const p = (store.factory.paths || []).find(x => x.id === pid);
-    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+    if (p && store.isPathInteractive(p)) return p;
   }
   return null;
 }
@@ -323,7 +323,7 @@ function wallAtPointer(clientX, clientY) {
   for (const h of hits) {
     const pid = h.object?.userData?.pathId;
     const p = (store.factory.paths || []).find(x => x.id === pid);
-    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+    if (p && store.isPathInteractive(p)) return p;
   }
   return null;
 }
@@ -2278,7 +2278,7 @@ function updateRectPreview3D(p1, p2, altBypass = false) {
   let d = Math.max(250, maxY - minY);
   let willMerge = false;
 
-  if (!altBypass && (buildTool === 'zone_5s' || buildTool === 'slab')) {
+  if (!altBypass && (buildTool === 'zone_5s' || buildTool === 'slab' || buildTool === 'room')) {
     const mType = document.getElementById('sel5sType')?.value || 'yellow_zone';
     const surf = document.getElementById('selFloorSurface')?.value || 'tile';
     const snapped = store.snapRectToNeighbors(
@@ -2289,7 +2289,7 @@ function updateRectPreview3D(p1, p2, altBypass = false) {
     );
     minX = snapped.x;
     minY = snapped.y;
-    willMerge = snapped.willMerge;
+    willMerge = buildTool === 'zone_5s' ? snapped.willMerge : false;
     scene3d.setAlignmentGuides(snapped.guides, store.getLevelElevationMm(store.activeLevelId));
   } else {
     scene3d.setAlignmentGuides([]);
@@ -2376,7 +2376,7 @@ function commitSlabOrRoom(p1, p2, altBypass = false) {
   }
 
   const cfg = currentFloorSpecFromUI(false);
-  if (!altBypass && buildTool === 'slab') {
+  if (!altBypass && (buildTool === 'slab' || buildTool === 'room')) {
     const snapped = store.snapRectToNeighbors(
       { levelId: store.activeLevelId, x, y, w, d, surface: cfg.surface },
       'slab',
@@ -2393,9 +2393,7 @@ function commitSlabOrRoom(p1, p2, altBypass = false) {
     x, y, w, d,
     ...cfg
   });
-  const mergedSlabN = (!altBypass && buildTool === 'slab')
-    ? store.mergeSlabWithNeighbors(slab.id, false, false)
-    : 0;
+  const mergedSlabN = 0;
 
   if (buildTool === 'room') {
     const wallHM = Math.max(0.5, Math.min(15, parseFloat(document.getElementById('inpWallHeightM')?.value) || ((lv?.height || 3600) / 1000)));
@@ -2548,6 +2546,14 @@ function syncBuildBarToSlab(slab) {
   if (inpSW && document.activeElement !== inpSW) inpSW.value = (slab.w / 1000).toFixed(2).replace(/\.?0+$/, '');
   if (inpSD && document.activeElement !== inpSD) inpSD.value = (slab.d / 1000).toFixed(2).replace(/\.?0+$/, '');
   if (inpSFL && document.activeElement !== inpSFL) inpSFL.value = slab.floorLabel || '';
+  const btnUnmerge = document.getElementById('btnUnmergeEditSlab');
+  if (btnUnmerge) {
+    const hasSharedWs = Boolean(
+      slab.workshopId &&
+      (store.factory.slabs || []).some(other => other && other.id !== slab.id && other.workshopId === slab.workshopId)
+    );
+    btnUnmerge.classList.toggle('hidden', !hasSharedWs);
+  }
   if (tileWrap && surfSel) tileWrap.classList.toggle('hidden', surfSel.value !== 'tile');
   syncBuildBarVisibility();
 }
@@ -4100,93 +4106,39 @@ function clearCrossFloorSelection() {
   hideSelToolbar();
 }
 
-function hideFloorStackCallout() {
-  document.getElementById('floorStackCallout')?.classList.add('hidden');
+function hideFloorStackCallout() {}
+function updateFloorStackCallout() {}
+
+function formatWorkshopDisplayName(ws, multiLevel = false) {
+  if (!ws) return `${t('workshop_prefix')} 1`;
+  const baseName = ws.customName || `${t('workshop_prefix')} ${ws.indexOnLevel}`;
+  if (!multiLevel) return baseName;
+  return `${formatLevelShortTag(ws.levelIndex)} · ${baseName}`;
 }
 
-function updateFloorStackCallout(hitTarget, clientX = null, clientY = null) {
-  const card = document.getElementById('floorStackCallout');
-  if (!card) return;
-  if (!hitTarget || !store.floorPickerOpen) {
-    card.classList.add('hidden');
-    return;
-  }
-  const fscTag = document.getElementById('fscTag');
-  const fscElev = document.getElementById('fscElev');
-  const fscTitle = document.getElementById('fscTitle');
-  const fscStats = document.getElementById('fscStats');
-  const fscCta = document.getElementById('fscCta');
-
-  let anchorX = clientX ?? window.innerWidth * 0.5;
-  let anchorY = clientY ?? window.innerHeight * 0.4;
-
-  if (hitTarget.kind === 'add_level') {
-    card.classList.add('add-mode');
-    const nextElevM = fmtM(hitTarget.nextElevMm || 4500);
-    const nextIdx = (store.factory.levels?.length || 1) + 1;
-    if (fscTag) fscTag.textContent = `+ ${formatLevelShortTag(nextIdx)}`;
-    if (fscElev) fscElev.textContent = `+${nextElevM}m`;
-    if (fscTitle) fscTitle.textContent = t('lv_add_coaxial_title');
-    if (fscStats) fscStats.innerHTML = `<span class="fsc-stat-chip">${t('lv_story_height')}: +${fmtM(hitTarget.stepMm || 4500)}m</span>`;
-    if (fscCta) fscCta.textContent = t('lv_add_coaxial_sub');
-
-    const bf = scene3d._computeBuildingFootprintMm?.();
-    if (bf && scene3d.projectMmToScreen) {
-      const visMm = (hitTarget.nextElevMm || 4500) + Math.round((store.factory.levels?.length || 1) * 4800 * (store.explodeProgress || 1));
-      const prj = scene3d.projectMmToScreen(bf.maxX, bf.cy, visMm);
-      if (prj.visible) {
-        anchorX = prj.x + 18;
-        anchorY = prj.y - 36;
-      }
-    }
-  } else if (hitTarget.kind === 'level') {
-    card.classList.remove('add-mode');
-    const sum = scene3d.getFloorPickerSummary?.(hitTarget.levelId);
-    if (!sum) {
-      card.classList.add('hidden');
-      return;
-    }
-    const dispName = localizeLevelName(sum.level.name);
-    if (fscTag) fscTag.textContent = formatLevelShortTag(sum.index);
-    if (fscElev) fscElev.textContent = `+${fmtM(sum.elevationMm)}m`;
-    if (fscTitle) fscTitle.textContent = dispName;
-    if (fscStats) {
-      fscStats.innerHTML = [
-        `<span class="fsc-stat-chip">${t('lv_lines_cnt', { n: sum.lineCount })}</span>`,
-        `<span class="fsc-stat-chip">${t('lv_equip_cnt', { n: sum.equipCount })}</span>`,
-        `<span class="fsc-stat-chip">${t('lv_op_cnt', { n: sum.opCount })}</span>`
-      ].join('');
-    }
-    if (fscCta) fscCta.textContent = `↳ ${t('lv_click_to_enter')}`;
-
-    if (sum.boundsMm && scene3d.projectMmToScreen) {
-      const visMm = store.getLevelElevationMm(sum.levelId);
-      const prj = scene3d.projectMmToScreen(sum.boundsMm.maxX, sum.boundsMm.cy, visMm);
-      if (prj.visible) {
-        anchorX = prj.x + 18;
-        anchorY = prj.y - 38;
-      }
-    }
-  }
-
-  card.classList.remove('hidden');
-  const cw = card.offsetWidth || 248;
-  const ch = card.offsetHeight || 108;
-  const clampedX = Math.max(76, Math.min(window.innerWidth - cw - 16, Math.round(anchorX)));
-  const clampedY = Math.max(70, Math.min(window.innerHeight - ch - 20, Math.round(anchorY)));
-  card.style.left = `${clampedX}px`;
-  card.style.top = `${clampedY}px`;
+function formatWorkshopBadgeTag(ws, multiLevel = false) {
+  if (!ws) return t('workshop_short_tag', { n: 1 });
+  const wTag = t('workshop_short_tag', { n: ws.indexOnLevel });
+  return multiLevel ? `${formatLevelShortTag(ws.levelIndex)}·${wTag}` : wTag;
 }
 
 function syncLevelContextPill() {
   const btnLv = document.getElementById('btnLevelToggle');
   if (btnLv) {
     btnLv.classList.toggle('picker-open', Boolean(store.floorPickerOpen));
-    const activeLv = store.getActiveLevel();
-    const actMode = activeLv ? store.getUnexplodedLevelDisplayMode(activeLv.id) : 'full';
-    btnLv.classList.toggle('active-ghost', actMode === 'ghost');
+    let isGhost = false;
+    if (store.spatialScopeMode === 'workshop') {
+      const actWs = store.getActiveWorkshop();
+      isGhost = Boolean(actWs && store.getUnexplodedWorkshopDisplayMode(actWs.id) === 'ghost');
+    } else {
+      const activeLv = store.getActiveLevel();
+      isGhost = Boolean(activeLv && store.getUnexplodedLevelDisplayMode(activeLv.id) === 'ghost');
+    }
+    btnLv.classList.toggle('active-ghost', isGhost);
   }
 }
+
+let editingWorkshopId = null;
 
 function openFloorStackPicker3D() {
   if (workspaceMode === 'present') return;
@@ -4198,6 +4150,7 @@ function openFloorStackPicker3D() {
   store.floorPickerOpen = true;
   store._explodedLevels = false;
   editingLevelId = null;
+  editingWorkshopId = null;
   store.emit('visibility');
   renderLevelsBar();
   document.getElementById('levelBar')?.classList.remove('hidden');
@@ -4206,46 +4159,78 @@ function openFloorStackPicker3D() {
 
   scene3d.flyToFloorStackOverview?.(460);
   scene3d.animateExplodeProgress?.(1.0, 400);
-  hint(t('lv_picker_hint'));
+  hint(store.spatialScopeMode === 'workshop' ? t('ws_picker_hint') : t('lv_picker_hint'));
 }
 
-function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null) {
-  const chosenId = targetLevelId || store.activeLevelId || store.factory.levels?.[0]?.id || 'lv-1';
+function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targetWorkshopId = null) {
+  const isWsMode = store.spatialScopeMode === 'workshop';
+  let chosenWs = null;
+  if (isWsMode) {
+    chosenWs = targetWorkshopId
+      ? store.getWorkshopById(targetWorkshopId)
+      : store.getActiveWorkshop();
+    if (chosenWs) {
+      const prevWsId = store.activeWorkshopId;
+      store.activeWorkshopId = chosenWs.id;
+      if (targetWorkshopId && store.workshopCustomFlags && !chosenWs.visible) {
+        for (const s of chosenWs.slabs) s.wsVisible = true;
+      }
+      if (chosenWs.id !== prevWsId) {
+        store.selectedIds.clear();
+        store.selectedSlabId = null;
+        store.selectedMarkingId = null;
+        store.selectedPathId = null;
+        hideSelToolbar();
+      }
+    }
+  }
+
+  const chosenId = chosenWs?.levelId || targetLevelId || store.activeLevelId || store.factory.levels?.[0]?.id || 'lv-1';
   const prevId = store.activeLevelId;
   store.activeLevelId = chosenId;
   if (chosenId !== prevId) {
     clearCrossFloorSelection();
   }
   const hasMulti = (store.factory.levels?.length || 1) > 1;
-  if (nextViewMode) {
-    store.applyLevelViewPreset(nextViewMode);
-  } else if (hasMulti && store.levelViewMode === 'all' && targetLevelId) {
-    store.levelViewMode = 'cutaway';
-  }
-  if (targetLevelId) {
-    const chosenLv = store.getLevelById(chosenId);
-    if (chosenLv && chosenLv.visible === false) {
-      chosenLv.visible = true;
+  if (!isWsMode) {
+    if (nextViewMode) {
+      store.applyLevelViewPreset(nextViewMode);
+    } else if (hasMulti && store.levelViewMode === 'all' && targetLevelId) {
+      store.levelViewMode = 'cutaway';
+    }
+    if (targetLevelId) {
+      const chosenLv = store.getLevelById(chosenId);
+      if (chosenLv && chosenLv.visible === false) {
+        chosenLv.visible = true;
+      }
     }
   }
 
   editingLevelId = null;
-  hideFloorStackCallout();
+  editingWorkshopId = null;
   scene3d.setFloorPickerHover?.(null);
   document.getElementById('levelBar')?.classList.add('hidden');
   document.getElementById('btnLevelToggle')?.classList.remove('active', 'picker-open');
   hint(null);
+
+  const flyToChosen = (dur) => {
+    if (isWsMode && chosenWs) {
+      scene3d.flyToWorkshopFocus?.(chosenWs.id, dur);
+    } else {
+      scene3d.flyToLevelFocus?.(chosenId, dur);
+    }
+  };
 
   if (!store.floorPickerOpen && (store.explodeProgress || 0) <= 0.005) {
     store._explodedLevels = false;
     syncGroundPlaneToActiveLevel();
     store.emit('visibility');
     renderLevelsBar();
-    scene3d.flyToLevelFocus?.(chosenId, 420);
+    flyToChosen(420);
     return;
   }
 
-  scene3d.flyToLevelFocus?.(chosenId, 440);
+  flyToChosen(440);
   scene3d.animateExplodeProgress?.(0.0, 360, () => {
     store.floorPickerOpen = false;
     store._explodedLevels = false;
@@ -4254,7 +4239,10 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null) {
     renderLevelsBar();
   });
 
-  if (targetLevelId) {
+  if (isWsMode && targetWorkshopId && chosenWs) {
+    const multiLv = (store.factory.levels?.length || 1) > 1;
+    toast(`${formatWorkshopDisplayName(chosenWs, multiLv)} (${fmtM(chosenWs.w)}×${fmtM(chosenWs.d)}m)`);
+  } else if (targetLevelId) {
     const lv = store.getLevelById(chosenId);
     const dispName = localizeLevelName(lv?.name || 'Tầng 1');
     const lvElev = Number(lv?.elevation || 0);
@@ -4278,6 +4266,45 @@ function toggleFloorStackPicker3D() {
 function renderLevelInlineEditor() {
   const box = document.getElementById('levelInlineEdit');
   if (!box) return;
+
+  if (store.spatialScopeMode === 'workshop') {
+    if (!editingWorkshopId) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const ws = store.getWorkshopById(editingWorkshopId);
+    if (!ws) {
+      editingWorkshopId = null;
+      box.classList.add('hidden');
+      return;
+    }
+    const curVal = ws.customName || `${t('workshop_prefix')} ${ws.indexOnLevel}`;
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div class="lie-row">
+        <input type="text" id="inpWsEditName" value="${String(curVal).replace(/"/g, '&quot;')}" placeholder="${t('rename')}" />
+      </div>
+      <div class="lie-actions">
+        <button type="button" class="lie-btn" id="btnWsEditCancel">${t('ie_ff_cancel')}</button>
+        <button type="button" class="lie-btn ok" id="btnWsEditSave">OK</button>
+      </div>
+    `;
+    box.querySelector('#btnWsEditCancel')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      editingWorkshopId = null;
+      renderLevelInlineEditor();
+    });
+    box.querySelector('#btnWsEditSave')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const newName = box.querySelector('#inpWsEditName')?.value?.trim() || '';
+      store.renameWorkshop(ws.id, newName);
+      editingWorkshopId = null;
+      renderLevelsBar();
+    });
+    return;
+  }
+
   if (!editingLevelId) {
     box.classList.add('hidden');
     box.innerHTML = '';
@@ -4335,11 +4362,122 @@ function renderLevelsBar() {
   const list = document.getElementById('levelList');
   if (!list) return;
   list.innerHTML = '';
+  const isWsMode = store.spatialScopeMode === 'workshop';
+  const scopeSw = document.getElementById('levelScopeSwitch');
+  if (scopeSw) {
+    scopeSw.querySelectorAll('[data-scope-mode]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.scopeMode === (isWsMode ? 'workshop' : 'level'));
+    });
+  }
+  const lblAddBtn = document.getElementById('lblAddSpatialBtn');
+  if (lblAddBtn) {
+    lblAddBtn.textContent = isWsMode ? t('add_workshop') : t('add_level');
+  }
+
   const levelsAsc = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
   const levelsDesc = [...levelsAsc].reverse();
-  const multi = levelsDesc.length > 1;
+  const multiLevel = levelsDesc.length > 1;
   const activeLv = store.getActiveLevel();
   const lblActive = document.getElementById('lblActiveLevel');
+
+  if (isWsMode) {
+    const workshopsAsc = store.getWorkshops();
+    const multiWs = workshopsAsc.length > 1;
+    const actWs = store.getActiveWorkshop();
+    if (lblActive) {
+      lblActive.textContent = actWs ? t('workshop_short_tag', { n: actWs.indexOnLevel }) : formatLevelShortTag(1);
+      const btnLv = document.getElementById('btnLevelToggle');
+      if (btnLv) {
+        const wsTitle = actWs ? formatWorkshopDisplayName(actWs, multiLevel) : localizeLevelName(activeLv?.name || 'Tầng 1');
+        btnLv.title = `${wsTitle} (${workshopsAsc.length} ${t('workshop_prefix')})`;
+        btnLv.classList.toggle('picker-open', Boolean(store.floorPickerOpen));
+      }
+    }
+
+    // Sắp xếp từ tầng cao xuống tầng thấp, trong cùng tầng giữ đúng thứ tự Xưởng 1, 2, 3...
+    const wsOrdered = [];
+    for (const lv of levelsDesc) {
+      for (const ws of workshopsAsc) {
+        if (ws.levelId === lv.id) wsOrdered.push(ws);
+      }
+    }
+
+    for (const ws of wsOrdered) {
+      const shortTag = formatWorkshopBadgeTag(ws, multiLevel);
+      const dispName = ws.customName || `${t('workshop_prefix')} ${ws.indexOnLevel}`;
+      const dispMode = store.getUnexplodedWorkshopDisplayMode(ws.id);
+      const isAct = actWs?.id === ws.id;
+
+      const row = document.createElement('div');
+      row.className = `lv-row-item${isAct ? ' is-active' : ''}${dispMode === 'ghost' ? ' is-ghost' : ''}${dispMode === 'hidden' ? ' is-hidden' : ''}`;
+
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `lv-btn ${isAct ? 'active' : ''}`;
+      b.innerHTML = `<span class="lv-tag-badge">${_escRes(shortTag)}</span><span class="lv-name-txt">${_escRes(dispName)}</span><small>${fmtM(ws.w)}×${fmtM(ws.d)}m</small>`;
+      b.addEventListener('pointerenter', () => {
+        if (store.floorPickerOpen) {
+          scene3d.setFloorPickerHover?.({ kind: 'workshop', workshopId: ws.id, levelId: ws.levelId });
+        }
+      });
+      b.addEventListener('pointerleave', () => {
+        if (store.floorPickerOpen) {
+          scene3d.setFloorPickerHover?.(null);
+        }
+      });
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeFloorStackPicker3D(ws.levelId, null, ws.id);
+      });
+      row.appendChild(b);
+
+      if (multiWs) {
+        const ghostBtn = document.createElement('button');
+        ghostBtn.type = 'button';
+        ghostBtn.className = `lv-icon-btn lv-ghost-btn${dispMode === 'ghost' ? ' on' : ''}`;
+        ghostBtn.title = t('lv_blur_btn_tip');
+        ghostBtn.dataset.wsGhost = ws.id;
+        ghostBtn.innerHTML = GHOST_XRAY_SVG;
+        ghostBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          store.toggleWorkshopGhost(ws.id);
+          renderLevelsBar();
+        });
+
+        const visBtn = document.createElement('button');
+        visBtn.type = 'button';
+        visBtn.className = `lv-icon-btn lv-vis-btn${dispMode !== 'hidden' ? ' on' : ''}`;
+        visBtn.title = t('lv_vis_btn_tip');
+        visBtn.dataset.wsVis = ws.id;
+        visBtn.innerHTML = dispMode === 'hidden' ? EYE_OFF_SVG : iconSvg('eye', 'ico xs');
+        visBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          store.toggleWorkshopVisible(ws.id);
+          renderLevelsBar();
+        });
+
+        row.append(ghostBtn, visBtn);
+      }
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'lv-edit-btn';
+      editBtn.title = t('rename');
+      editBtn.innerHTML = '✎';
+      editBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        editingWorkshopId = editingWorkshopId === ws.id ? null : ws.id;
+        renderLevelInlineEditor();
+      });
+      row.appendChild(editBtn);
+      list.appendChild(row);
+    }
+
+    renderLevelInlineEditor();
+    syncLevelContextPill();
+    return;
+  }
+
   if (lblActive) {
     const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
     lblActive.textContent = formatLevelShortTag(lvIdx);
@@ -4367,13 +4505,11 @@ function renderLevelsBar() {
     b.addEventListener('pointerenter', () => {
       if (store.floorPickerOpen) {
         scene3d.setFloorPickerHover?.({ kind: 'level', levelId: lv.id });
-        updateFloorStackCallout({ kind: 'level', levelId: lv.id });
       }
     });
     b.addEventListener('pointerleave', () => {
       if (store.floorPickerOpen) {
         scene3d.setFloorPickerHover?.(null);
-        hideFloorStackCallout();
       }
     });
     b.addEventListener('click', (ev) => {
@@ -4382,7 +4518,7 @@ function renderLevelsBar() {
     });
     row.appendChild(b);
 
-    if (multi) {
+    if (multiLevel) {
       const ghostBtn = document.createElement('button');
       ghostBtn.type = 'button';
       ghostBtn.className = `lv-icon-btn lv-ghost-btn${dispMode === 'ghost' ? ' on' : ''}`;
@@ -4433,8 +4569,36 @@ function renderLevelsBar() {
   syncLevelContextPill();
 }
 
+document.getElementById('levelScopeSwitch')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-scope-mode]');
+  if (!btn) return;
+  e.stopPropagation();
+  const nextMode = btn.dataset.scopeMode === 'workshop' ? 'workshop' : 'level';
+  if (store.spatialScopeMode === nextMode) return;
+  editingLevelId = null;
+  editingWorkshopId = null;
+  scene3d.setFloorPickerHover?.(null);
+  store.setSpatialScopeMode(nextMode);
+  syncGroundPlaneToActiveLevel();
+  renderLevelsBar();
+  if (store.floorPickerOpen) {
+    scene3d.flyToFloorStackOverview?.(420);
+    scene3d.animateExplodeProgress?.(1.0, 340);
+    hint(nextMode === 'workshop' ? t('ws_picker_hint') : t('lv_picker_hint'));
+  }
+});
+
 document.getElementById('btnAddLevel')?.addEventListener('click', (e) => {
   e.stopPropagation();
+  if (store.spatialScopeMode === 'workshop') {
+    closeFloorStackPicker3D(store.activeLevelId);
+    setWorkspaceMode('furnish');
+    layoutCfg.drawFloor = true;
+    syncLayoutPaneUI();
+    setBuildTool(layoutCfg.drawWall ? 'room' : 'slab');
+    toast(t('opt_floor_hint'));
+    return;
+  }
   const wasPicker = Boolean(store.floorPickerOpen);
   if (wasPicker) store.explodeProgress = 1;
   const lv = store.addCoaxialLevel({ activateNow: !wasPicker });
@@ -4658,9 +4822,19 @@ function initBuildToolbar() {
     if (n > 0) {
       const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
       syncBuildBarToSlab(s);
+      renderLevelsBar();
       toast(`🧲 ${t('merge')} (${n + 1})`);
     } else {
-      toast('Không có tấm sàn cùng loại nằm sát cạnh', true);
+      toast('Không có tấm sàn nằm sát cạnh để gộp', true);
+    }
+  });
+  document.getElementById('btnUnmergeEditSlab')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    if (store.unmergeSlabWorkshop(store.selectedSlabId, true)) {
+      const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+      syncBuildBarToSlab(s);
+      renderLevelsBar();
+      toast(t('ws_unmerged_toast'));
     }
   });
   document.getElementById('btnDeleteEditSlab')?.addEventListener('click', () => {
@@ -5634,7 +5808,7 @@ function commitMarqueeSelection(sx1, sy1, sx2, sy2, additive = false) {
 
   for (const p of store.factory.parts || []) {
     if (p.lineId === 'line-struct') continue;
-    if (store.getPartDisplayState(p) !== 'full' || !store.isLevelInteractive(p.levelId || 'lv-1')) continue;
+    if (store.getPartDisplayState(p) !== 'full' || !store.isPartInteractive(p)) continue;
     const lv = store.getLevelElevationMm(p.levelId || 'lv-1');
     const v = new THREE.Vector3(p.x * MM, (lv + (p.z || 0) + p.h * 0.5) * MM, p.y * MM);
     v.project(scene3d.camera);
@@ -5927,9 +6101,7 @@ window.addEventListener('pointermove', (e) => {
         nx = snapped.x;
         ny = snapped.y;
         scene3d.setAlignmentGuides(snapped.guides, visElev);
-        hint(snapped.willMerge
-          ? '🧲 Sát mép tấm sàn cùng loại — Thả chuột để tự GỘP chung! (Giữ Alt để không gộp)'
-          : `Kéo dời "${slab.name}" (${fmtM(slab.w)}×${fmtM(slab.d)}m)`);
+        hint(`Kéo dời "${slab.name}" (${fmtM(slab.w)}×${fmtM(slab.d)}m)`);
       } else {
         scene3d.setAlignmentGuides([]);
       }
@@ -6153,6 +6325,8 @@ window.addEventListener('pointerup', (e) => {
         renderLevelsBar();
         scene3d.flyToFloorStackOverview?.(400);
         toast(t('lv_added_toast', { name: localizeLevelName(lv.name), elev: fmtM(lv.elevation) }));
+      } else if (fpHit?.kind === 'workshop') {
+        closeFloorStackPicker3D(fpHit.levelId, null, fpHit.workshopId);
       } else if (fpHit?.kind === 'level') {
         closeFloorStackPicker3D(fpHit.levelId);
       }
@@ -6295,15 +6469,9 @@ window.addEventListener('pointerup', (e) => {
         syncBuildBarTo5s(fm, null);
       }
     } else if (r.kind === 'slab') {
-      if (!e.altKey) {
-        const n = store.mergeSlabWithNeighbors(r.id, false, false);
-        const slab = (store.factory.slabs || []).find(s => s.id === r.id);
-        syncBuildBarToSlab(slab);
-        if (n > 0 && slab) toast(`🧲 Đã gộp sàn thành ${slab.name}`);
-      } else {
-        const slab = (store.factory.slabs || []).find(s => s.id === r.id);
-        syncBuildBarToSlab(slab);
-      }
+      const slab = (store.factory.slabs || []).find(s => s.id === r.id);
+      syncBuildBarToSlab(slab);
+      renderLevelsBar();
     } else if (r.kind === 'path') {
       if (!e.altKey) {
         const n = store.mergePathWithNeighbors(r.id, 260, false);
@@ -6333,10 +6501,9 @@ window.addEventListener('pointerup', (e) => {
         syncBuildBarTo5s(fm, null);
         if (n > 0 && fm) toast(`🧲 Đã gộp chung vào ${fm.name} (${fmtM(fm.w)}×${fmtM(fm.d)}m)`);
       } else if (d.kind === 'slab') {
-        const n = store.mergeSlabWithNeighbors(d.id, false, false);
         const slab = (store.factory.slabs || []).find(s => s.id === d.id);
         syncBuildBarToSlab(slab);
-        if (n > 0 && slab) toast(`🧲 Đã gộp sàn thành ${slab.name}`);
+        renderLevelsBar();
       } else if (d.kind === 'path') {
         const n = store.mergePathWithNeighbors(d.id, 260, false);
         const pt = (store.factory.paths || []).find(p => p.id === d.id);

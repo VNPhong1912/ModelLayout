@@ -137,9 +137,13 @@
           <span id="lblActiveLevel" class="rail-lv-tag">T1</span>
         </button>
         <aside class="level-bar rail-pop glass-surface hidden" id="levelBar">
+          <div class="level-scope-switch" id="levelScopeSwitch" role="tablist">
+            <button type="button" class="lss-btn active" data-scope-mode="level" data-i18n="scope_by_level">Theo tầng</button>
+            <button type="button" class="lss-btn" data-scope-mode="workshop" data-i18n="scope_by_workshop">Theo xưởng</button>
+          </div>
           <div id="levelList" class="level-list"></div>
           <div id="levelInlineEdit" class="level-inline-edit hidden"></div>
-          <button type="button" id="btnAddLevel" class="level-act primary" data-i18n-title="lv_add_coaxial_title" title="Thêm tầng đồng trục"><i data-ico="plus"></i> <span data-i18n="add_level">Thêm tầng</span></button>
+          <button type="button" id="btnAddLevel" class="level-act primary" data-i18n-title="lv_add_coaxial_title" title="Thêm tầng đồng trục"><i data-ico="plus"></i> <span id="lblAddSpatialBtn" data-i18n="add_level">Thêm tầng</span></button>
         </aside>
       </div>
 
@@ -183,17 +187,6 @@
     <!-- KHỐI TỌA ĐỘ 3D VIEWCUBE TỐI GIẢN (Chỉ khối 3D nổi tự do · Bấm trực tiếp 6 mặt · Bật/tắt trong Cài đặt) -->
     <div id="viewCubeWidget" class="view-cube-widget"></div>
     <div id="fpsReticle" class="fps-reticle hidden" aria-hidden="true"></div>
-
-    <!-- THẺ THÔNG TIN NỔI 3D KHI RÊ CHUỘT TRÊN MẶT SÀN Ở CHẾ ĐỘ TÁCH TẦNG 3D -->
-    <div id="floorStackCallout" class="floor-stack-callout glass-surface hidden" aria-live="polite">
-      <div class="fsc-top">
-        <span class="fsc-tag" id="fscTag">TẦNG 2</span>
-        <span class="fsc-elev" id="fscElev">+4.5m</span>
-      </div>
-      <div class="fsc-title" id="fscTitle">Tầng 2</div>
-      <div class="fsc-stats" id="fscStats"></div>
-      <div class="fsc-cta" id="fscCta">Nhấp trực tiếp mặt sàn để vào tầng</div>
-    </div>
 
     <!-- CHẾ ĐỘ TRÌNH CHIẾU: BẢNG DASHBOARD KPI CAO CẤP (C.T · UPH · YIELD), XEM CHỈ-ĐỌC & PLAYLIST CHUYỂN CHUYỀN -->
     <aside id="presentLineCard" class="present-line-card glass-surface hidden">
@@ -750,6 +743,7 @@
         </div>
         <div class="ae-actions">
           <button type="button" id="btnMergeEditSlab" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnUnmergeEditSlab" class="btool-sub hidden"><i data-ico="x"></i> <span data-i18n="unmerge_slab">Tách gộp</span></button>
           <button type="button" id="btnDeleteEditSlab" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
         </div>
       </div>

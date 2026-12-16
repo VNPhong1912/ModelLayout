@@ -72,6 +72,9 @@ export class FactoryStore {
     this.activeZoneId = this.factory.zones[0]?.id || 'zone-a';
     this.activeLineId = this.factory.lines[0]?.id || 'line-01';
     this.activeLevelId = this.factory.levels?.[0]?.id || 'lv-1';
+    this.spatialScopeMode = 'level';  // 'level' (tách & thao tác theo Tầng) | 'workshop' (tách & thao tác theo từng Xưởng độc lập chưa gộp)
+    this.activeWorkshopId = null;     // ID xưởng đang chọn thao tác ở chế độ 'workshop'
+    this.workshopCustomFlags = false; // true khi bật/tắt hiển thị hoặc chạm làm mờ từng xưởng riêng lẻ
     this.levelViewMode = 'cutaway';   // 'cutaway' (ẩn tầng trên + X-Ray 20% khóa click tầng dưới) | 'solo' (chỉ hiện tầng đang chọn) | 'all' (hiện toàn xưởng)
     this._explodedLevels = false;     // true = tách giãn khoảng cách cao độ các tầng để xem xuyên
     this.floorPickerOpen = false;     // true = đang mở chế độ Tách lớp & Chọn tầng 3D tương tác trực tiếp
@@ -245,6 +248,9 @@ export class FactoryStore {
     this.activeZoneId = this.factory.zones[0]?.id || 'zone-a';
     this.activeLineId = this.factory.lines[0]?.id || 'line-01';
     this.activeLevelId = this.factory.levels[0]?.id || 'lv-1';
+    this.spatialScopeMode = 'level';
+    this.activeWorkshopId = null;
+    this.workshopCustomFlags = false;
     this.floorPickerOpen = false;
     this._explodedLevels = false;
     this.explodeProgress = 0;
@@ -880,9 +886,18 @@ export class FactoryStore {
       tileL: Math.max(100, Math.round(spec.tileL || 600)),
       color: spec.color || '#cbd5e1',
       thickness: spec.thickness || 160,
+      ...(spec.workshopId ? { workshopId: String(spec.workshopId) } : {}),
+      ...(spec.workshopName ? { workshopName: String(spec.workshopName).trim() } : {}),
+      ...(spec.wsVisible !== undefined ? { wsVisible: Boolean(spec.wsVisible) } : {}),
+      ...(spec.wsGhost !== undefined ? { wsGhost: Boolean(spec.wsGhost) } : {}),
       ...(spec.floorLabel ? { floorLabel: String(spec.floorLabel).trim() } : {}),
       ...(spec.floorLabelRot !== undefined ? { floorLabelRot: Number(spec.floorLabelRot) || 0 } : {})
     };
+    if (this.spatialScopeMode === 'workshop') {
+      slab.wsVisible = true;
+      slab.wsGhost = false;
+      this.activeWorkshopId = slab.workshopId || slab.id;
+    }
     this.factory.slabs.push(slab);
     // Mở rộng khung dự án nếu vẽ sàn vượt ra ngoài biên hiện tại
     this.factory.meta.width = Math.max(this.factory.meta.width, slab.x + slab.w + 4000);
@@ -1025,7 +1040,7 @@ export class FactoryStore {
       if (!item || item.id === excludeId) return false;
       if ((item.levelId || 'lv-1') !== lvId) return false;
       if (kind === 'marking') return !rect.markingType || item.markingType === rect.markingType;
-      return !rect.surface || (item.surface || 'tile') === rect.surface;
+      return true;
     });
 
     // Trên các tầng trên (T2, T3...): bổ sung biên dạng sàn & khung tường chịu lực của tầng ngay dưới làm điểm neo từ tính (không gộp xuyên tầng)
@@ -1111,8 +1126,10 @@ export class FactoryStore {
     if (guideX) guides.push({ kind: 'align', x1: guideX.x, y1: guideX.y1, x2: guideX.x, y2: guideX.y2 });
     if (guideY) guides.push({ kind: 'align', x1: guideY.x1, y1: guideY.y, x2: guideY.x2, y2: guideY.y });
 
-    // Kiểm tra xem ở tọa độ đã hít có gộp được với đối tượng cùng loại không
-    const willMerge = siblings.some(s => this._canRectsMerge({ ...rect, x: nx, y: ny, w: nw, d: nd }, s, 120, false));
+    // Đặt cạnh hút vào nhau và gộp vào nhau là 2 cơ chế hoàn toàn độc lập: tấm sàn (slab) chỉ hút sát mép, KHÔNG tự động gộp!
+    const willMerge = kind === 'slab'
+      ? false
+      : siblings.some(s => this._canRectsMerge({ ...rect, x: nx, y: ny, w: nw, d: nd }, s, 120, false));
     return { x: nx, y: ny, w: nw, d: nd, snapped: guides.length > 0, willMerge, guides };
   }
 
@@ -1138,6 +1155,8 @@ export class FactoryStore {
   }
 
   mergeSlabWithNeighbors(slabId, explicit = false, recordHistory = false, tolMm = 130) {
+    // Tấm sàn KHÔNG BAO GIỜ tự động gộp khi chỉ đặt sát cạnh hút vào nhau; chỉ gộp khi kích hoạt chủ động (explicit = true)!
+    if (!explicit) return 0;
     const list = this.factory.slabs || [];
     const target = list.find(s => s.id === slabId);
     if (!target) return 0;
@@ -1145,6 +1164,7 @@ export class FactoryStore {
     let snapTaken = false;
     let changed = true;
 
+    // Pha 1: Gộp liền các tấm sàn cùng chất liệu có cạnh thẳng hàng khít nhau thành 1 tấm chữ nhật liền khối
     while (changed) {
       changed = false;
       for (let i = list.length - 1; i >= 0; i--) {
@@ -1152,7 +1172,7 @@ export class FactoryStore {
         if (!other || other.id === target.id) continue;
         if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
         if ((other.surface || 'tile') !== (target.surface || 'tile')) continue;
-        if (!this._canRectsMerge(target, other, tolMm, explicit)) continue;
+        if (!this._canRectsMerge(target, other, tolMm, false)) continue;
 
         if (recordHistory && !snapTaken) {
           this.snapshot();
@@ -1166,6 +1186,8 @@ export class FactoryStore {
         target.y = Math.round(minY);
         target.w = Math.round(maxX - minX);
         target.d = Math.round(maxY - minY);
+        if (other.workshopId && !target.workshopId) target.workshopId = other.workshopId;
+        if (other.workshopName && !target.workshopName) target.workshopName = other.workshopName;
         target.name = `Sàn gộp ${(target.w / 1000).toFixed(1).replace(/\.0$/, '')}×${(target.d / 1000).toFixed(1).replace(/\.0$/, '')}m`;
         list.splice(i, 1);
         mergedCount += 1;
@@ -1174,11 +1196,44 @@ export class FactoryStore {
       }
     }
 
+    // Pha 2: Với các tấm sàn chữ L / chữ T hoặc khác chất liệu chạm cạnh nhau -> liên kết chung workshopId thành 1 Xưởng gộp mà vẫn giữ nguyên biên dạng chữ L!
+    for (const other of list) {
+      if (!other || other.id === target.id) continue;
+      if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+      if (target.workshopId && other.workshopId === target.workshopId) continue;
+      if (!this._canRectsMerge(target, other, tolMm, true)) continue;
+      if (recordHistory && !snapTaken) {
+        this.snapshot();
+        snapTaken = true;
+      }
+      const wsId = target.workshopId || other.workshopId || uid('ws');
+      target.workshopId = wsId;
+      other.workshopId = wsId;
+      mergedCount += 1;
+    }
+
     if (mergedCount > 0) {
       this.selectedSlabId = target.id;
+      this.activeWorkshopId = target.workshopId || target.id;
       this.emit('geometry');
     }
     return mergedCount;
+  }
+
+  unmergeSlabWorkshop(slabId, recordHistory = true) {
+    const list = this.factory.slabs || [];
+    const target = list.find(s => s.id === slabId);
+    if (!target || !target.workshopId) return false;
+    const oldWsId = target.workshopId;
+    if (recordHistory) this.snapshot();
+    delete target.workshopId;
+    const peers = list.filter(s => s && s.workshopId === oldWsId);
+    if (peers.length === 1) {
+      delete peers[0].workshopId;
+    }
+    this.activeWorkshopId = target.id;
+    this.emit('geometry');
+    return true;
   }
 
   mergeFloorMarkingWithNeighbors(fmId, explicit = false, recordHistory = false, tolMm = 130) {
@@ -1348,16 +1403,361 @@ export class FactoryStore {
     return mergedCount;
   }
 
+  // ==================== QUẢN LÝ XƯỞNG ĐỘC LẬP TRONG TẦNG (WORKSHOPS = MẶT BẰNG CHƯA GỘP) ====================
+  getWorkshops(levelId = null) {
+    const levelsAsc = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const targetLevels = levelId
+      ? levelsAsc.filter(l => l.id === levelId)
+      : levelsAsc;
+    const allWorkshops = [];
+    for (const lv of targetLevels) {
+      const lvIdx = Math.max(1, levelsAsc.findIndex(x => x.id === lv.id) + 1);
+      const slabsOnLv = (this.factory.slabs || []).filter(s => s && (s.levelId || 'lv-1') === lv.id);
+      const byWs = new Map();
+      for (const s of slabsOnLv) {
+        const wsKey = s.workshopId || s.id;
+        if (!byWs.has(wsKey)) byWs.set(wsKey, []);
+        byWs.get(wsKey).push(s);
+      }
+      let k = 0;
+      for (const [wsId, groupSlabs] of byWs.entries()) {
+        k += 1;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const gs of groupSlabs) {
+          minX = Math.min(minX, gs.x);
+          minY = Math.min(minY, gs.y);
+          maxX = Math.max(maxX, gs.x + gs.w);
+          maxY = Math.max(maxY, gs.y + gs.d);
+        }
+        const primary = groupSlabs[0];
+        const customName = String(
+          groupSlabs.find(gs => gs.workshopName)?.workshopName ||
+          groupSlabs.find(gs => gs.floorLabel)?.floorLabel ||
+          ''
+        ).trim();
+        allWorkshops.push({
+          id: wsId,
+          levelId: lv.id,
+          levelIndex: lvIdx,
+          indexOnLevel: k,
+          globalIndex: allWorkshops.length + 1,
+          customName,
+          primarySlabId: primary.id,
+          slabs: groupSlabs,
+          rects: groupSlabs.map(gs => ({ id: gs.id, x: gs.x, y: gs.y, w: gs.w, d: gs.d })),
+          minX: Math.round(minX),
+          minY: Math.round(minY),
+          maxX: Math.round(maxX),
+          maxY: Math.round(maxY),
+          w: Math.max(500, Math.round(maxX - minX)),
+          d: Math.max(500, Math.round(maxY - minY)),
+          cx: Math.round((minX + maxX) * 0.5),
+          cy: Math.round((minY + maxY) * 0.5),
+          visible: groupSlabs.some(gs => gs.wsVisible !== false),
+          ghost: groupSlabs.every(gs => gs.wsGhost === true)
+        });
+      }
+    }
+    return allWorkshops;
+  }
+
+  getWorkshopById(workshopId) {
+    if (!workshopId) return null;
+    return this.getWorkshops().find(ws => ws.id === workshopId) || null;
+  }
+
+  getActiveWorkshop() {
+    const all = this.getWorkshops();
+    if (!all.length) return null;
+    if (this.activeWorkshopId) {
+      const hit = all.find(ws => ws.id === this.activeWorkshopId);
+      if (hit) return hit;
+    }
+    const onActiveLv = all.find(ws => ws.levelId === (this.activeLevelId || 'lv-1'));
+    const fallback = onActiveLv || all[0];
+    this.activeWorkshopId = fallback?.id || null;
+    return fallback;
+  }
+
+  setSpatialScopeMode(mode) {
+    const next = mode === 'workshop' ? 'workshop' : 'level';
+    if (this.spatialScopeMode === next) return;
+    this.spatialScopeMode = next;
+    if (next === 'workshop') {
+      const ws = this.getActiveWorkshop();
+      if (ws) {
+        this.activeWorkshopId = ws.id;
+        this.activeLevelId = ws.levelId;
+      }
+    }
+    this.emit('visibility');
+  }
+
+  resolveWorkshopIdForSlab(slab) {
+    if (!slab) return null;
+    return slab.workshopId || slab.id;
+  }
+
+  resolveWorkshopIdForPoint(levelId, xMm, yMm) {
+    const lvId = levelId || 'lv-1';
+    const wsList = this.getWorkshops(lvId);
+    if (!wsList.length) return null;
+    if (wsList.length === 1) return wsList[0].id;
+
+    let bestInteriorId = null;
+    let bestInteriorCenterDist = Infinity;
+    let bestOutsideId = wsList[0].id;
+    let bestOutsideDist = Infinity;
+    let bestOutsideCenterDist = Infinity;
+
+    for (const ws of wsList) {
+      for (const r of ws.rects) {
+        const rx1 = r.x + r.w;
+        const ry1 = r.y + r.d;
+        const rcx = r.x + r.w * 0.5;
+        const rcy = r.y + r.d * 0.5;
+        const cDist = Math.hypot(xMm - rcx, yMm - rcy);
+        if (xMm > r.x && xMm < rx1 && yMm > r.y && yMm < ry1) {
+          if (cDist < bestInteriorCenterDist) {
+            bestInteriorCenterDist = cDist;
+            bestInteriorId = ws.id;
+          }
+        } else {
+          const dx = Math.max(r.x - xMm, 0, xMm - rx1);
+          const dy = Math.max(r.y - yMm, 0, yMm - ry1);
+          const dOut = Math.hypot(dx, dy);
+          if (dOut < bestOutsideDist - 1 || (Math.abs(dOut - bestOutsideDist) <= 1 && cDist < bestOutsideCenterDist)) {
+            bestOutsideDist = dOut;
+            bestOutsideCenterDist = cDist;
+            bestOutsideId = ws.id;
+          }
+        }
+      }
+    }
+    return bestInteriorId || bestOutsideId;
+  }
+
+  resolveWorkshopIdsForPath(path) {
+    if (!path) return [];
+    const lvId = path.levelId || 'lv-1';
+    const wsList = this.getWorkshops(lvId);
+    if (!wsList.length) return [];
+    if (wsList.length === 1) return [wsList[0].id];
+
+    const pts = path.points || [];
+    if (!pts.length) return [wsList[0].id];
+
+    // Kiểm tra xem toàn bộ đỉnh tường/lối đi có nằm gọn trong biên (±180mm) của một hoặc hai xưởng giáp ranh hay không
+    const tol = 180;
+    const containingIds = [];
+    for (const ws of wsList) {
+      const allInsideWs = pts.every(pt =>
+        ws.rects.some(r =>
+          pt.x >= r.x - tol && pt.x <= r.x + r.w + tol &&
+          pt.y >= r.y - tol && pt.y <= r.y + r.d + tol
+        )
+      );
+      if (allInsideWs) containingIds.push(ws.id);
+    }
+    if (containingIds.length) return containingIds;
+
+    let sumX = 0, sumY = 0;
+    for (const pt of pts) { sumX += pt.x; sumY += pt.y; }
+    const hit = this.resolveWorkshopIdForPoint(lvId, sumX / pts.length, sumY / pts.length);
+    return hit ? [hit] : [wsList[0].id];
+  }
+
+  getUnexplodedWorkshopDisplayMode(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return 'full';
+    const lv = this.getLevelById(ws.levelId);
+    if (lv && lv.visible === false && this.levelViewMode === 'custom') return 'hidden';
+    if (this.workshopCustomFlags) {
+      if (!ws.visible) return 'hidden';
+      if (ws.ghost) return 'ghost';
+      return 'full';
+    }
+    const actWs = this.getActiveWorkshop();
+    if (!actWs) return 'full';
+    return ws.id === actWs.id ? 'full' : 'hidden';
+  }
+
+  getWorkshopDisplayMode(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return 'full';
+    if (this.floorPickerOpen || this._explodedLevels || (this.explodeProgress || 0) > 0.01) {
+      if (this.workshopCustomFlags) {
+        if (!ws.visible) return 'hidden';
+        if (ws.ghost) return 'ghost';
+      }
+      return 'full';
+    }
+    return this.getUnexplodedWorkshopDisplayMode(workshopId);
+  }
+
+  _materializeCustomWorkshopFlags() {
+    const all = this.getWorkshops();
+    for (const ws of all) {
+      const cur = this.getUnexplodedWorkshopDisplayMode(ws.id);
+      for (const s of ws.slabs) {
+        s.wsVisible = cur !== 'hidden';
+        s.wsGhost = cur === 'ghost';
+      }
+    }
+    this.workshopCustomFlags = true;
+  }
+
+  toggleWorkshopVisible(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return 'hidden';
+    const cur = this.getUnexplodedWorkshopDisplayMode(ws.id);
+    this._materializeCustomWorkshopFlags();
+    const nextVis = cur === 'hidden';
+    for (const s of ws.slabs) {
+      s.wsVisible = nextVis;
+      s.wsGhost = false;
+    }
+    this.emit('visibility');
+    return this.getUnexplodedWorkshopDisplayMode(ws.id);
+  }
+
+  toggleWorkshopGhost(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return 'hidden';
+    const cur = this.getUnexplodedWorkshopDisplayMode(ws.id);
+    this._materializeCustomWorkshopFlags();
+    const nextGhost = cur !== 'ghost';
+    for (const s of ws.slabs) {
+      s.wsVisible = true;
+      s.wsGhost = nextGhost;
+    }
+    this.emit('visibility');
+    return this.getUnexplodedWorkshopDisplayMode(ws.id);
+  }
+
+  renameWorkshop(workshopId, newName) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return false;
+    this.snapshot();
+    const clean = String(newName || '').trim();
+    for (const s of ws.slabs) {
+      if (clean) s.workshopName = clean;
+      else delete s.workshopName;
+    }
+    this.emit('geometry');
+    return true;
+  }
+
+  /**
+   * Khoảng bù tách ngang 3D của từng Xưởng trên mặt phẳng (mm), nội suy mượt theo explodeProgress (0..1)
+   */
+  getWorkshopExplodeOffsetMm(workshopId) {
+    if (this.spatialScopeMode !== 'workshop' || !workshopId) return { dx: 0, dy: 0 };
+    const prog = Math.max(0, Math.min(1, Number(this.explodeProgress || 0)));
+    if (prog <= 1e-4) return { dx: 0, dy: 0 };
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return { dx: 0, dy: 0 };
+    const siblings = this.getWorkshops(ws.levelId);
+    if (siblings.length <= 1) return { dx: 0, dy: 0 };
+
+    let sumX = 0, sumY = 0;
+    for (const sb of siblings) { sumX += sb.cx; sumY += sb.cy; }
+    const fcx = sumX / siblings.length;
+    const fcy = sumY / siblings.length;
+    let vx = ws.cx - fcx;
+    let vy = ws.cy - fcy;
+    const vLen = Math.hypot(vx, vy);
+    let ux = 0, uy = 0;
+    if (vLen < 120) {
+      const idx = Math.max(0, siblings.findIndex(x => x.id === ws.id));
+      const ang = (idx / siblings.length) * Math.PI * 2;
+      ux = Math.cos(ang);
+      uy = Math.sin(ang);
+    } else {
+      ux = vx / vLen;
+      uy = vy / vLen;
+    }
+    const sepMm = 3800 * prog;
+    return {
+      dx: Math.round(ux * sepMm),
+      dy: Math.round(uy * sepMm)
+    };
+  }
+
+  getSpatialPointDisplayMode(levelId, xMm, yMm) {
+    const lvId = levelId || 'lv-1';
+    if (this.spatialScopeMode === 'workshop') {
+      const wsId = this.resolveWorkshopIdForPoint(lvId, xMm, yMm);
+      if (wsId) return this.getWorkshopDisplayMode(wsId);
+    }
+    return this.getLevelDisplayMode(lvId);
+  }
+
+  getSpatialPointExplodeOffsetMm(levelId, xMm, yMm) {
+    const lvId = levelId || 'lv-1';
+    const dy = this.getLevelExplodeOffsetMm(lvId);
+    if (this.spatialScopeMode === 'workshop') {
+      const wsId = this.resolveWorkshopIdForPoint(lvId, xMm, yMm);
+      if (wsId) {
+        const wOff = this.getWorkshopExplodeOffsetMm(wsId);
+        return { dx: wOff.dx, dy, dz: wOff.dy, workshopId: wsId };
+      }
+    }
+    return { dx: 0, dy, dz: 0, workshopId: null };
+  }
+
   // ==================== KIỂM TRA TRẠNG THÁI SHOW / ISOLATE / LAYER ====================
   isLayerVisible(layerId) {
     const l = this.layers.find(x => x.id === layerId);
     return l ? l.visible : true;
   }
 
+  getSlabDisplayState(slab) {
+    if (!slab) return 'hidden';
+    const lvId = slab.levelId || 'lv-1';
+    if (this.spatialScopeMode === 'workshop') {
+      return this.getWorkshopDisplayMode(this.resolveWorkshopIdForSlab(slab));
+    }
+    return this.getLevelDisplayMode(lvId);
+  }
+
+  isSlabInteractive(slab) {
+    if (!slab || this.floorPickerOpen) return false;
+    if (this.spatialScopeMode === 'workshop') {
+      return this.getSlabDisplayState(slab) === 'full';
+    }
+    return this.isLevelInteractive(slab.levelId || 'lv-1');
+  }
+
+  getFloorMarkingDisplayState(fm) {
+    if (!fm || !this.isLayerVisible('2_WALKWAY')) return 'hidden';
+    const lvId = fm.levelId || 'lv-1';
+    if (this.spatialScopeMode === 'workshop') {
+      const wsId = this.resolveWorkshopIdForPoint(lvId, fm.x + (fm.w || 1500) * 0.5, fm.y + (fm.d || 1500) * 0.5);
+      if (wsId) return this.getWorkshopDisplayMode(wsId);
+    }
+    return this.getLevelDisplayMode(lvId);
+  }
+
+  isMarkingInteractive(fm) {
+    if (!fm || this.floorPickerOpen) return false;
+    if (this.spatialScopeMode === 'workshop') {
+      return this.getFloorMarkingDisplayState(fm) === 'full';
+    }
+    return this.isLevelInteractive(fm.levelId || 'lv-1');
+  }
+
   getPartDisplayState(part) {
     if (!this.isLayerVisible(part.layer)) return 'hidden';
-    const lvMode = this.getLevelDisplayMode(part.levelId || 'lv-1');
-    if (lvMode === 'hidden') return 'hidden';
+    const pLvId = part.levelId || 'lv-1';
+    let spatialMode = 'full';
+    if (this.spatialScopeMode === 'workshop' && part.id !== '__ghost__') {
+      const wsId = this.resolveWorkshopIdForPoint(pLvId, part.x, part.y);
+      spatialMode = wsId ? this.getWorkshopDisplayMode(wsId) : this.getLevelDisplayMode(pLvId);
+    } else {
+      spatialMode = this.getLevelDisplayMode(pLvId);
+    }
+    if (spatialMode === 'hidden') return 'hidden';
 
     const zone = this.factory.zones.find(z => z.id === part.zoneId);
     if (zone && zone.visible === false) return 'hidden';
@@ -1365,7 +1765,7 @@ export class FactoryStore {
     const line = this.factory.lines.find(l => l.id === part.lineId);
     if (line && line.visible === false) return 'hidden';
 
-    if (lvMode === 'ghost') return 'ghost';
+    if (spatialMode === 'ghost') return 'ghost';
 
     if (!this.isolateTarget) {
       return 'full';
@@ -1375,22 +1775,52 @@ export class FactoryStore {
     let match = false;
     if (t.kind === 'zone') match = part.zoneId === t.id;
     else if (t.kind === 'line') match = part.lineId === t.id;
-    else if (t.kind === 'level') match = (part.levelId || 'lv-1') === t.id;
+    else if (t.kind === 'level') match = pLvId === t.id;
     else if (t.kind === 'part') match = part.id === t.id || this.selectedIds.has(part.id);
 
     if (match) return 'full';
     return this.xrayMode ? 'ghost' : 'hidden';
   }
 
+  isPartInteractive(part) {
+    if (!part || this.floorPickerOpen) return false;
+    if (this.spatialScopeMode === 'workshop') {
+      return this.getPartDisplayState(part) === 'full';
+    }
+    return this.isLevelInteractive(part.levelId || 'lv-1');
+  }
+
   getPathDisplayState(path) {
     if (!this.isLayerVisible(path.layer)) return 'hidden';
-    const lvMode = this.getLevelDisplayMode(path.levelId || 'lv-1');
-    if (lvMode === 'hidden') return 'hidden';
-    if (lvMode === 'ghost') return 'ghost';
+    const pathLvId = path.levelId || 'lv-1';
+    let spatialMode = 'full';
+    if (this.spatialScopeMode === 'workshop') {
+      const wsIds = this.resolveWorkshopIdsForPath(path);
+      if (wsIds.length) {
+        const modes = wsIds.map(id => this.getWorkshopDisplayMode(id));
+        if (modes.includes('full')) spatialMode = 'full';
+        else if (modes.includes('ghost')) spatialMode = 'ghost';
+        else spatialMode = 'hidden';
+      } else {
+        spatialMode = this.getLevelDisplayMode(pathLvId);
+      }
+    } else {
+      spatialMode = this.getLevelDisplayMode(pathLvId);
+    }
+    if (spatialMode === 'hidden') return 'hidden';
+    if (spatialMode === 'ghost') return 'ghost';
     if (!this.isolateTarget) return 'full';
     if (this.isolateTarget.kind === 'zone' && path.zoneId === this.isolateTarget.id) return 'full';
-    if (this.isolateTarget.kind === 'level' && (path.levelId || 'lv-1') === this.isolateTarget.id) return 'full';
+    if (this.isolateTarget.kind === 'level' && pathLvId === this.isolateTarget.id) return 'full';
     return this.xrayMode ? 'ghost' : 'hidden';
+  }
+
+  isPathInteractive(path) {
+    if (!path || this.floorPickerOpen) return false;
+    if (this.spatialScopeMode === 'workshop') {
+      return this.getPathDisplayState(path) === 'full';
+    }
+    return this.isLevelInteractive(path.levelId || 'lv-1');
   }
 
   setIsolate(target) {

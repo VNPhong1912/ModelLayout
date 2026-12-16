@@ -7926,11 +7926,23 @@ export class FactorySimEngine {
               this.scene3d.simGroup.parent.add(this.deliveredGroup);
             }
             const cloneLvId = dc.levelId || agv.currentLevelId || agv.part?.levelId || 'lv-1';
-            const expOffM = (this.store.getLevelExplodeOffsetMm?.(cloneLvId) || 0) * 0.001;
-            const cloneVis = this._isLevelShownInView(cloneLvId);
+            const spOff = this.store.getSpatialPointExplodeOffsetMm
+              ? this.store.getSpatialPointExplodeOffsetMm(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
+              : { dx: 0, dy: this.store.getLevelExplodeOffsetMm?.(cloneLvId) || 0, dz: 0, workshopId: null };
+            const ptMode = this.store.getSpatialPointDisplayMode
+              ? this.store.getSpatialPointDisplayMode(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
+              : (this._isLevelShownInView(cloneLvId) ? 'full' : 'hidden');
+            const cloneVis = ptMode !== 'hidden';
             const clonedRoot = rootGrp.clone();
-            clonedRoot.userData = { ...(clonedRoot.userData || {}), levelId: cloneLvId, baseRealY: dc.dropPosM.y };
-            clonedRoot.position.set(dc.dropPosM.x, dc.dropPosM.y + expOffM, dc.dropPosM.z);
+            clonedRoot.userData = {
+              ...(clonedRoot.userData || {}),
+              levelId: cloneLvId,
+              workshopId: spOff.workshopId || null,
+              baseRealX: dc.dropPosM.x,
+              baseRealY: dc.dropPosM.y,
+              baseRealZ: dc.dropPosM.z
+            };
+            clonedRoot.position.set(dc.dropPosM.x + spOff.dx * 0.001, dc.dropPosM.y + spOff.dy * 0.001, dc.dropPosM.z + spOff.dz * 0.001);
             clonedRoot.rotation.y = dc.dropRotY;
             clonedRoot.visible = cloneVis;
             clonedRoot.traverse(o => { if (o.userData) o.userData.partId = null; });
@@ -7945,8 +7957,15 @@ export class FactorySimEngine {
               const wx = dc.dropPosM.x + (ch.relX * cosD + ch.relZ * sinD);
               const wz = dc.dropPosM.z + (-ch.relX * sinD + ch.relZ * cosD);
               const wy = dc.dropPosM.y + ch.relY;
-              clonedCh.userData = { ...(clonedCh.userData || {}), levelId: cloneLvId, baseRealY: wy };
-              clonedCh.position.set(wx, wy + expOffM, wz);
+              clonedCh.userData = {
+                ...(clonedCh.userData || {}),
+                levelId: cloneLvId,
+                workshopId: spOff.workshopId || null,
+                baseRealX: wx,
+                baseRealY: wy,
+                baseRealZ: wz
+              };
+              clonedCh.position.set(wx + spOff.dx * 0.001, wy + spOff.dy * 0.001, wz + spOff.dz * 0.001);
               clonedCh.rotation.y = dc.dropRotY + ch.relRotY;
               clonedCh.visible = cloneVis;
               clonedCh.traverse(o => { if (o.userData) o.userData.partId = null; });
@@ -8682,25 +8701,39 @@ export class FactorySimEngine {
       }
       const ent = renderEntries[i];
       const lvId = ent.levelId || 'lv-1';
-      const explodeOffM = (this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0) * 0.001;
-      const lvMode = this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full';
+      const spOff = this.store?.getSpatialPointExplodeOffsetMm
+        ? this.store.getSpatialPointExplodeOffsetMm(lvId, ent.pos.x * 1000, ent.pos.z * 1000)
+        : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
+      const ptMode = this.store?.getSpatialPointDisplayMode
+        ? this.store.getSpatialPointDisplayMode(lvId, ent.pos.x * 1000, ent.pos.z * 1000)
+        : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
       mesh.userData.levelId = lvId;
+      mesh.userData.workshopId = spOff.workshopId || null;
+      mesh.userData.baseRealX = ent.pos.x;
       mesh.userData.baseRealY = ent.pos.y;
+      mesh.userData.baseRealZ = ent.pos.z;
       mesh.geometry = ent.geo;
       mesh.material = ent.mat;
-      mesh.position.set(ent.pos.x, ent.pos.y + explodeOffM, ent.pos.z);
+      mesh.position.set(ent.pos.x + spOff.dx * 0.001, ent.pos.y + spOff.dy * 0.001, ent.pos.z + spOff.dz * 0.001);
       mesh.rotation.y = ent.rotY;
       mesh.scale.set(ent.scale[0], ent.scale[1], ent.scale[2]);
-      mesh.visible = lvMode !== 'hidden';
+      mesh.visible = ptMode !== 'hidden';
     }
     if (this.deliveredGroup?.children?.length) {
       for (const ch of this.deliveredGroup.children) {
         const lvId = ch.userData?.levelId || 'lv-1';
-        const expM = (this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0) * 0.001;
-        if (Number.isFinite(ch.userData?.baseRealY)) {
-          ch.position.y = ch.userData.baseRealY + expM;
-        }
-        ch.visible = this._isLevelShownInView(lvId);
+        const rxMm = Number.isFinite(ch.userData?.baseRealX) ? ch.userData.baseRealX * 1000 : 0;
+        const rzMm = Number.isFinite(ch.userData?.baseRealZ) ? ch.userData.baseRealZ * 1000 : 0;
+        const spOff = this.store?.getSpatialPointExplodeOffsetMm
+          ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
+          : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0 };
+        if (Number.isFinite(ch.userData?.baseRealX)) ch.position.x = ch.userData.baseRealX + spOff.dx * 0.001;
+        if (Number.isFinite(ch.userData?.baseRealY)) ch.position.y = ch.userData.baseRealY + spOff.dy * 0.001;
+        if (Number.isFinite(ch.userData?.baseRealZ)) ch.position.z = ch.userData.baseRealZ + spOff.dz * 0.001;
+        const ptMode = this.store?.getSpatialPointDisplayMode
+          ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
+          : (this._isLevelShownInView(lvId) ? 'full' : 'hidden');
+        ch.visible = ptMode !== 'hidden';
       }
     }
   }

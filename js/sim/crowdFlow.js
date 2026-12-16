@@ -1768,17 +1768,24 @@ export class CrowdFlowEngine {
 
       if (!a.visual?.object) continue;
       const obj = a.visual.object;
-      const lvMode = this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden');
-      const expOffM = (this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0) * 0.001;
+      const spOff = this.store.getSpatialPointExplodeOffsetMm
+        ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
+        : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
+      const lvMode = this.store.getSpatialPointDisplayMode
+        ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
+        : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
       obj.userData.levelId = a.levelId;
+      obj.userData.workshopId = spOff.workshopId || null;
+      obj.userData.baseRealX = a.x;
       obj.userData.baseRealY = a.y;
+      obj.userData.baseRealZ = a.z;
       obj.visible = lvMode !== 'hidden';
       if (lvMode === 'ghost') {
         s3d._dimGroup?.(obj, 0.22);
       } else {
         s3d._restoreGroupDim?.(obj);
       }
-      obj.position.set(a.x, a.y + expOffM, a.z);
+      obj.position.set(a.x + spOff.dx * 0.001, a.y + spOff.dy * 0.001, a.z + spOff.dz * 0.001);
       obj.rotation.y = a.yaw;
 
       const m = a.visual.movableNodes || {};
