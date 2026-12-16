@@ -366,10 +366,16 @@ export class FactoryStore {
    * để bật/tắt hiển thị hoặc chạm làm mờ từng tầng độc lập mà không làm nhảy trạng thái các tầng còn lại.
    */
   _materializeCustomLevelFlags() {
+    const allShownInPicker = Boolean(this.floorPickerOpen && this.levelViewMode !== 'custom');
     for (const l of this.factory.levels || []) {
-      const cur = this.getUnexplodedLevelDisplayMode(l.id);
-      l.visible = cur !== 'hidden';
-      l.ghost = cur === 'ghost';
+      if (allShownInPicker) {
+        l.visible = l.visible !== false;
+        l.ghost = Boolean(l.ghost);
+      } else {
+        const cur = this.getUnexplodedLevelDisplayMode(l.id);
+        l.visible = cur !== 'hidden';
+        l.ghost = cur === 'ghost';
+      }
     }
     this.levelViewMode = 'custom';
   }
@@ -1597,8 +1603,9 @@ export class FactoryStore {
 
   _materializeCustomWorkshopFlags() {
     const all = this.getWorkshops();
+    const allShownInPicker = Boolean(this.floorPickerOpen && !this.workshopCustomFlags);
     for (const ws of all) {
-      const cur = this.getUnexplodedWorkshopDisplayMode(ws.id);
+      const cur = allShownInPicker ? 'full' : this.getUnexplodedWorkshopDisplayMode(ws.id);
       for (const s of ws.slabs) {
         s.wsVisible = cur !== 'hidden';
         s.wsGhost = cur === 'ghost';

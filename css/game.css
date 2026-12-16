@@ -9107,6 +9107,19 @@ html, body {
   background: rgba(8, 145, 178, 0.14);
   color: #0e7490;
 }
+[data-theme="cream"] .lv-row-item.is-ghost .lv-btn,
+[data-theme="cream"] .lv-row-item.is-ghost .lv-btn.active {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(217, 119, 6, 0.58);
+  color: #92400e;
+}
+[data-theme="cream"] .lv-row-item.is-ghost .lv-btn small {
+  color: #b45309;
+}
+[data-theme="cream"] .lv-row-item.is-ghost .lv-tag-badge {
+  background: rgba(217, 119, 6, 0.20);
+  color: #92400e;
+}
 [data-theme="cream"] .lv-btn.active .lv-tag-badge {
   background: rgba(255, 255, 255, 0.25);
   color: #ffffff;
