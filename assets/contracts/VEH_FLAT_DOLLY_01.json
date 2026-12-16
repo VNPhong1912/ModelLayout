@@ -1,0 +1,45 @@
+{
+  "asset_id": "VEH_FLAT_DOLLY_01",
+  "group_id": 2,
+  "display_name": "Xe đẩy tay 1 mặt nằm sát đất (OP đẩy)",
+  "mesh_url": "./assets/glb/VEH_FLAT_DOLLY_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.62,
+      0.886,
+      0.99
+    ],
+    "color": "#2563eb"
+  },
+  "clearance_m": {
+    "front": 0.5,
+    "back": 0.8,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {
+    "requires_operator": true,
+    "locomotion": {
+      "speed_m_s": 1.05,
+      "load_time_s": 2.0,
+      "requires_operator": true
+    },
+    "slots": [
+      {
+        "id": "dolly_deck_1",
+        "pos_m": [
+          0.0,
+          0.19,
+          0.05
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 12,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "name": "Xe đẩy tay 1 mặt nằm sát đất (OP đẩy)"
+}

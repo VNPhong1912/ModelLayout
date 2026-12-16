@@ -1,0 +1,50 @@
+{
+  "asset_id": "MCH_PALLET_WRAPPER_01",
+  "group_id": 6,
+  "display_name": "Máy quấn màng Pallet tự động",
+  "mesh_url": "./assets/glb/MCH_PALLET_WRAPPER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.529,
+      2.35,
+      1.58
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 0.8,
+    "back": 0.5,
+    "left": 1.2,
+    "right": 0.4
+  },
+  "movable_nodes": [],
+  "traits": {
+    "processor": {
+      "cycle_time_s": 18.0
+    },
+    "slots": [
+      {
+        "id": "pallet_turntable_1",
+        "pos_m": [
+          -0.28,
+          0.09,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "CNT_PALLET_WOOD_01",
+          "CNT_PALLET_PLASTIC_01",
+          "CNT_PALLET_ESD_01",
+          "CNT_PALLET_CAGE_01"
+        ],
+        "accepts_stages": [
+          "DONE"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ],
+    "semi_auto": true
+  },
+  "name": "Máy quấn màng Pallet tự động"
+}

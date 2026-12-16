@@ -1,0 +1,50 @@
+{
+  "asset_id": "CNT_SMT_MAGAZINE_01",
+  "group_id": 1,
+  "display_name": "Khay Magazine đựng PCB SMT (50 khe)",
+  "mesh_url": "./assets/glb/CNT_SMT_MAGAZINE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.458,
+      0.56,
+      0.401
+    ],
+    "color": "#262c34"
+  },
+  "clearance_m": {
+    "front": 0.1,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "stackable": {
+      "max_stack": 2,
+      "top_offset_m": 0.556
+    },
+    "slots": [
+      {
+        "id": "mag_slot_1",
+        "pos_m": [
+          0.0,
+          0.28,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01"
+        ],
+        "accepts_stages": [
+          "A0",
+          "A1",
+          "DONE"
+        ],
+        "capacity": 50,
+        "trigger_level": 5
+      }
+    ]
+  },
+  "name": "Khay Magazine đựng PCB SMT (50 khe)"
+}

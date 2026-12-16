@@ -1,0 +1,45 @@
+{
+  "asset_id": "STR_JIG_CART_01",
+  "group_id": 8,
+  "display_name": "Xe đẩy kệ chứa Jig chuyên dụng",
+  "mesh_url": "./assets/glb/STR_JIG_CART_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.078,
+      1.124,
+      0.631
+    ],
+    "color": "#64748b"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.25,
+    "left": 0.3,
+    "right": 0.3
+  },
+  "movable_nodes": [],
+  "traits": {
+    "container_kind": "jig",
+    "slots": [
+      {
+        "id": "jig_cart_slot_1",
+        "pos_m": [
+          0.0,
+          0.58,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "JIG_CARRIER_01",
+          "CNT_JIG_TRAY_01"
+        ],
+        "accepts_stages": [
+          "JIG"
+        ],
+        "capacity": 20,
+        "trigger_level": 3
+      }
+    ]
+  },
+  "name": "Xe đẩy kệ chứa Jig chuyên dụng"
+}

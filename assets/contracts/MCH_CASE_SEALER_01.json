@@ -1,0 +1,75 @@
+{
+  "asset_id": "MCH_CASE_SEALER_01",
+  "group_id": 6,
+  "display_name": "Máy dán băng keo thùng Carton tự động",
+  "mesh_url": "./assets/glb/MCH_CASE_SEALER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.48,
+      1.54,
+      0.976
+    ],
+    "color": "#0284c7"
+  },
+  "clearance_m": {
+    "front": 0.7,
+    "back": 0.4,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.75,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.75,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.75,
+          0.8,
+          0.0
+        ],
+        [
+          0.75,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.25,
+      "pitch_cm": 50,
+      "pitch_sec": 2.0
+    },
+    "processor": {
+      "cycle_time_s": 4.0
+    }
+  },
+  "name": "Máy dán băng keo thùng Carton tự động"
+}

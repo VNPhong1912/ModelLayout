@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web Factory Studio — Mini-CAD &amp; 3D Digital Twin</title>
+  <link rel="stylesheet" href="./css/studio.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./js/lib/three.module.min.js",
+        "three/addons/": "./js/lib/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- ==================== TOP COMMAND BAR ==================== -->
+    <header class="topbar">
+      <div class="brand-cluster">
+        <a href="./index.html" class="btn btn-primary" title="Quay về Chế độ Game kéo-thả" style="text-decoration:none;">🎮 Chế độ Game</a>
+        <span class="brand-title">Kỹ sư</span>
+        <button id="btnProjectTitle" class="project-badge" title="Đổi tên nhà máy & kích thước lưới cột">
+          Nhà Máy Trung Tâm (3 Xưởng • Chuyền 96m)
+        </button>
+      </div>
+
+      <!-- CAD Drafting Tools -->
+      <div class="tool-ribbon" id="toolRibbon">
+        <button class="btn active" data-tool="select" title="Chọn & Di chuyển Part (Phím V)">
+          <span>↖ Chọn</span>
+        </button>
+        <button class="btn" data-tool="pan" title="Kéo trượt mặt bằng (Giữ chuột giữa hoặc Space)">
+          <span>✋ Trượt</span>
+        </button>
+        <button class="btn" data-tool="conveyor" title="Kéo vẽ Băng tải điểm-tới-điểm tự động (Phím C)">
+          <span>⇄ Kéo Băng tải</span>
+        </button>
+        <button class="btn" data-tool="wall" title="Vẽ Tường / Vách ngăn xưởng (Phím W)">
+          <span>▭ Tường</span>
+        </button>
+        <button class="btn" data-tool="walkway" title="Kẻ Hành lang an toàn & Đường xe nâng (Phím A)">
+          <span>⫼ Lối đi</span>
+        </button>
+        <button class="btn" data-tool="measure" title="Thước đo khoảng cách DIST chuẩn mm (Phím M)">
+          <span>📏 Đo DIST</span>
+        </button>
+
+        <div class="tool-divider"></div>
+
+        <button class="btn btn-outline" id="btnArrayClone" title="Nhân bản nhanh 1 trạm thành dãy chuyền 100m">
+          <span>⧉ Rải chuyền 100m</span>
+        </button>
+        <button class="btn btn-outline" id="btnGroupBlock" title="Lưu các Part đang chọn thành Cụm Block mẫu để tái sử dụng">
+          <span>⊞ Lưu Cụm Block</span>
+        </button>
+        <button class="btn btn-outline" id="btnFloorDewarp" title="Tải Video/Ảnh chụp xưởng & chấm 4 góc nắn phẳng vào khoang cột">
+          <span>📷 Ảnh/Video Sàn</span>
+        </button>
+
+        <div class="tool-divider"></div>
+
+        <button class="btn" id="btnUndo" title="Hoàn tác (Ctrl+Z)">↶</button>
+        <button class="btn" id="btnRedo" title="Làm lại (Ctrl+Y)">↷</button>
+      </div>
+
+      <!-- Viewport Mode + Isolate Mode + Export -->
+      <div class="tool-ribbon">
+        <div class="segmented" id="layoutSwitch">
+          <button data-layout="2d" title="Chỉ bàn vẽ 2D CAD (Phím 1)">2D CAD</button>
+          <button data-layout="split" class="active" title="Song song 2D CAD + 3D (Phím 2)">2D + 3D</button>
+          <button data-layout="3d" title="Toàn màn hình Mô hình 3D (Phím 3)">3D Khổng lồ</button>
+        </div>
+
+        <button class="btn btn-amber active" id="btnXrayMode" title="Chế độ khi Isolate: Bật = Xung quanh mờ dạng kính X-Ray | Tắt = Ẩn hẳn xung quanh">
+          <span>👻 X-Ray</span>
+        </button>
+
+        <button class="btn" id="btnPerfEco" title="Chế độ Siêu Mượt tối ưu cho CPU i5 card onboard (On-Demand 60fps)">
+          <span>⚡ Mượt i5</span>
+        </button>
+
+        <button class="btn" id="btnThemeToggle" title="Đổi nền Bản vẽ Tối / Giấy Sáng">◐</button>
+
+        <div class="tool-divider"></div>
+
+        <button class="btn btn-outline" id="btnSaveJson" title="Lưu / Mở file dự án .factory.json">Lưu/Mở</button>
+        <button class="btn btn-primary" id="btnExportModal" title="Xuất file AutoCAD .DXF (1:1 mm) & Mô hình 3D">
+          <span>⬇ Xuất .DXF / 3D</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== MAIN 3-COLUMN STUDIO ==================== -->
+    <main class="workspace">
+      <!-- LEFT DOCK: Hierarchy Show/Isolate + Part Library + Camera Tour -->
+      <aside class="dock-panel dock-left">
+        <div class="dock-tabs">
+          <button class="dock-tab active" data-ltab="tree">Cây Nhà Máy</button>
+          <button class="dock-tab" data-ltab="catalog">Kho Part</button>
+          <button class="dock-tab" data-ltab="tour">Góc Show 3D</button>
+        </div>
+
+        <!-- TAB 1: Factory Hierarchy & Isolate -->
+        <div class="dock-body" id="ltab-tree">
+          <div id="isolateBanner" class="isolate-banner hidden">
+            <span id="isolateText">Đang chỉ Show: Chuyền 01</span>
+            <button class="mini-btn" id="btnClearIsolate">Hiện toàn bộ</button>
+          </div>
+
+          <div class="section-head">
+            <span>Khu xưởng &amp; Dây chuyền</span>
+            <div style="display:flex; gap:4px;">
+              <button class="mini-btn" id="btnAddZone" title="Thêm Khu Xưởng mới">+ Xưởng</button>
+              <button class="mini-btn" id="btnAddLine" title="Thêm Dây chuyền mới">+ Chuyền</button>
+            </div>
+          </div>
+
+          <div id="factoryTree" class="tree-list"></div>
+
+          <div class="section-head" style="margin-top:6px;">
+            <span>Dự án mẫu nhanh</span>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="mini-btn" id="btnLoadMegaSample">Nhà máy 3 Xưởng (Chuyền 96m)</button>
+            <button class="mini-btn" id="btnNewBlankFactory">Mặt bằng trắng mới</button>
+          </div>
+        </div>
+
+        <!-- TAB 2: Part Catalog & Custom Part Builder -->
+        <div class="dock-body hidden" id="ltab-catalog">
+          <div class="section-head">
+            <span>Chọn Part đặt lên bản vẽ</span>
+            <button class="mini-btn" id="btnOpenPartBuilder">+ Tự tạo Part</button>
+          </div>
+
+          <div class="catalog-filter" id="catalogFilter"></div>
+          <div class="part-grid" id="partCatalogGrid"></div>
+
+          <div class="section-head" style="margin-top:6px;">
+            <span>Cụm Block đã lưu</span>
+          </div>
+          <div id="savedAssembliesList" class="tree-list"></div>
+        </div>
+
+        <!-- TAB 3: Presentation Bookmarks / Camera Tour -->
+        <div class="dock-body hidden" id="ltab-tour">
+          <div class="section-head">
+            <span>Kịch bản Show từng phần</span>
+            <button class="mini-btn" id="btnSaveBookmark">+ Lưu góc này</button>
+          </div>
+          <p style="font-size:11.5px; color:var(--text-muted); line-height:1.4;">
+            Mỗi góc lưu sẵn vị trí Camera 3D + khu vực đang <strong>Isolate</strong> để thuyết trình nhà máy chỉ bằng 1 cú click.
+          </p>
+          <div id="bookmarkList" class="tree-list"></div>
+        </div>
+      </aside>
+
+      <!-- CENTER VIEWPORTS: 2D MINI-CAD + 3D GIANT FACTORY -->
+      <section class="viewport-stage" id="viewportStage" data-layout="split">
+        <!-- 2D Mini-CAD Pane -->
+        <div class="view-pane" id="pane2d">
+          <div class="pane-badge">
+            <strong>2D MINI-CAD</strong>
+            <span id="badge2dZoom" class="mono">Tỷ lệ 1:100</span>
+          </div>
+          <div class="pane-overlay-controls">
+            <button class="mini-btn" id="btnFit2D" title="Thu phóng vừa toàn nhà máy (Phím F)">Toàn cảnh 2D</button>
+          </div>
+          <canvas id="cadCanvas"></canvas>
+        </div>
+
+        <!-- 3D Digital Twin Pane -->
+        <div class="view-pane" id="pane3d">
+          <div class="pane-badge">
+            <strong>MÔ HÌNH 3D</strong>
+            <span id="badge3dEngine" class="mono">i5 Eco 60fps</span>
+          </div>
+          <div class="pane-overlay-controls">
+            <button class="mini-btn" id="btnViewTop3D" title="Nhìn thẳng từ trên xuống">Mặt bằng</button>
+            <button class="mini-btn" id="btnViewIso3D" title="Góc phối cảnh tổng thể nhà máy">Phối cảnh</button>
+            <button class="mini-btn" id="btnFocusSel3D" title="Bay tới vật thể đang chọn">Zoom Chọn</button>
+          </div>
+          <canvas id="threeCanvas"></canvas>
+          <div id="hud3dCallout" class="hud-callout hidden"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT DOCK: Precision CAD Inspector & Layer Filter -->
+      <aside class="dock-panel dock-right">
+        <div class="dock-tabs two-cols">
+          <button class="dock-tab active" data-rtab="inspector">Thông số Part</button>
+          <button class="dock-tab" data-rtab="layers">CAD Layers</button>
+        </div>
+
+        <!-- RIGHT TAB 1: Precision Property Inspector -->
+        <div class="dock-body" id="rtab-inspector">
+          <div id="emptySelectionMsg" style="color:var(--text-muted); font-size:12px; line-height:1.5; padding:6px 0;">
+            Click chọn một thiết bị trên bản vẽ <strong>2D</strong> hoặc <strong>3D</strong> để chỉnh tọa độ chính xác (mm), xoay góc, đổi chuyền hoặc nhân bản.
+            <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border-line);">
+              <div class="section-head" style="margin-bottom:8px;">Thiết lập Khu vực đang nhận Part mới</div>
+              <div class="field" style="margin-bottom:6px;">
+                <label>Xưởng hiện hành (Active Zone)</label>
+                <select id="selActiveZone"></select>
+              </div>
+              <div class="field">
+                <label>Dây chuyền hiện hành (Active Line)</label>
+                <select id="selActiveLine"></select>
+              </div>
+            </div>
+          </div>
+
+          <form id="partInspectorForm" class="hidden" onsubmit="return false;" style="display:none; flex-direction:column; gap:10px;">
+            <div class="section-head">
+              <span id="inspHeaderCode" class="mono">PART</span>
+              <div style="display:flex; gap:4px;">
+                <button type="button" class="mini-btn" id="btnRotate90" title="Xoay 90° (Phím R)">↻ 90°</button>
+                <button type="button" class="mini-btn" id="btnDuplicatePart" title="Nhân bản (Ctrl+D)">Nhân bản</button>
+                <button type="button" class="mini-btn" id="btnDeletePart" style="color:var(--accent-danger);" title="Xóa (Delete)">Xóa</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field full">
+                <label>Tên trạm / Thiết bị</label>
+                <input type="text" id="inpName" />
+              </div>
+              <div class="field">
+                <label>Mã thiết bị (Tag)</label>
+                <input type="text" id="inpCode" class="mono" />
+              </div>
+              <div class="field">
+                <label>Màu hiển thị</label>
+                <input type="color" id="inpColor" style="padding:2px; height:28px;" />
+              </div>
+              <div class="field">
+                <label>Thuộc Xưởng (Zone)</label>
+                <select id="inpZone"></select>
+              </div>
+              <div class="field">
+                <label>Thuộc Chuyền (Line)</label>
+                <select id="inpLine"></select>
+              </div>
+            </div>
+
+            <div class="section-head">Tọa độ &amp; Kích thước chuẩn (mm)</div>
+            <div class="form-grid three-cols">
+              <div class="field">
+                <label>Tọa độ X</label>
+                <input type="number" id="inpX" class="mono" step="50" />
+              </div>
+              <div class="field">
+                <label>Tọa độ Y</label>
+                <input type="number" id="inpY" class="mono" step="50" />
+              </div>
+              <div class="field">
+                <label>Cao độ sàn Z</label>
+                <input type="number" id="inpZ" class="mono" step="50" />
+              </div>
+              <div class="field">
+                <label>Dài L (mm)</label>
+                <input type="number" id="inpL" class="mono" min="100" step="50" />
+              </div>
+              <div class="field">
+                <label>Rộng W (mm)</label>
+                <input type="number" id="inpW" class="mono" min="100" step="50" />
+              </div>
+              <div class="field">
+                <label>Cao H (mm)</label>
+                <input type="number" id="inpH" class="mono" min="100" step="50" />
+              </div>
+              <div class="field">
+                <label>Góc xoay (°)</label>
+                <input type="number" id="inpRot" class="mono" step="15" />
+              </div>
+              <div class="field" style="grid-column: span 2;">
+                <label>CAD Layer</label>
+                <select id="inpLayer"></select>
+              </div>
+            </div>
+
+            <div class="section-head">Thông số Công nghệ / IE</div>
+            <div class="form-grid three-cols">
+              <div class="field">
+                <label>Công nhân</label>
+                <input type="number" id="inpWorkers" class="mono" min="0" step="1" />
+              </div>
+              <div class="field">
+                <label>Cycle (giây)</label>
+                <input type="number" id="inpCycle" class="mono" min="0" step="0.5" />
+              </div>
+              <div class="field">
+                <label>Điện (kW)</label>
+                <input type="number" id="inpPower" class="mono" min="0" step="0.5" />
+              </div>
+              <div class="field full">
+                <label>Ghi chú kỹ thuật (Khí nén, Hút bụi, SOP...)</label>
+                <textarea id="inpNote"></textarea>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- RIGHT TAB 2: Technical CAD Layers & Visual Toggles -->
+        <div class="dock-body hidden" id="rtab-layers">
+          <div class="section-head">
+            <span>Bật / Tắt Lớp Kỹ Thuật</span>
+            <button class="mini-btn" id="btnAllLayersOn">Bật hết</button>
+          </div>
+          <div id="layerList" style="display:flex; flex-direction:column; gap:5px;"></div>
+
+          <div class="section-head" style="margin-top:8px;">
+            <span>Thống kê Phần đang Show</span>
+          </div>
+          <div id="factoryStatsBox" class="mono" style="font-size:11.5px; line-height:1.7; color:var(--text-muted); background:var(--bg-elevated); padding:8px; border-radius:4px; border:1px solid var(--border-line);"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== BOTTOM CAD STATUS BAR ==================== -->
+    <footer class="statusbar">
+      <div class="status-group">
+        <span id="cursorCoords" class="mono">X: 0 mm | Y: 0 mm (0.00m, 0.00m)</span>
+        <span>•</span>
+        <span id="statusHint">Sẵn sàng — Kéo Part từ Kho Part hoặc click chọn thiết bị để chỉnh sửa</span>
+      </div>
+      <div class="status-group">
+        <button class="snap-pill on" id="pillGrid" title="Bắt dính bước lưới 250mm / 500mm (Phím G)">GRID 250mm</button>
+        <button class="snap-pill on" id="pillOrtho" title="Khóa góc vuông 0°/90° khi vẽ tường & băng tải (Phím O)">ORTHO 90°</button>
+        <button class="snap-pill on" id="pillPortSnap" title="Nam châm tự hít nối đầu-cuối băng tải & máy">NAM CHÂM PORT</button>
+        <span id="selectionCount" class="mono">0 đã chọn</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ==================== MODAL 1: CUSTOM PARAMETRIC PART BUILDER ==================== -->
+  <div class="modal-backdrop hidden" id="modalPartBuilder">
+    <div class="modal-box" style="width:min(520px, 95vw);">
+      <div class="modal-header">
+        <h3>Tự tạo Part Thiết Bị Mới (Lưu vào Kho Part)</h3>
+        <button class="mini-btn" data-close="modalPartBuilder">✕ Đóng</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full">
+          <label>Tên thiết bị mẫu (VD: Máy Hàn Siêu Âm, Bàn Kiểm Ngoại Quan...)</label>
+          <input type="text" id="cpName" placeholder="Máy Hàn Tự Động..." />
+        </div>
+        <div class="field">
+          <label>Kiểu dáng hình học 3D</label>
+          <select id="cpShape">
+            <option value="machine">Máy sản xuất (Thân tủ + Cửa kính + Đèn tháp)</option>
+            <option value="conveyor">Băng tải (Khung sườn + Mặt băng + Chân đỡ)</option>
+            <option value="workstation">Bàn thao tác (Mặt bàn + Giá treo đèn/SOP)</option>
+            <option value="robot">Cell Robot (Đế + Tay máy 6 bậc + Hàng rào)</option>
+            <option value="oven">Lò sấy / Buồng hầm xuyên (Tunnel)</option>
+            <option value="rack">Kệ kho nhiều tầng chứa Pallet</option>
+            <option value="cabinet">Tủ điện / Khối thiết bị phụ trợ</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Màu sắc đặc trưng</label>
+          <input type="color" id="cpColor" value="#0ea5e9" />
+        </div>
+        <div class="field">
+          <label>Chiều dài L (mm)</label>
+          <input type="number" id="cpL" class="mono" value="2400" step="100" />
+        </div>
+        <div class="field">
+          <label>Chiều rộng W (mm)</label>
+          <input type="number" id="cpW" class="mono" value="1400" step="100" />
+        </div>
+        <div class="field">
+          <label>Chiều cao H (mm)</label>
+          <input type="number" id="cpH" class="mono" value="1900" step="100" />
+        </div>
+        <div class="field">
+          <label>Cổng nam châm nối băng tải</label>
+          <select id="cpPorts">
+            <option value="inout">Có cổng Vào (Trái) &amp; Ra (Phải)</option>
+            <option value="none">Thiết bị đứng độc lập</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; padding-top:8px;">
+        <button class="btn btn-outline" data-close="modalPartBuilder">Hủy</button>
+        <button class="btn btn-primary" id="btnCreateCustomPart">Lưu vào Kho &amp; Đặt lên bản vẽ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 2: 100m LINEAR ARRAY CLONER ==================== -->
+  <div class="modal-backdrop hidden" id="modalArrayClone">
+    <div class="modal-box" style="width:min(480px, 95vw);">
+      <div class="modal-header">
+        <h3>Rải nhanh Dãy Trạm dọc Chuyền 100m (Linear Array)</h3>
+        <button class="mini-btn" data-close="modalArrayClone">✕ Đóng</button>
+      </div>
+      <p style="font-size:12px; color:var(--text-muted); line-height:1.45;">
+        Nhân bản các Part đang chọn thành hàng loạt trạm nối tiếp nhau theo bước nhảy chuẩn milimet (giống lệnh <code>ARRAY</code> trong AutoCAD).
+      </p>
+      <div class="form-grid">
+        <div class="field">
+          <label>Số lượng bản sao thêm vào</label>
+          <input type="number" id="arrCount" class="mono" value="10" min="1" max="100" />
+        </div>
+        <div class="field">
+          <label>Hướng rải chuyền</label>
+          <select id="arrDir">
+            <option value="x+">Dọc trục +X (Sang phải →)</option>
+            <option value="x-">Dọc trục -X (Sang trái ←)</option>
+            <option value="y+">Dọc trục +Y (Xuống dưới ↓)</option>
+            <option value="y-">Dọc trục -Y (Lên trên ↑)</option>
+          </select>
+        </div>
+        <div class="field full">
+          <label>Bước nhảy tâm-tới-tâm (Pitch mm — VD: 3000 mm = mỗi trạm cách nhau 3m)</label>
+          <input type="number" id="arrStep" class="mono" value="3000" step="100" />
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; padding-top:8px;">
+        <button class="btn btn-outline" data-close="modalArrayClone">Hủy</button>
+        <button class="btn btn-primary" id="btnApplyArray">Thực hiện Rải Trạm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 3: VIDEO / PHOTO FLOOR HOMOGRAPHY DEWARP ==================== -->
+  <div class="modal-backdrop hidden" id="modalFloorDewarp">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Cắt Video / Ảnh chụp xưởng → Nắn phẳng mặt sàn vào Khoang cột</h3>
+        <button class="mini-btn" data-close="modalFloorDewarp">✕ Đóng</button>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+        <label class="btn btn-outline" style="cursor:pointer;">
+          <span>📂 Chọn Ảnh chụp hoặc Video (.mp4/.jpg/.png)</span>
+          <input type="file" id="inpFloorMedia" accept="image/*,video/*" style="display:none;" />
+        </label>
+        <div id="videoScrubWrap" style="display:none; align-items:center; gap:6px; flex:1;">
+          <span style="font-size:11.5px; color:var(--text-muted);">Tua Video:</span>
+          <input type="range" id="videoTimeSlider" min="0" max="100" step="0.1" value="0" style="flex:1;" />
+          <button class="mini-btn" id="btnGrabVideoFrame">Chụp Frame này</button>
+        </div>
+      </div>
+
+      <div class="dewarp-canvas-wrap">
+        <canvas id="dewarpCanvas"></canvas>
+      </div>
+      <p style="font-size:11.5px; color:var(--text-muted);">
+        Kéo <strong>4 điểm góc màu xanh (P1→P2→P3→P4)</strong> trùng vào 4 góc sàn thực tế của khoang cột trên ảnh, sau đó chọn tọa độ khoang cột trên bản vẽ để trải phẳng ảnh sàn tỷ lệ 1:1.
+      </p>
+
+      <div class="form-grid" style="grid-template-columns: repeat(4, 1fr);">
+        <div class="field">
+          <label>Vị trí X trên CAD (mm)</label>
+          <input type="number" id="dwTargetX" class="mono" value="0" step="1000" />
+        </div>
+        <div class="field">
+          <label>Vị trí Y trên CAD (mm)</label>
+          <input type="number" id="dwTargetY" class="mono" value="0" step="1000" />
+        </div>
+        <div class="field">
+          <label>Chiều dài khoang (mm)</label>
+          <input type="number" id="dwTargetW" class="mono" value="6000" step="500" />
+        </div>
+        <div class="field">
+          <label>Chiều rộng khoang (mm)</label>
+          <input type="number" id="dwTargetH" class="mono" value="8000" step="500" />
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; padding-top:6px;">
+        <button class="mini-btn" id="btnClearFloorTiles" style="color:var(--accent-danger);">Xóa các ảnh sàn đã ghép</button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-outline" data-close="modalFloorDewarp">Đóng</button>
+          <button class="btn btn-primary" id="btnCommitDewarp">Nắn phẳng &amp; Đặt xuống Mặt bằng CAD</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 4: EXPORT AUTOCAD .DXF / 3D / JSON ==================== -->
+  <div class="modal-backdrop hidden" id="modalExport">
+    <div class="modal-box" style="width:min(500px, 95vw);">
+      <div class="modal-header">
+        <h3>Xuất Bản Vẽ Kỹ Thuật AutoCAD (.DXF) &amp; Mô Hình 3D</h3>
+        <button class="mini-btn" data-close="modalExport">✕ Đóng</button>
+      </div>
+
+      <div class="field">
+        <label>Phạm vi xuất dữ liệu</label>
+        <select id="expScope">
+          <option value="visible">Chỉ xuất phần đang Show / Isolate hiện tại</option>
+          <option value="all">Xuất toàn bộ Nhà máy (Tất cả Xưởng &amp; Chuyền)</option>
+        </select>
+      </div>
+
+      <div style="display:grid; grid-template-columns: 1fr; gap:8px; margin-top:4px;">
+        <button class="btn btn-primary" id="btnDoExportDXF" style="height:38px; justify-content:center;">
+          📐 Tải file AutoCAD .DXF (Tỷ lệ 1:1 mm • Chia sẵn 8 Layer chuẩn)
+        </button>
+        <button class="btn btn-outline" id="btnDoExportOBJ" style="height:36px; justify-content:center;">
+          🧊 Tải file Mô hình 3D (.GLB / .OBJ) mở bằng phần mềm 3D / PowerPoint
+        </button>
+        <button class="btn btn-outline" id="btnDoScreenshot3D" style="height:36px; justify-content:center;">
+          🖼 Chụp ảnh Phối cảnh 3D độ nét cao (.PNG) đưa vào Báo cáo
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden file input for opening .factory.json -->
+  <input type="file" id="inpOpenJson" accept=".json" style="display:none;" />
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

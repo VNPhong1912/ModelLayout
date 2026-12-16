@@ -1,0 +1,36 @@
+{
+  "asset_id": "FAC_FREIGHT_ELEVATOR_01",
+  "group_id": 10,
+  "name": "Thang máy chở hàng & Xe nâng đa tầng",
+  "display_name": "Thang máy chở hàng & Xe nâng đa tầng",
+  "mesh_url": "./assets/glb/FAC_FREIGHT_ELEVATOR_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.58,
+      3.88,
+      2.822
+    ],
+    "color": "#8b5cf6"
+  },
+  "clearance_m": {
+    "front": 1.2,
+    "back": 1.2,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [
+    "elevator_cabin",
+    "elevator_gate_front",
+    "elevator_gate_back"
+  ],
+  "mass_kg": 2400.0,
+  "traits": {
+    "elevator": {
+      "capacity_vehicles": 1,
+      "speed_m_s": 0.9,
+      "door_time_s": 0.8,
+      "pass_through": true
+    }
+  }
+}

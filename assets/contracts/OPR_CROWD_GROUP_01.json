@@ -1,0 +1,32 @@
+{
+  "asset_id": "OPR_CROWD_GROUP_01",
+  "group_id": 7,
+  "name": "Đoàn người di chuyển (Mô phỏng dòng người)",
+  "display_name": "Đoàn người di chuyển (Mô phỏng dòng người)",
+  "mesh_url": "./assets/glb/OPR_CROWD_GROUP_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.24,
+      1.676,
+      1.24
+    ],
+    "color": "#0284c7"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.25,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "mass_kg": 480.0,
+  "traits": {
+    "crowd_group": {
+      "default_count": 8,
+      "speed_m_s": 1.15,
+      "spawn_gap_s": 0.85,
+      "loop": false
+    }
+  }
+}

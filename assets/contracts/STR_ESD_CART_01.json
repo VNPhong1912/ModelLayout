@@ -1,0 +1,40 @@
+{
+  "asset_id": "STR_ESD_CART_01",
+  "group_id": 8,
+  "name": "Xe đẩy kệ 3 tầng ESD",
+  "display_name": "Xe đẩy kệ 3 tầng ESD",
+  "mesh_url": "./assets/glb/STR_ESD_CART_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.9,
+      1.12,
+      0.55
+    ],
+    "color": "#0f7b53"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.3,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "slots": [
+      {
+        "id": "cart_slot_1",
+        "pos_m": [
+          0.0,
+          0.93,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 18,
+        "trigger_level": 3
+      }
+    ]
+  }
+}

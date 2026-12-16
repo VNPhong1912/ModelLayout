@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_FIRE_STATION_01",
+  "group_id": 9,
+  "display_name": "Trụ PCCC & Bình chữa cháy 5S",
+  "mesh_url": "./assets/glb/LGC_FIRE_STATION_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.84,
+      1.448,
+      0.35
+    ],
+    "color": "#dc2626"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.1,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Trụ PCCC & Bình chữa cháy 5S"
+}

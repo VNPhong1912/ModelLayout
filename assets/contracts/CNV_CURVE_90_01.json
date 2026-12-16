@@ -1,0 +1,96 @@
+{
+  "asset_id": "CNV_CURVE_90_01",
+  "name": "Băng tải cong 90°",
+  "group_id": 5,
+  "mesh_url": "./assets/glb/CNV_CURVE_90_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.0,
+      0.8,
+      1.0
+    ],
+    "color": "#10b981"
+  },
+  "clearance_m": {
+    "front": 0.4,
+    "back": 0.4,
+    "left": 0.0,
+    "right": 0.4
+  },
+  "movable_nodes": [],
+  "mass_kg": 62.0,
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.5
+        ],
+        "dir": [
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        [
+          -0.25,
+          0.8,
+          0.04
+        ],
+        [
+          -0.08,
+          0.8,
+          0.12
+        ],
+        [
+          -0.02,
+          0.8,
+          0.28
+        ],
+        [
+          0.0,
+          0.8,
+          0.5
+        ]
+      ],
+      "speed_m_s": 0.5
+    },
+    "stretchable": false,
+    "curved": {
+      "curve_angle_deg": 90,
+      "curve_radius_m": 0.78,
+      "belt_width_m": 0.56
+    }
+  },
+  "parametric": {
+    "moduleId": "curved_conveyor",
+    "curved": true
+  },
+  "display_name": "Băng tải cong 90°"
+}

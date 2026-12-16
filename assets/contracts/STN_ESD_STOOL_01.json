@@ -1,0 +1,30 @@
+{
+  "asset_id": "STN_ESD_STOOL_01",
+  "group_id": 6,
+  "display_name": "Ghế ESD thao tác",
+  "mesh_url": "./assets/glb/STN_ESD_STOOL_01.glb",
+  "placeholder": {
+    "shape": "cylinder",
+    "dimensions_m": [
+      0.36,
+      0.48,
+      0.36
+    ],
+    "color": "#1c1f24"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.25,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "seat": {
+      "seat_height_m": 0.48,
+      "accepts_operators": true,
+      "has_backrest": false
+    }
+  }
+}

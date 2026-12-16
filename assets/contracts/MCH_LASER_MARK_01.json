@@ -1,0 +1,90 @@
+{
+  "asset_id": "MCH_LASER_MARK_01",
+  "group_id": 6,
+  "name": "Máy khắc Laser QR tự động",
+  "display_name": "Máy khắc Laser QR tự động",
+  "mesh_url": "./assets/glb/MCH_LASER_MARK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.95,
+      1.75,
+      0.95
+    ],
+    "color": "#1e293b"
+  },
+  "clearance_m": {
+    "front": 0.7,
+    "back": 0.4,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.475,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.475,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.475,
+          0.8,
+          0.0
+        ],
+        [
+          0.475,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.45,
+      "pitch_cm": 30
+    },
+    "processor": {
+      "cycle_time_s": 2.5,
+      "output_stage": "MARK_OK",
+      "requires_operator": false
+    },
+    "slots": [
+      {
+        "id": "work_slot_1",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

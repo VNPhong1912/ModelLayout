@@ -1,0 +1,76 @@
+{
+  "asset_id": "LGC_STOPPER_01",
+  "name": "Cụm Stopper & Cảm biến chặn hàng",
+  "group_id": 9,
+  "mesh_url": "./assets/glb/LGC_STOPPER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.45,
+      0.9,
+      0.72
+    ],
+    "color": "#ef4444"
+  },
+  "clearance_m": {
+    "front": 0.5,
+    "back": 0.3,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [
+    "stopper_pin"
+  ],
+  "mass_kg": 18.0,
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.225,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.225,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.225,
+          0.8,
+          0.0
+        ],
+        [
+          0.225,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.5
+    },
+    "stopper": {
+      "default_engaged": false
+    }
+  },
+  "display_name": "Cụm Stopper & Cảm biến chặn hàng"
+}

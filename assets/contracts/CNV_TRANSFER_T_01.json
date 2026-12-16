@@ -1,0 +1,87 @@
+{
+  "asset_id": "CNV_TRANSFER_T_01",
+  "group_id": 5,
+  "display_name": "Bàn chuyển hướng chữ T (Diverter 90°)",
+  "mesh_url": "./assets/glb/CNV_TRANSFER_T_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.996,
+      0.803,
+      0.997
+    ],
+    "color": "#14b8a6"
+  },
+  "clearance_m": {
+    "front": 0.0,
+    "back": 0.25,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_branch",
+        "type": "outlet",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.5
+        ],
+        "dir": [
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        [
+          0.5,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.22,
+      "pitch_cm": 30,
+      "pitch_sec": 1.4
+    },
+    "stretchable": false
+  },
+  "name": "Bàn chuyển hướng chữ T (Diverter 90°)"
+}

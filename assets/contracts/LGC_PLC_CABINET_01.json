@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_PLC_CABINET_01",
+  "group_id": 9,
+  "display_name": "Tủ điện điều khiển PLC công nghiệp",
+  "mesh_url": "./assets/glb/LGC_PLC_CABINET_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.99,
+      1.92,
+      0.674
+    ],
+    "color": "#94a3b8"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.2,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Tủ điện điều khiển PLC công nghiệp"
+}

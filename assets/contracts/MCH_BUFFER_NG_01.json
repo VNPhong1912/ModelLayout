@@ -1,0 +1,85 @@
+{
+  "asset_id": "MCH_BUFFER_NG_01",
+  "group_id": 6,
+  "name": "Bộ đệm & Phân loại NG (Buffer)",
+  "display_name": "Bộ đệm & Phân loại NG (Buffer)",
+  "mesh_url": "./assets/glb/MCH_BUFFER_NG_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.8,
+      1.55,
+      0.85
+    ],
+    "color": "#f59e0b"
+  },
+  "clearance_m": {
+    "front": 0.7,
+    "back": 0.4,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.4,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.4,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.4,
+          0.8,
+          0.0
+        ],
+        [
+          0.4,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.45,
+      "pitch_cm": 30
+    },
+    "slots": [
+      {
+        "id": "buffer_mag",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 20,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

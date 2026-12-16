@@ -1,0 +1,6103 @@
+{
+  "ok": true,
+  "assets": [
+    {
+      "asset_id": "CNT_CARTON_BOX_01",
+      "group_id": 1,
+      "display_name": "Thùng Carton đóng gói thành phẩm",
+      "mesh_url": "./assets/glb/CNT_CARTON_BOX_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.506,
+          0.36,
+          0.403
+        ],
+        "color": "#b88a55"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 4,
+          "top_offset_m": 0.356
+        },
+        "slots": [
+          {
+            "id": "carton_slot_1",
+            "pos_m": [
+              0.0,
+              0.2,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [
+              "DONE",
+              "A3",
+              "TESTED"
+            ],
+            "capacity": 10,
+            "trigger_level": 2
+          }
+        ]
+      },
+      "name": "Thùng Carton đóng gói thành phẩm"
+    },
+    {
+      "asset_id": "CNT_ESD_BIN_01",
+      "group_id": 1,
+      "display_name": "Thùng nhựa ESD CIPS",
+      "mesh_url": "./assets/glb/CNT_ESD_BIN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.42,
+          0.24,
+          0.3
+        ],
+        "color": "#1a1d22"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 5,
+          "top_offset_m": 0.232
+        },
+        "slots": [
+          {
+            "id": "bin_slot_1",
+            "pos_m": [
+              0.0,
+              0.14,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "DONE"
+            ],
+            "capacity": 24,
+            "trigger_level": 4
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_ESD_TRAY_01",
+      "group_id": 1,
+      "display_name": "Khay rãnh ESD đen",
+      "mesh_url": "./assets/glb/CNT_ESD_TRAY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.48,
+          0.14,
+          0.36
+        ],
+        "color": "#1b1e23"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 6,
+          "top_offset_m": 0.132
+        },
+        "slots": [
+          {
+            "id": "tray_slot_1",
+            "pos_m": [
+              0.0,
+              0.08,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "A3",
+              "DONE"
+            ],
+            "capacity": 12,
+            "trigger_level": 2
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_JIG_TRAY_01",
+      "group_id": 1,
+      "display_name": "Khay chứa Jig chuyên dụng ESD",
+      "mesh_url": "./assets/glb/CNT_JIG_TRAY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.704,
+          0.318,
+          0.503
+        ],
+        "color": "#1e242b"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "container_kind": "jig",
+        "stackable": {
+          "max_stack": 4,
+          "top_offset_m": 0.312
+        },
+        "slots": [
+          {
+            "id": "jig_slot_1",
+            "pos_m": [
+              0.0,
+              0.16,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "JIG_CARRIER_01"
+            ],
+            "accepts_stages": [
+              "JIG"
+            ],
+            "capacity": 10,
+            "trigger_level": 2
+          }
+        ]
+      },
+      "name": "Khay chứa Jig chuyên dụng ESD"
+    },
+    {
+      "asset_id": "CNT_PALLET_CAGE_01",
+      "name": "Pallet Lồng thép gấp gọn (1.2×1m)",
+      "display_name": "Pallet Lồng thép gấp gọn (1.2×1m)",
+      "group_id": 1,
+      "mesh_url": "./assets/glb/CNT_PALLET_CAGE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          0.9,
+          1.0
+        ],
+        "color": "#94a3b8"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.12,
+        "right": 0.12
+      },
+      "movable_nodes": [],
+      "mass_kg": 52.0,
+      "traits": {
+        "grabbable": true,
+        "stackable": true,
+        "max_stack": 4,
+        "slots": [
+          {
+            "id": "pallet_load_slot",
+            "pos_m": [
+              0.0,
+              0.16,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK"
+            ],
+            "capacity": 36,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_PALLET_ESD_01",
+      "name": "Pallet Nhựa tĩnh điện ESD (1.1×1.1m)",
+      "display_name": "Pallet Nhựa tĩnh điện ESD (1.1×1.1m)",
+      "group_id": 1,
+      "mesh_url": "./assets/glb/CNT_PALLET_ESD_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.1,
+          0.14,
+          1.1
+        ],
+        "color": "#1f232b"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.12,
+        "right": 0.12
+      },
+      "movable_nodes": [],
+      "mass_kg": 16.0,
+      "traits": {
+        "grabbable": true,
+        "stackable": true,
+        "max_stack": 8,
+        "slots": [
+          {
+            "id": "pallet_load_slot",
+            "pos_m": [
+              0.0,
+              0.14,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK"
+            ],
+            "capacity": 20,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_PALLET_PLASTIC_01",
+      "name": "Pallet Nhựa tải nặng HDPE (1.2×1m)",
+      "display_name": "Pallet Nhựa tải nặng HDPE (1.2×1m)",
+      "group_id": 1,
+      "mesh_url": "./assets/glb/CNT_PALLET_PLASTIC_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          0.15,
+          1.0
+        ],
+        "color": "#1d63d2"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.12,
+        "right": 0.12
+      },
+      "movable_nodes": [],
+      "mass_kg": 18.5,
+      "traits": {
+        "grabbable": true,
+        "stackable": true,
+        "max_stack": 8,
+        "slots": [
+          {
+            "id": "pallet_load_slot",
+            "pos_m": [
+              0.0,
+              0.15,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK"
+            ],
+            "capacity": 24,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_PALLET_WOOD_01",
+      "name": "Pallet Gỗ ISO 4 hướng (1.2×1m)",
+      "display_name": "Pallet Gỗ ISO 4 hướng (1.2×1m)",
+      "group_id": 1,
+      "mesh_url": "./assets/glb/CNT_PALLET_WOOD_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          0.15,
+          1.0
+        ],
+        "color": "#c28e56"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.12,
+        "right": 0.12
+      },
+      "movable_nodes": [],
+      "mass_kg": 24.0,
+      "traits": {
+        "grabbable": true,
+        "stackable": true,
+        "max_stack": 8,
+        "slots": [
+          {
+            "id": "pallet_load_slot",
+            "pos_m": [
+              0.0,
+              0.15,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK"
+            ],
+            "capacity": 24,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNT_SMT_MAGAZINE_01",
+      "group_id": 1,
+      "display_name": "Khay Magazine đựng PCB SMT (50 khe)",
+      "mesh_url": "./assets/glb/CNT_SMT_MAGAZINE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.458,
+          0.56,
+          0.401
+        ],
+        "color": "#262c34"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 2,
+          "top_offset_m": 0.556
+        },
+        "slots": [
+          {
+            "id": "mag_slot_1",
+            "pos_m": [
+              0.0,
+              0.28,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "DONE"
+            ],
+            "capacity": 50,
+            "trigger_level": 5
+          }
+        ]
+      },
+      "name": "Khay Magazine đựng PCB SMT (50 khe)"
+    },
+    {
+      "asset_id": "CNT_TOTE_KLT_01",
+      "name": "Thùng nhựa KLT tiêu chuẩn",
+      "group_id": 1,
+      "mesh_url": "./assets/glb/CNT_TOTE_KLT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.6,
+          0.28,
+          0.4
+        ],
+        "color": "#0e7490"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "mass_kg": 2.4,
+      "traits": {
+        "grabbable": true,
+        "stackable": true,
+        "max_stack": 6,
+        "slots": [
+          {
+            "id": "inside_slot",
+            "pos_m": [
+              0.0,
+              0.04,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED"
+            ],
+            "capacity": 8,
+            "trigger_level": 2
+          }
+        ]
+      },
+      "display_name": "Thùng nhựa KLT tiêu chuẩn"
+    },
+    {
+      "asset_id": "VEH_AGV_FORK_01",
+      "name": "Xe nâng AGV tự hành",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_AGV_FORK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.9,
+          1.35,
+          1.6
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 1.2,
+        "back": 0.8,
+        "left": 0.4,
+        "right": 0.4
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 420.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.1,
+          "path_length_m": 4.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.14,
+              0.62
+            ],
+            "accepts_asset_ids": [
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "TESTED"
+            ],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "display_name": "Xe nâng AGV tự hành"
+    },
+    {
+      "asset_id": "VEH_AGV_UNDERRIDE_01",
+      "name": "Robot AGV Chui gầm nâng Kệ/Pallet",
+      "display_name": "Robot AGV Chui gầm nâng Kệ/Pallet",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_AGV_UNDERRIDE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.76,
+          0.28,
+          1.04
+        ],
+        "color": "#f97316"
+      },
+      "clearance_m": {
+        "front": 0.8,
+        "back": 0.7,
+        "left": 0.35,
+        "right": 0.35
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 145.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.5,
+          "load_time_s": 2.0,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.28,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "VEH_AMR_DECK_01",
+      "name": "Robot tự hành AMR Mặt bàn con lăn",
+      "display_name": "Robot tự hành AMR Mặt bàn con lăn",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_AMR_DECK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.74,
+          0.78,
+          1.02
+        ],
+        "color": "#0891b2"
+      },
+      "clearance_m": {
+        "front": 0.85,
+        "back": 0.7,
+        "left": 0.35,
+        "right": 0.35
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 160.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.6,
+          "load_time_s": 1.6,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.78,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "VEH_AMR_PALLET_01",
+      "name": "Robot tự hành AMR Nâng Pallet 1.0T",
+      "display_name": "Robot tự hành AMR Nâng Pallet 1.0T",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_AMR_PALLET_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.98,
+          0.31,
+          1.3
+        ],
+        "color": "#06b6d4"
+      },
+      "clearance_m": {
+        "front": 0.95,
+        "back": 0.7,
+        "left": 0.35,
+        "right": 0.35
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 280.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.4,
+          "load_time_s": 2.2,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.32,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "VEH_FLAT_DOLLY_01",
+      "group_id": 2,
+      "display_name": "Xe đẩy tay 1 mặt nằm sát đất (OP đẩy)",
+      "mesh_url": "./assets/glb/VEH_FLAT_DOLLY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.62,
+          0.886,
+          0.99
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.5,
+        "back": 0.8,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "requires_operator": true,
+        "locomotion": {
+          "speed_m_s": 1.05,
+          "load_time_s": 2.0,
+          "requires_operator": true
+        },
+        "slots": [
+          {
+            "id": "dolly_deck_1",
+            "pos_m": [
+              0.0,
+              0.19,
+              0.05
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 12,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "name": "Xe đẩy tay 1 mặt nằm sát đất (OP đẩy)"
+    },
+    {
+      "asset_id": "VEH_FORKLIFT_ELEC_01",
+      "name": "Xe nâng điện ngồi lái 1.5T",
+      "display_name": "Xe nâng điện ngồi lái 1.5T",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_FORKLIFT_ELEC_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.12,
+          2.09,
+          2.24
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 1.4,
+        "back": 0.7,
+        "left": 0.35,
+        "right": 0.35
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 2650.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.8,
+          "load_time_s": 2.8,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.18,
+              0.72
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "VEH_PALLET_JACK_01",
+      "name": "Xe nâng tay điện thấp (Pallet Jack)",
+      "display_name": "Xe nâng tay điện thấp (Pallet Jack)",
+      "group_id": 2,
+      "mesh_url": "./assets/glb/VEH_PALLET_JACK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.72,
+          1.25,
+          1.66
+        ],
+        "color": "#ea580c"
+      },
+      "clearance_m": {
+        "front": 1.0,
+        "back": 0.7,
+        "left": 0.35,
+        "right": 0.35
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "mass_kg": 240.0,
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 1.2,
+          "load_time_s": 2.4,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.14,
+              0.34
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "VEH_REACH_TRUCK_01",
+      "group_id": 2,
+      "display_name": "Xe nâng tầm cao lối đi hẹp (Reach Truck)",
+      "mesh_url": "./assets/glb/VEH_REACH_TRUCK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.13,
+          2.54,
+          2.229
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.5,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "fork_carriage"
+      ],
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 2.2,
+          "load_time_s": 2.6,
+          "max_stack": 3
+        },
+        "slots": [
+          {
+            "id": "reach_fork_slot_1",
+            "pos_m": [
+              0.0,
+              0.16,
+              0.65
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "name": "Xe nâng tầm cao lối đi hẹp (Reach Truck)"
+    },
+    {
+      "asset_id": "VEH_TUGGER_TRAIN_01",
+      "group_id": 2,
+      "display_name": "Xe đầu kéo vật tư (Tugger Tow Tractor)",
+      "mesh_url": "./assets/glb/VEH_TUGGER_TRAIN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.98,
+          1.42,
+          2.13
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.8,
+        "back": 1.0,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [],
+      "traits": {
+        "locomotion": {
+          "speed_m_s": 2.4,
+          "load_time_s": 2.2
+        },
+        "slots": [
+          {
+            "id": "tugger_deck_1",
+            "pos_m": [
+              0.0,
+              0.68,
+              -0.45
+            ],
+            "accepts_asset_ids": [
+              "CNT_TOTE_KLT_01",
+              "CNT_CARTON_BOX_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 4,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "name": "Xe đầu kéo vật tư (Tugger Tow Tractor)"
+    },
+    {
+      "asset_id": "PRD_FINISHED_BOX_01",
+      "group_id": 3,
+      "display_name": "Hộp thành phẩm hoàn chỉnh",
+      "mesh_url": "./assets/glb/PRD_FINISHED_BOX_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.338,
+          0.14,
+          0.242
+        ],
+        "color": "#e2e8f0"
+      },
+      "clearance_m": {
+        "front": 0.05,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 8,
+          "top_offset_m": 0.138
+        },
+        "editable_size": "lwh"
+      },
+      "name": "Hộp thành phẩm hoàn chỉnh"
+    },
+    {
+      "asset_id": "PRD_HOUSING_ASM_01",
+      "group_id": 3,
+      "display_name": "Bán thành phẩm đã lắp vỏ nhôm",
+      "mesh_url": "./assets/glb/PRD_HOUSING_ASM_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.278,
+          0.079,
+          0.204
+        ],
+        "color": "#334155"
+      },
+      "clearance_m": {
+        "front": 0.05,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 6,
+          "top_offset_m": 0.078
+        },
+        "editable_size": "lwh"
+      },
+      "name": "Bán thành phẩm đã lắp vỏ nhôm"
+    },
+    {
+      "asset_id": "PRD_PCBA_UNIT_01",
+      "name": "Bán thành phẩm PCBA",
+      "group_id": 3,
+      "mesh_url": "./assets/glb/PRD_PCBA_UNIT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.28,
+          0.08,
+          0.22
+        ],
+        "color": "#22c55e"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.0,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "mass_kg": 0.45,
+      "traits": {
+        "grabbable": true,
+        "stackable": false,
+        "product_stage": "PCBA",
+        "editable_size": "lwh"
+      },
+      "display_name": "Bán thành phẩm PCBA"
+    },
+    {
+      "asset_id": "JIG_ASM_TRAY_01",
+      "group_id": 4,
+      "display_name": "Khay đen lắp ráp ESD (Jig Khay Lắp Ráp)",
+      "name": "Khay đen lắp ráp ESD (Jig Khay Lắp Ráp)",
+      "mesh_url": "./assets/glb/JIG_ASM_TRAY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.43,
+          0.052,
+          0.343
+        ],
+        "color": "#1a1e24"
+      },
+      "clearance_m": {
+        "front": 0.04,
+        "back": 0.04,
+        "left": 0.04,
+        "right": 0.04
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "jig_category": "assembly_tray",
+        "editable_size": "lwh",
+        "stackable": {
+          "max_stack": 15,
+          "top_offset_m": 0.048
+        },
+        "slots": [
+          {
+            "id": "asm_nest_1",
+            "pos_m": [
+              0.0,
+              0.046,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "PRD_SUBASM_01",
+              "PRD_HOUSING_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "A3"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "JIG_CARRIER_01",
+      "group_id": 4,
+      "display_name": "Đế Jig Carrier chở mạch",
+      "mesh_url": "./assets/glb/JIG_CARRIER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.418,
+          0.059,
+          0.338
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.05,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "stackable": {
+          "max_stack": 12,
+          "top_offset_m": 0.056
+        },
+        "slots": [
+          {
+            "id": "pcb_nest_1",
+            "pos_m": [
+              0.0,
+              0.052,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "A3"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lwh",
+        "jig_category": "solder_small"
+      },
+      "name": "Đế Jig Carrier chở mạch"
+    },
+    {
+      "asset_id": "JIG_INVERTER_01",
+      "group_id": 4,
+      "display_name": "Trạm lật mạch tự động 180° (Inverter)",
+      "mesh_url": "./assets/glb/JIG_INVERTER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.84,
+          1.25,
+          0.804
+        ],
+        "color": "#cbd5e1"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.3,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.425,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.425,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.425,
+              0.8,
+              0.0
+            ],
+            [
+              0.425,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.22,
+          "pitch_cm": 30,
+          "pitch_sec": 1.4
+        },
+        "processor": {
+          "cycle_time_s": 3.5
+        }
+      },
+      "name": "Trạm lật mạch tự động 180° (Inverter)"
+    },
+    {
+      "asset_id": "JIG_LIFTER_01",
+      "name": "Bàn nâng hạ hồi Jig (0.25m ↔ 0.80m)",
+      "group_id": 4,
+      "mesh_url": "./assets/glb/JIG_LIFTER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.0,
+          0.85,
+          0.8
+        ],
+        "color": "#f97316"
+      },
+      "clearance_m": {
+        "front": 0.4,
+        "back": 0.4,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "lifter_platform"
+      ],
+      "mass_kg": 115.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_upper",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_upper",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "in_lower",
+            "type": "inlet",
+            "pos_m": [
+              0.5,
+              0.25,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_lower",
+            "type": "outlet",
+            "pos_m": [
+              -0.5,
+              0.25,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          }
+        ],
+        "slots": [
+          {
+            "id": "lifter_slot",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5
+        },
+        "lifter": {
+          "upper_y_m": 0.8,
+          "lower_y_m": 0.25,
+          "travel_time_s": 1.4,
+          "default_mode": "down"
+        }
+      },
+      "display_name": "Bàn nâng hạ hồi Jig (0.25m ↔ 0.80m)"
+    },
+    {
+      "asset_id": "JIG_SMT_OVEN_01",
+      "group_id": 4,
+      "display_name": "Jig qua lò lớn chuẩn SMT (Reflow/Wave Pallet)",
+      "name": "Jig qua lò lớn chuẩn SMT (Reflow/Wave Pallet)",
+      "mesh_url": "./assets/glb/JIG_SMT_OVEN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.52,
+          0.048,
+          0.422
+        ],
+        "color": "#37443a"
+      },
+      "clearance_m": {
+        "front": 0.05,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "jig_category": "smt_oven",
+        "editable_size": "lwh",
+        "fits_horiz_return": true,
+        "stackable": {
+          "max_stack": 10,
+          "top_offset_m": 0.044
+        },
+        "slots": [
+          {
+            "id": "smt_pallet_nest",
+            "pos_m": [
+              0.0,
+              0.042,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "PRD_SUBASM_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "A3"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "JIG_TEST_FIXTURE_01",
+      "group_id": 4,
+      "display_name": "Jig Test chức năng (ICT / FCT Test Fixture)",
+      "name": "Jig Test chức năng (ICT / FCT Test Fixture)",
+      "mesh_url": "./assets/glb/JIG_TEST_FIXTURE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.48,
+          0.095,
+          0.42
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 0.05,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "jig_category": "test_fixture",
+        "editable_size": "lwh",
+        "fits_horiz_return": true,
+        "stackable": {
+          "max_stack": 6,
+          "top_offset_m": 0.09
+        },
+        "slots": [
+          {
+            "id": "test_bed_slot",
+            "pos_m": [
+              0.0,
+              0.058,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "PRD_SUBASM_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2",
+              "A3",
+              "T1",
+              "T2"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "CNV_BALL_TRANSFER_01",
+      "group_id": 5,
+      "display_name": "Bàn băng tải bi lăn thủ công (Ball Transfer)",
+      "mesh_url": "./assets/glb/CNV_BALL_TRANSFER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.996,
+          0.801,
+          0.796
+        ],
+        "color": "#94a3b8"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "parametric": {
+        "moduleId": "ball_transfer_table",
+        "stretchable": true
+      },
+      "traits": {
+        "stretchable": true,
+        "manual_push": true,
+        "editable_size": "lw",
+        "conveyor_kind": "ball_transfer",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "side_1",
+            "type": "bidirectional",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.4
+            ],
+            "dir": [
+              0,
+              0,
+              1
+            ]
+          },
+          {
+            "id": "side_2",
+            "type": "bidirectional",
+            "pos_m": [
+              0.0,
+              0.8,
+              -0.4
+            ],
+            "dir": [
+              0,
+              0,
+              -1
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.16,
+          "pitch_cm": 30,
+          "pitch_sec": 2.0
+        }
+      },
+      "name": "Bàn băng tải bi lăn thủ công (Ball Transfer)"
+    },
+    {
+      "asset_id": "CNV_BELT_1M_01",
+      "name": "Băng tải PVC 1M (Kéo giãn + Phụ kiện)",
+      "group_id": 5,
+      "mesh_url": "./assets/glb/CNV_BELT_1M_01.glb",
+      "parametric": {
+        "moduleId": "belt_conveyor_1m",
+        "stretchAxis": "x"
+      },
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.0,
+          0.8,
+          0.6
+        ],
+        "color": "#0d7a5f"
+      },
+      "clearance_m": {
+        "front": 0.35,
+        "back": 0.35,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "mass_kg": 48.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.2,
+          "pitch_cm": 30,
+          "pitch_sec": 1.5
+        },
+        "stretchable": true
+      },
+      "display_name": "Băng tải PVC 1M (Kéo giãn + Phụ kiện)"
+    },
+    {
+      "asset_id": "CNV_CURVE_180_01",
+      "group_id": 5,
+      "display_name": "Băng tải cong chữ U 180°",
+      "mesh_url": "./assets/glb/CNV_CURVE_180_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.6,
+          0.808,
+          1.6
+        ],
+        "color": "#10b981"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.25,
+        "left": 0.0,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.8,
+              0.8,
+              -0.5
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              -0.8,
+              0.8,
+              0.5
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.8,
+              0.8,
+              -0.5
+            ],
+            [
+              0.0,
+              0.8,
+              -0.5
+            ],
+            [
+              0.35,
+              0.8,
+              -0.35
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.35,
+              0.8,
+              0.35
+            ],
+            [
+              0.0,
+              0.8,
+              0.5
+            ],
+            [
+              -0.8,
+              0.8,
+              0.5
+            ]
+          ],
+          "speed_m_s": 0.2,
+          "pitch_cm": 30,
+          "pitch_sec": 1.5
+        },
+        "stretchable": false,
+        "curved": {
+          "curve_angle_deg": 180,
+          "curve_radius_m": 0.5,
+          "belt_width_m": 0.54
+        }
+      },
+      "name": "Băng tải cong chữ U 180°",
+      "parametric": {
+        "moduleId": "curved_conveyor",
+        "curved": true
+      }
+    },
+    {
+      "asset_id": "CNV_CURVE_90_01",
+      "name": "Băng tải cong 90°",
+      "group_id": 5,
+      "mesh_url": "./assets/glb/CNV_CURVE_90_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.0,
+          0.8,
+          1.0
+        ],
+        "color": "#10b981"
+      },
+      "clearance_m": {
+        "front": 0.4,
+        "back": 0.4,
+        "left": 0.0,
+        "right": 0.4
+      },
+      "movable_nodes": [],
+      "mass_kg": 62.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.5
+            ],
+            "dir": [
+              0,
+              0,
+              1
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              -0.25,
+              0.8,
+              0.04
+            ],
+            [
+              -0.08,
+              0.8,
+              0.12
+            ],
+            [
+              -0.02,
+              0.8,
+              0.28
+            ],
+            [
+              0.0,
+              0.8,
+              0.5
+            ]
+          ],
+          "speed_m_s": 0.5
+        },
+        "stretchable": false,
+        "curved": {
+          "curve_angle_deg": 90,
+          "curve_radius_m": 0.78,
+          "belt_width_m": 0.56
+        }
+      },
+      "parametric": {
+        "moduleId": "curved_conveyor",
+        "curved": true
+      },
+      "display_name": "Băng tải cong 90°"
+    },
+    {
+      "asset_id": "CNV_GATE_PASS_01",
+      "group_id": 5,
+      "display_name": "Cổng gập băng tải cho OP đi qua (Gate)",
+      "mesh_url": "./assets/glb/CNV_GATE_PASS_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.996,
+          0.8,
+          0.719
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.2,
+          "pitch_cm": 30,
+          "pitch_sec": 1.5
+        },
+        "stretchable": false
+      },
+      "name": "Cổng gập băng tải cho OP đi qua (Gate)"
+    },
+    {
+      "asset_id": "CNV_JIG_RETURN_01",
+      "name": "Băng tải hồi Jig tầng dưới (0.25m)",
+      "group_id": 5,
+      "mesh_url": "./assets/glb/CNV_JIG_RETURN_01.glb",
+      "parametric": {
+        "moduleId": "belt_conveyor_1m",
+        "stretchAxis": "x",
+        "isReturn": true
+      },
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.0,
+          0.25,
+          0.42
+        ],
+        "color": "#0d7a5f"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.0,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "mass_kg": 28.0,
+      "traits": {
+        "is_return_conveyor": true,
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.25,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.25,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.25,
+              0.0
+            ],
+            [
+              0.5,
+              0.25,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.2,
+          "pitch_cm": 30,
+          "pitch_sec": 1.5
+        },
+        "stretchable": true
+      },
+      "display_name": "Băng tải hồi Jig tầng dưới (0.25m)"
+    },
+    {
+      "asset_id": "CNV_JIG_RETURN_HORIZ_01",
+      "group_id": 5,
+      "display_name": "Băng tải hồi Jig dọc (SMT)",
+      "mesh_url": "./assets/glb/CNV_JIG_RETURN_HORIZ_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.49,
+          0.8,
+          0.428
+        ],
+        "color": "#f59e0b"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.25,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "parametric": {
+        "moduleId": "jig_return_horiz_conveyor",
+        "stretchable": true
+      },
+      "traits": {
+        "stretchable": true,
+        "is_return_conveyor": true,
+        "return_style": "horizontal",
+        "conveyor_kind": "jig_return_horiz",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            [
+              0.75,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.22,
+          "pitch_cm": 35,
+          "pitch_sec": 1.6
+        }
+      },
+      "name": "Băng tải hồi Jig dọc (SMT)"
+    },
+    {
+      "asset_id": "CNV_JIG_XFER_CROSS_01",
+      "group_id": 5,
+      "display_name": "Băng tải chuyển Jig ngang 90° (SMT)",
+      "name": "Băng tải chuyển Jig ngang 90° (SMT)",
+      "mesh_url": "./assets/glb/CNV_JIG_XFER_CROSS_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          0.8,
+          0.57
+        ],
+        "color": "#f59e0b"
+      },
+      "clearance_m": {
+        "front": 0.2,
+        "back": 0.2,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "parametric": {
+        "moduleId": "jig_xfer_cross_conveyor",
+        "stretchable": true
+      },
+      "traits": {
+        "stretchable": true,
+        "is_return_conveyor": true,
+        "return_style": "cross_90",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            [
+              0.6,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5,
+          "pitch_cm": 35
+        }
+      }
+    },
+    {
+      "asset_id": "CNV_PTH_CHAIN_01",
+      "group_id": 5,
+      "display_name": "Băng tải PTH 2 dải dây xích 2 bên",
+      "mesh_url": "./assets/glb/CNV_PTH_CHAIN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.496,
+          0.8,
+          0.562
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "parametric": {
+        "moduleId": "pth_chain_conveyor",
+        "stretchable": true
+      },
+      "traits": {
+        "stretchable": true,
+        "conveyor_kind": "pth_chain",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            [
+              0.75,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.16,
+          "pitch_cm": 30,
+          "pitch_sec": 2.0
+        }
+      },
+      "name": "Băng tải PTH 2 dải dây xích 2 bên"
+    },
+    {
+      "asset_id": "CNV_ROLLER_2M_01",
+      "group_id": 5,
+      "display_name": "Băng tải con lăn 2m (Roller Conveyor)",
+      "mesh_url": "./assets/glb/CNV_ROLLER_2M_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.0,
+          0.799,
+          0.794
+        ],
+        "color": "#0f766e"
+      },
+      "clearance_m": {
+        "front": 0.35,
+        "back": 0.35,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "roller_group"
+      ],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.0,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.0,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.0,
+              0.8,
+              0.0
+            ],
+            [
+              1.0,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.25,
+          "pitch_cm": 30,
+          "pitch_sec": 1.2
+        },
+        "stretchable": true
+      },
+      "name": "Băng tải con lăn 2m (Roller Conveyor)"
+    },
+    {
+      "asset_id": "CNV_TRANSFER_T_01",
+      "group_id": 5,
+      "display_name": "Bàn chuyển hướng chữ T (Diverter 90°)",
+      "mesh_url": "./assets/glb/CNV_TRANSFER_T_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.996,
+          0.803,
+          0.997
+        ],
+        "color": "#14b8a6"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.25,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_branch",
+            "type": "outlet",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.5
+            ],
+            "dir": [
+              0,
+              0,
+              1
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.22,
+          "pitch_cm": 30,
+          "pitch_sec": 1.4
+        },
+        "stretchable": false
+      },
+      "name": "Bàn chuyển hướng chữ T (Diverter 90°)"
+    },
+    {
+      "asset_id": "CNV_WHEEL_MANUAL_01",
+      "group_id": 5,
+      "display_name": "Băng tải bánh xe đen thủ công (OP đẩy tay)",
+      "mesh_url": "./assets/glb/CNV_WHEEL_MANUAL_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.49,
+          0.799,
+          0.528
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "parametric": {
+        "moduleId": "wheel_manual_conveyor",
+        "stretchable": true
+      },
+      "traits": {
+        "stretchable": true,
+        "manual_push": true,
+        "conveyor_kind": "manual_wheel",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            [
+              0.75,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.18,
+          "pitch_cm": 30,
+          "pitch_sec": 1.8
+        }
+      },
+      "name": "Băng tải bánh xe đen thủ công (OP đẩy tay)"
+    },
+    {
+      "asset_id": "MCH_AOI_INLINE_01",
+      "group_id": 6,
+      "name": "Máy kiểm tra quang học AOI",
+      "display_name": "Máy kiểm tra quang học AOI",
+      "mesh_url": "./assets/glb/MCH_AOI_INLINE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.82,
+          1.25
+        ],
+        "color": "#1d4ed8"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [
+        "door_panel"
+      ],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            [
+              0.6,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 4.2,
+          "output_stage": "AOI_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "test_handling_s": 0.5,
+        "test_time_s": 4.2
+      }
+    },
+    {
+      "asset_id": "MCH_BUFFER_NG_01",
+      "group_id": 6,
+      "name": "Bộ đệm & Phân loại NG (Buffer)",
+      "display_name": "Bộ đệm & Phân loại NG (Buffer)",
+      "mesh_url": "./assets/glb/MCH_BUFFER_NG_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.8,
+          1.55,
+          0.85
+        ],
+        "color": "#f59e0b"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.4,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.4,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.4,
+              0.8,
+              0.0
+            ],
+            [
+              0.4,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "slots": [
+          {
+            "id": "buffer_mag",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 20,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_BURNIN_CHAMBER_01",
+      "group_id": 6,
+      "display_name": "Buồng lão hóa nhiệt (Burn-in Chamber)",
+      "mesh_url": "./assets/glb/MCH_BURNIN_CHAMBER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.58,
+          2.04,
+          1.292
+        ],
+        "color": "#e2e8f0"
+      },
+      "clearance_m": {
+        "front": 1.1,
+        "back": 0.4,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "door_panel"
+      ],
+      "traits": {
+        "processor": {
+          "cycle_time_s": 24.0
+        },
+        "slots": [
+          {
+            "id": "burnin_rack_1",
+            "pos_m": [
+              -0.15,
+              0.9,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [
+              "A2",
+              "A3",
+              "TESTED"
+            ],
+            "capacity": 24,
+            "trigger_level": 4
+          }
+        ],
+        "semi_auto": true
+      },
+      "name": "Buồng lão hóa nhiệt (Burn-in Chamber)"
+    },
+    {
+      "asset_id": "MCH_CASE_SEALER_01",
+      "group_id": 6,
+      "display_name": "Máy dán băng keo thùng Carton tự động",
+      "mesh_url": "./assets/glb/MCH_CASE_SEALER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.48,
+          1.54,
+          0.976
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.75,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.75,
+              0.8,
+              0.0
+            ],
+            [
+              0.75,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.25,
+          "pitch_cm": 50,
+          "pitch_sec": 2.0
+        },
+        "processor": {
+          "cycle_time_s": 4.0
+        }
+      },
+      "name": "Máy dán băng keo thùng Carton tự động"
+    },
+    {
+      "asset_id": "MCH_CHECKWEIGHER_01",
+      "group_id": 6,
+      "display_name": "Máy cân kiểm tra & Đẩy NG (Checkweigher)",
+      "mesh_url": "./assets/glb/MCH_CHECKWEIGHER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.18,
+          1.48,
+          0.869
+        ],
+        "color": "#cbd5e1"
+      },
+      "clearance_m": {
+        "front": 0.65,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            [
+              0.6,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.28,
+          "pitch_cm": 30,
+          "pitch_sec": 1.1
+        },
+        "processor": {
+          "cycle_time_s": 1.8
+        }
+      },
+      "name": "Máy cân kiểm tra & Đẩy NG (Checkweigher)"
+    },
+    {
+      "asset_id": "MCH_CURING_OVEN_01",
+      "group_id": 6,
+      "name": "Lò sấy băng tải (Curing Oven)",
+      "display_name": "Lò sấy băng tải (Curing Oven)",
+      "mesh_url": "./assets/glb/MCH_CURING_OVEN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.4,
+          1.48,
+          1.05
+        ],
+        "color": "#f97316"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.2,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.2,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.2,
+              0.8,
+              0.0
+            ],
+            [
+              1.2,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.3,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 10.0,
+          "output_stage": "CURE_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_DISPENSER_01",
+      "group_id": 6,
+      "name": "Máy điểm keo tự động (Dispenser)",
+      "display_name": "Máy điểm keo tự động (Dispenser)",
+      "mesh_url": "./assets/glb/MCH_DISPENSER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.0,
+          1.68,
+          0.92
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.5,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.5,
+              0.8,
+              0.0
+            ],
+            [
+              0.5,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 4.0,
+          "output_stage": "GLUE_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_FLUX_SPRAY_01",
+      "group_id": 6,
+      "name": "Buồng phun Flux tự động",
+      "display_name": "Buồng phun Flux tự động",
+      "mesh_url": "./assets/glb/MCH_FLUX_SPRAY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.1,
+          1.7,
+          1.05
+        ],
+        "color": "#94a3b8"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            [
+              0.55,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 3.5,
+          "output_stage": "FLUX_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_GLUE_SEMI_DUAL_01",
+      "group_id": 6,
+      "name": "Máy điểm keo bán tự động 2 làn (1 đầu phun)",
+      "display_name": "Máy điểm keo bán tự động 2 làn (1 đầu phun)",
+      "mesh_url": "./assets/glb/MCH_GLUE_SEMI_DUAL_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.116,
+          1.461,
+          1.041
+        ],
+        "color": "#2b3d59"
+      },
+      "clearance_m": {
+        "front": 0.65,
+        "back": 0.3,
+        "left": 0.2,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "lane_y1",
+        "lane_y2",
+        "gantry_x_head"
+      ],
+      "traits": {
+        "semi_auto": true,
+        "dual_lane_shared_head": true,
+        "supports_glue_tank_acc": true,
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "GLUE_OK",
+          "requires_operator": true
+        },
+        "slots": [
+          {
+            "id": "glue_lane_1",
+            "pos_m": [
+              -0.215,
+              0.87,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          },
+          {
+            "id": "glue_lane_2",
+            "pos_m": [
+              0.215,
+              0.87,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_GLUE_SEMI_SINGLE_01",
+      "group_id": 6,
+      "name": "Máy điểm keo bán tự động 1 làn (1 đầu phun)",
+      "display_name": "Máy điểm keo bán tự động 1 làn (1 đầu phun)",
+      "mesh_url": "./assets/glb/MCH_GLUE_SEMI_SINGLE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.856,
+          1.461,
+          1.041
+        ],
+        "color": "#2b3d59"
+      },
+      "clearance_m": {
+        "front": 0.65,
+        "back": 0.3,
+        "left": 0.2,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "lane_y_center",
+        "gantry_x_head"
+      ],
+      "traits": {
+        "semi_auto": true,
+        "dual_lane_shared_head": false,
+        "supports_glue_tank_acc": true,
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "GLUE_OK",
+          "requires_operator": true
+        },
+        "slots": [
+          {
+            "id": "glue_lane_center",
+            "pos_m": [
+              0.0,
+              0.87,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_ICT_FCT_01",
+      "group_id": 6,
+      "name": "Máy test mạch ICT / FCT",
+      "display_name": "Máy test mạch ICT / FCT",
+      "mesh_url": "./assets/glb/MCH_ICT_FCT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.1,
+          1.78,
+          1.05
+        ],
+        "color": "#64748b"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            [
+              0.55,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 5.5,
+          "output_stage": "TEST_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "test_handling_s": 1.0,
+        "test_time_s": 5.5
+      }
+    },
+    {
+      "asset_id": "MCH_LASER_MARK_01",
+      "group_id": 6,
+      "name": "Máy khắc Laser QR tự động",
+      "display_name": "Máy khắc Laser QR tự động",
+      "mesh_url": "./assets/glb/MCH_LASER_MARK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.95,
+          1.75,
+          0.95
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.475,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.475,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.475,
+              0.8,
+              0.0
+            ],
+            [
+              0.475,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 2.5,
+          "output_stage": "MARK_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_LOADER_IN_01",
+      "group_id": 6,
+      "name": "Máy cấp phôi Input tự động",
+      "display_name": "Máy cấp phôi Input tự động",
+      "mesh_url": "./assets/glb/MCH_LOADER_IN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.65,
+          0.9
+        ],
+        "color": "#e8ecf2"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              0.0,
+              0.8,
+              0.0
+            ],
+            [
+              0.6,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "auto_input": {
+          "cycle_time_s": 3.0
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_PALLETIZER_01",
+      "group_id": 6,
+      "display_name": "Robot 6 trục xếp Pallet (Palletizer)",
+      "mesh_url": "./assets/glb/MCH_PALLETIZER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.18,
+          2.198,
+          1.39
+        ],
+        "color": "#f97316"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.7,
+        "left": 0.7,
+        "right": 0.7
+      },
+      "movable_nodes": [],
+      "traits": {
+        "processor": {
+          "cycle_time_s": 5.5
+        }
+      },
+      "name": "Robot 6 trục xếp Pallet (Palletizer)"
+    },
+    {
+      "asset_id": "MCH_PALLET_WRAPPER_01",
+      "group_id": 6,
+      "display_name": "Máy quấn màng Pallet tự động",
+      "mesh_url": "./assets/glb/MCH_PALLET_WRAPPER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.529,
+          2.35,
+          1.58
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.8,
+        "back": 0.5,
+        "left": 1.2,
+        "right": 0.4
+      },
+      "movable_nodes": [],
+      "traits": {
+        "processor": {
+          "cycle_time_s": 18.0
+        },
+        "slots": [
+          {
+            "id": "pallet_turntable_1",
+            "pos_m": [
+              -0.28,
+              0.09,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01"
+            ],
+            "accepts_stages": [
+              "DONE"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "semi_auto": true
+      },
+      "name": "Máy quấn màng Pallet tự động"
+    },
+    {
+      "asset_id": "MCH_PICK_PLACE_01",
+      "group_id": 6,
+      "name": "Máy gắp linh kiện SMT (Pick & Place)",
+      "display_name": "Máy gắp linh kiện SMT (Pick & Place)",
+      "mesh_url": "./assets/glb/MCH_PICK_PLACE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          1.62,
+          1.4
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.9,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.9,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.9,
+              0.8,
+              0.0
+            ],
+            [
+              0.9,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 7.0,
+          "output_stage": "SMT_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_PRESS_PNEU_01",
+      "group_id": 6,
+      "display_name": "Máy ép khí nén để bàn",
+      "mesh_url": "./assets/glb/MCH_PRESS_PNEU_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.46,
+          0.88,
+          0.42
+        ],
+        "color": "#e4e8ee"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.2,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "processor": {
+          "cycle_time_s": 5.5,
+          "output_stage": "PRESS_OK",
+          "requires_operator": true
+        },
+        "slots": [
+          {
+            "id": "press_die_slot",
+            "pos_m": [
+              -0.04,
+              0.07,
+              0.02
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [
+              "A0",
+              "A1",
+              "A2"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "semi_auto": true
+      }
+    },
+    {
+      "asset_id": "MCH_REFLOW_OVEN_01",
+      "group_id": 6,
+      "name": "Lò hàn đối lưu (Reflow Oven)",
+      "display_name": "Lò hàn đối lưu (Reflow Oven)",
+      "mesh_url": "./assets/glb/MCH_REFLOW_OVEN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          3.6,
+          1.55,
+          1.35
+        ],
+        "color": "#64748b"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.8,
+              0.8,
+              0.0
+            ],
+            [
+              1.8,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.25,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 12.0,
+          "output_stage": "SOLDER_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_ROUTER_CUT_01",
+      "group_id": 6,
+      "name": "Máy cắt mạch tự động (Router)",
+      "display_name": "Máy cắt mạch tự động (Router)",
+      "mesh_url": "./assets/glb/MCH_ROUTER_CUT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.3,
+          1.78,
+          1.15
+        ],
+        "color": "#cbd5e1"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [
+        "door_panel"
+      ],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.65,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.65,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.65,
+              0.8,
+              0.0
+            ],
+            [
+              0.65,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 6.0,
+          "output_stage": "CUT_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_SCREW_ROBOT_01",
+      "group_id": 6,
+      "name": "Máy bắt vít cánh tay Robot",
+      "display_name": "Máy bắt vít cánh tay Robot",
+      "mesh_url": "./assets/glb/MCH_SCREW_ROBOT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.25,
+          1.8,
+          1.05
+        ],
+        "color": "#f97316"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.625,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.625,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.625,
+              0.8,
+              0.0
+            ],
+            [
+              0.625,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 3.8,
+          "output_stage": "SCREW_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_SCREW_XY_01",
+      "group_id": 6,
+      "name": "Máy bắt vít tự động trục X-Y",
+      "display_name": "Máy bắt vít tự động trục X-Y",
+      "mesh_url": "./assets/glb/MCH_SCREW_XY_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.1,
+          1.72,
+          0.95
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.55,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.55,
+              0.8,
+              0.0
+            ],
+            [
+              0.55,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 4.5,
+          "output_stage": "SCREW_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_STENCIL_PRINT_01",
+      "group_id": 6,
+      "name": "Máy in kem thiếc (Stencil Printer)",
+      "display_name": "Máy in kem thiếc (Stencil Printer)",
+      "mesh_url": "./assets/glb/MCH_STENCIL_PRINT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.3,
+          1.65,
+          1.25
+        ],
+        "color": "#e2e8f0"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.65,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.65,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.65,
+              0.8,
+              0.0
+            ],
+            [
+              0.65,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "PRINT_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_TEST_AUTO_01",
+      "name": "Máy Test tự động (AOI / ICT)",
+      "group_id": 6,
+      "mesh_url": "./assets/glb/MCH_TEST_AUTO_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.6,
+          1.85,
+          1.2
+        ],
+        "color": "#0ea5e9"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.5,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "door_panel"
+      ],
+      "mass_kg": 480.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "slots": [
+          {
+            "id": "test_chamber",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01"
+            ],
+            "accepts_stages": [
+              "ASSEMBLED",
+              "PCBA"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.8,
+              0.8,
+              0.0
+            ],
+            [
+              0.8,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5
+        },
+        "processor": {
+          "cycle_time_s": 3.4,
+          "input_stages": [
+            "ASSEMBLED",
+            "PCBA"
+          ],
+          "output_stage": "TESTED"
+        }
+      },
+      "display_name": "Máy Test tự động (AOI / ICT)"
+    },
+    {
+      "asset_id": "MCH_UNLOADER_OUT_01",
+      "group_id": 6,
+      "name": "Máy thu phôi Output tự động",
+      "display_name": "Máy thu phôi Output tự động",
+      "mesh_url": "./assets/glb/MCH_UNLOADER_OUT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.65,
+          0.9
+        ],
+        "color": "#3b82f6"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            [
+              0.0,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "slots": [
+          {
+            "id": "unloader_mag",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 30,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_WAVE_SOLDER_PTH_01",
+      "group_id": 6,
+      "name": "Lò hàn sóng PTH",
+      "display_name": "Lò hàn sóng PTH",
+      "mesh_url": "./assets/glb/MCH_WAVE_SOLDER_PTH_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.58,
+          1.76,
+          1.374
+        ],
+        "color": "#2b3d59"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.45,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "andon_green",
+        "andon_amber",
+        "andon_red"
+      ],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.29,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.29,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.29,
+              0.8,
+              0.0
+            ],
+            [
+              -1.0,
+              0.8,
+              0.0
+            ],
+            [
+              0.58,
+              0.885,
+              0.0
+            ],
+            [
+              1.06,
+              0.8,
+              0.0
+            ],
+            [
+              1.29,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.26,
+          "pitch_cm": 45
+        },
+        "processor": {
+          "cycle_time_s": 8.0,
+          "output_stage": "WAVE_SOLDER_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "wave_zone_slot_1",
+            "pos_m": [
+              0.0,
+              0.84,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "MCH_XRAY_INSPECT_01",
+      "group_id": 6,
+      "display_name": "Máy kiểm tra X-Ray mối hàn SMT",
+      "mesh_url": "./assets/glb/MCH_XRAY_INSPECT_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.55,
+          1.955,
+          1.37
+        ],
+        "color": "#f1f5f9"
+      },
+      "clearance_m": {
+        "front": 0.95,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.775,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.775,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.775,
+              0.8,
+              0.0
+            ],
+            [
+              0.775,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.16,
+          "pitch_cm": 35,
+          "pitch_sec": 2.2
+        },
+        "processor": {
+          "cycle_time_s": 6.5
+        }
+      },
+      "name": "Máy kiểm tra X-Ray mối hàn SMT"
+    },
+    {
+      "asset_id": "STN_BENCH_ASM_01",
+      "name": "Bàn lắp ráp thao tác 1.5m",
+      "group_id": 6,
+      "mesh_url": "./assets/glb/STN_BENCH_ASM_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.5,
+          0.8,
+          0.8
+        ],
+        "color": "#4A90E2"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.3,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "mass_kg": 65.0,
+      "traits": {
+        "snap_ports": [],
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "processor": {
+          "cycle_time_s": 2.8,
+          "input_stages": [
+            "RAW",
+            "PCBA"
+          ],
+          "output_stage": "ASSEMBLED"
+        },
+        "editable_size": "lw"
+      },
+      "display_name": "Bàn lắp ráp thao tác 1.5m"
+    },
+    {
+      "asset_id": "STN_ESD_CHAIR_01",
+      "group_id": 6,
+      "display_name": "Ghế xoay ESD có tựa lưng & Vòng chân",
+      "mesh_url": "./assets/glb/STN_ESD_CHAIR_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.501,
+          0.98,
+          0.527
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.2,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "seat": {
+          "seat_height_m": 0.48,
+          "accepts_operators": true,
+          "has_backrest": true
+        }
+      },
+      "name": "Ghế xoay ESD có tựa lưng & Vòng chân"
+    },
+    {
+      "asset_id": "STN_ESD_STOOL_01",
+      "group_id": 6,
+      "display_name": "Ghế ESD thao tác",
+      "mesh_url": "./assets/glb/STN_ESD_STOOL_01.glb",
+      "placeholder": {
+        "shape": "cylinder",
+        "dimensions_m": [
+          0.36,
+          0.48,
+          0.36
+        ],
+        "color": "#1c1f24"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "seat": {
+          "seat_height_m": 0.48,
+          "accepts_operators": true,
+          "has_backrest": false
+        }
+      }
+    },
+    {
+      "asset_id": "STN_ESD_TABLE_01",
+      "group_id": 6,
+      "display_name": "Bàn phụ ESD 2 tầng",
+      "mesh_url": "./assets/glb/STN_ESD_TABLE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.75,
+          0.8,
+          0.55
+        ],
+        "color": "#0f7b53"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_ESD_TRAY_01",
+              "CNT_ESD_BIN_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          },
+          {
+            "id": "low_slot",
+            "pos_m": [
+              0.0,
+              0.21,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_ESD_TRAY_01",
+              "CNT_ESD_BIN_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lw"
+      },
+      "name": "Bàn phụ ESD 2 tầng"
+    },
+    {
+      "asset_id": "STN_IONIZER_01",
+      "group_id": 6,
+      "display_name": "Quạt khử tĩnh điện để bàn",
+      "mesh_url": "./assets/glb/STN_IONIZER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.18,
+          0.2,
+          0.16
+        ],
+        "color": "#e8ecf1"
+      },
+      "clearance_m": {
+        "front": 0.3,
+        "back": 0.15,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true
+      }
+    },
+    {
+      "asset_id": "STN_LINE_LEADER_01",
+      "group_id": 6,
+      "display_name": "Trạm điều hành Line Leader (PC MES)",
+      "mesh_url": "./assets/glb/STN_LINE_LEADER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.299,
+          0.724
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.85,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "mes_desk_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lw"
+      },
+      "name": "Trạm điều hành Line Leader (PC MES)"
+    },
+    {
+      "asset_id": "STN_PACKING_BENCH_01",
+      "group_id": 6,
+      "display_name": "Bàn đóng gói cuối chuyền (Full phụ kiện)",
+      "mesh_url": "./assets/glb/STN_PACKING_BENCH_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.79,
+          1.742,
+          0.88
+        ],
+        "color": "#0ea5e9"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "pack_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_CARTON_BOX_01",
+              "PRD_FINISHED_BOX_01"
+            ],
+            "accepts_stages": [
+              "A3",
+              "TESTED",
+              "DONE"
+            ],
+            "capacity": 4,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lw"
+      },
+      "name": "Bàn đóng gói cuối chuyền (Full phụ kiện)"
+    },
+    {
+      "asset_id": "STN_QC_MICROSCOPE_01",
+      "group_id": 6,
+      "display_name": "Bàn QC Kính hiển vi & Đèn lúp",
+      "mesh_url": "./assets/glb/STN_QC_MICROSCOPE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.39,
+          1.502,
+          0.79
+        ],
+        "color": "#38bdf8"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "qc_inspect_slot_1",
+            "pos_m": [
+              -0.15,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "PRD_HOUSING_ASM_01"
+            ],
+            "accepts_stages": [
+              "A1",
+              "A2",
+              "A3",
+              "TESTED"
+            ],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lw"
+      },
+      "name": "Bàn QC Kính hiển vi & Đèn lúp"
+    },
+    {
+      "asset_id": "STN_SOLDER_HAND_01",
+      "group_id": 6,
+      "name": "Trạm hàn tay có hút khói",
+      "display_name": "Trạm hàn tay có hút khói",
+      "mesh_url": "./assets/glb/STN_SOLDER_HAND_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.45,
+          0.75
+        ],
+        "color": "#0f7b53"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.3,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "processor": {
+          "cycle_time_s": 6.0,
+          "output_stage": "HAND_SOLDER_OK",
+          "requires_operator": true
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ],
+        "editable_size": "lw",
+        "semi_auto": true
+      }
+    },
+    {
+      "asset_id": "OPR_CROWD_GROUP_01",
+      "group_id": 7,
+      "name": "Đoàn người di chuyển (Mô phỏng dòng người)",
+      "display_name": "Đoàn người di chuyển (Mô phỏng dòng người)",
+      "mesh_url": "./assets/glb/OPR_CROWD_GROUP_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.24,
+          1.676,
+          1.24
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.25,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "mass_kg": 480.0,
+      "traits": {
+        "crowd_group": {
+          "default_count": 8,
+          "speed_m_s": 1.15,
+          "spawn_gap_s": 0.85,
+          "loop": false
+        }
+      }
+    },
+    {
+      "asset_id": "OPR_MULTI_LOGISTICS_01",
+      "group_id": 7,
+      "name": "OP Đa năng (Kéo Pallet thủ công)",
+      "display_name": "OP Đa năng (Kéo Pallet thủ công)",
+      "mesh_url": "./assets/glb/OPR_MULTI_LOGISTICS_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.56,
+          1.682,
+          1.637
+        ],
+        "color": "#f59e0b"
+      },
+      "clearance_m": {
+        "front": 0.85,
+        "back": 0.45,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "fork_carriage",
+        "op_torso",
+        "op_head",
+        "op_arm_left",
+        "op_arm_right",
+        "op_leg_left",
+        "op_leg_right"
+      ],
+      "mass_kg": 145.0,
+      "traits": {
+        "multi_purpose_op": true,
+        "locomotion": {
+          "speed_m_s": 1.05,
+          "load_time_s": 2.2,
+          "path_length_m": 6.0
+        },
+        "slots": [
+          {
+            "id": "fork_slot",
+            "pos_m": [
+              0.0,
+              0.1,
+              0.35
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED",
+              "OK",
+              "NG"
+            ],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "OPR_OPERATOR_01",
+      "name": "Nhân sự thao tác (OP)",
+      "group_id": 7,
+      "mesh_url": "./assets/glb/OPR_OPERATOR_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.508,
+          1.676,
+          0.399
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.35,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "op_torso",
+        "op_head",
+        "op_arm_left",
+        "op_arm_right",
+        "op_leg_left",
+        "op_leg_right"
+      ],
+      "mass_kg": 68.0,
+      "traits": {
+        "operator": {
+          "reach_m": 1.15,
+          "walk_speed_m_s": 1.25,
+          "cycle_time_s": 2.6,
+          "pick_time_s": 1.0,
+          "place_time_s": 1.0,
+          "input_stages": [
+            "RAW",
+            "PCBA"
+          ],
+          "output_stage": "ASSEMBLED"
+        }
+      },
+      "display_name": "Nhân sự thao tác (OP)"
+    },
+    {
+      "asset_id": "OPR_OPERATOR_SEATED_01",
+      "group_id": 7,
+      "display_name": "Nhân sự thao tác tư thế ngồi (OP Ngồi)",
+      "mesh_url": "./assets/glb/OPR_OPERATOR_SEATED_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.508,
+          1.336,
+          0.519
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.35,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "op_torso",
+        "op_head",
+        "op_arm_left",
+        "op_arm_right"
+      ],
+      "mass_kg": 66.0,
+      "traits": {
+        "operator": {
+          "reach_m": 1.05,
+          "walk_speed_m_s": 1.15,
+          "cycle_time_s": 2.4,
+          "pick_time_s": 1.0,
+          "place_time_s": 1.0,
+          "input_stages": [
+            "RAW",
+            "PCBA"
+          ],
+          "output_stage": "ASSEMBLED"
+        }
+      },
+      "name": "Nhân sự thao tác tư thế ngồi (OP Ngồi)"
+    },
+    {
+      "asset_id": "OPR_QC_ENGINEER_01",
+      "group_id": 7,
+      "display_name": "Kỹ sư QC / Line Leader (Áo trắng + Tablet)",
+      "mesh_url": "./assets/glb/OPR_QC_ENGINEER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.508,
+          1.676,
+          0.495
+        ],
+        "color": "#f8fafc"
+      },
+      "clearance_m": {
+        "front": 0.4,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "op_torso",
+        "op_head",
+        "op_arm_left",
+        "op_arm_right",
+        "op_leg_left",
+        "op_leg_right"
+      ],
+      "mass_kg": 70.0,
+      "traits": {
+        "operator": {
+          "reach_m": 1.2,
+          "walk_speed_m_s": 1.35,
+          "cycle_time_s": 2.2,
+          "pick_time_s": 1.0,
+          "place_time_s": 1.0,
+          "input_stages": [
+            "A2",
+            "A3",
+            "TESTED"
+          ],
+          "output_stage": "DONE"
+        }
+      },
+      "name": "Kỹ sư QC / Line Leader (Áo trắng + Tablet)"
+    },
+    {
+      "asset_id": "STR_DRY_CABINET_01",
+      "group_id": 8,
+      "display_name": "Tủ chống ẩm linh kiện ESD (Dry Cabinet)",
+      "mesh_url": "./assets/glb/STR_DRY_CABINET_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.19,
+          1.844,
+          0.707
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.85,
+        "back": 0.2,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "dry_cab_slot_1",
+            "pos_m": [
+              0.0,
+              0.9,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_SMT_MAGAZINE_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [
+              "A0",
+              "RAW"
+            ],
+            "capacity": 40,
+            "trigger_level": 5
+          }
+        ]
+      },
+      "name": "Tủ chống ẩm linh kiện ESD (Dry Cabinet)"
+    },
+    {
+      "asset_id": "STR_ESD_CART_01",
+      "group_id": 8,
+      "name": "Xe đẩy kệ 3 tầng ESD",
+      "display_name": "Xe đẩy kệ 3 tầng ESD",
+      "mesh_url": "./assets/glb/STR_ESD_CART_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.9,
+          1.12,
+          0.55
+        ],
+        "color": "#0f7b53"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.3,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "slots": [
+          {
+            "id": "cart_slot_1",
+            "pos_m": [
+              0.0,
+              0.93,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 18,
+            "trigger_level": 3
+          }
+        ]
+      }
+    },
+    {
+      "asset_id": "STR_FLOW_RACK_01",
+      "name": "Kệ Flow Rack & Đệm trung gian",
+      "group_id": 8,
+      "mesh_url": "./assets/glb/STR_FLOW_RACK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          1.8,
+          0.9
+        ],
+        "color": "#a855f7"
+      },
+      "clearance_m": {
+        "front": 1.0,
+        "back": 0.8,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "mass_kg": 135.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.9,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.9,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "slots": [
+          {
+            "id": "buffer_slot_1",
+            "pos_m": [
+              0.0,
+              0.85,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "PRD_PCBA_UNIT_01",
+              "CNT_TOTE_KLT_01"
+            ],
+            "accepts_stages": [
+              "RAW",
+              "PCBA",
+              "ASSEMBLED",
+              "TESTED"
+            ],
+            "capacity": 4,
+            "trigger_level": 1
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.9,
+              0.8,
+              0.0
+            ],
+            [
+              0.9,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45
+        }
+      },
+      "display_name": "Kệ Flow Rack & Đệm trung gian"
+    },
+    {
+      "asset_id": "STR_JIG_CART_01",
+      "group_id": 8,
+      "display_name": "Xe đẩy kệ chứa Jig chuyên dụng",
+      "mesh_url": "./assets/glb/STR_JIG_CART_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.078,
+          1.124,
+          0.631
+        ],
+        "color": "#64748b"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.25,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [],
+      "traits": {
+        "container_kind": "jig",
+        "slots": [
+          {
+            "id": "jig_cart_slot_1",
+            "pos_m": [
+              0.0,
+              0.58,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "JIG_CARRIER_01",
+              "CNT_JIG_TRAY_01"
+            ],
+            "accepts_stages": [
+              "JIG"
+            ],
+            "capacity": 20,
+            "trigger_level": 3
+          }
+        ]
+      },
+      "name": "Xe đẩy kệ chứa Jig chuyên dụng"
+    },
+    {
+      "asset_id": "STR_PALLET_RACK_01",
+      "group_id": 8,
+      "display_name": "Kệ kho Selective 3 tầng (Heavy Pallet Rack)",
+      "mesh_url": "./assets/glb/STR_PALLET_RACK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.74,
+          3.782,
+          1.12
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 1.2,
+        "back": 0.15,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "rack_tier_1",
+            "pos_m": [
+              0.0,
+              0.02,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_CARTON_BOX_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_BIN_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 0
+          },
+          {
+            "id": "rack_tier_2",
+            "pos_m": [
+              0.0,
+              1.239,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_CARTON_BOX_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_BIN_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 0
+          },
+          {
+            "id": "rack_tier_3",
+            "pos_m": [
+              0.0,
+              2.439,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_CARTON_BOX_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_BIN_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 0
+          },
+          {
+            "id": "rack_tier_4",
+            "pos_m": [
+              0.0,
+              3.609,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "CNT_PALLET_WOOD_01",
+              "CNT_PALLET_PLASTIC_01",
+              "CNT_PALLET_ESD_01",
+              "CNT_PALLET_CAGE_01",
+              "CNT_CARTON_BOX_01",
+              "CNT_TOTE_KLT_01",
+              "CNT_ESD_BIN_01",
+              "CNT_ESD_TRAY_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "name": "Kệ kho Selective 3 tầng (Heavy Pallet Rack)"
+    },
+    {
+      "asset_id": "STR_SHELF_MEDIUM_01",
+      "group_id": 8,
+      "display_name": "Kệ trung tải 4 tầng đựng linh kiện",
+      "mesh_url": "./assets/glb/STR_SHELF_MEDIUM_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.0,
+          1.998,
+          0.66
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 0.8,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "shelf_slot_1",
+            "pos_m": [
+              0.0,
+              0.18,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 4
+          },
+          {
+            "id": "shelf_slot_2",
+            "pos_m": [
+              0.0,
+              0.74,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 4
+          },
+          {
+            "id": "shelf_slot_3",
+            "pos_m": [
+              0.0,
+              1.3,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 4
+          },
+          {
+            "id": "shelf_slot_4",
+            "pos_m": [
+              0.0,
+              1.88,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 24,
+            "trigger_level": 4
+          }
+        ]
+      },
+      "name": "Kệ trung tải 4 tầng đựng linh kiện"
+    },
+    {
+      "asset_id": "STR_TOOL_CABINET_01",
+      "group_id": 8,
+      "display_name": "Tủ dụng cụ cơ khí 7 ngăn có khóa",
+      "mesh_url": "./assets/glb/STR_TOOL_CABINET_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.92,
+          1.032,
+          0.567
+        ],
+        "color": "#dc2626"
+      },
+      "clearance_m": {
+        "front": 0.75,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "slots": [
+          {
+            "id": "tool_top_slot_1",
+            "pos_m": [
+              0.0,
+              1.02,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 6,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "name": "Tủ dụng cụ cơ khí 7 ngăn có khóa"
+    },
+    {
+      "asset_id": "LGC_AGV_CHARGER_01",
+      "group_id": 9,
+      "display_name": "Trạm sạc tự động AGV / AMR",
+      "mesh_url": "./assets/glb/LGC_AGV_CHARGER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.58,
+          0.876,
+          0.465
+        ],
+        "color": "#0ea5e9"
+      },
+      "clearance_m": {
+        "front": 1.2,
+        "back": 0.15,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Trạm sạc tự động AGV / AMR"
+    },
+    {
+      "asset_id": "LGC_ANDON_BOARD_01",
+      "group_id": 9,
+      "display_name": "Bảng TV KPI & Andon quản lý chuyền",
+      "mesh_url": "./assets/glb/LGC_ANDON_BOARD_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.58,
+          2.148,
+          0.52
+        ],
+        "color": "#0ea5e9"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.2,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Bảng TV KPI & Andon quản lý chuyền"
+    },
+    {
+      "asset_id": "LGC_BOLLARD_GUARD_01",
+      "group_id": 9,
+      "display_name": "Rào chắn bảo vệ va đập xe nâng (Guardrail)",
+      "mesh_url": "./assets/glb/LGC_BOLLARD_GUARD_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.5,
+          0.912,
+          0.22
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Rào chắn bảo vệ va đập xe nâng (Guardrail)"
+    },
+    {
+      "asset_id": "LGC_FIRE_STATION_01",
+      "group_id": 9,
+      "display_name": "Trụ PCCC & Bình chữa cháy 5S",
+      "mesh_url": "./assets/glb/LGC_FIRE_STATION_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.84,
+          1.448,
+          0.35
+        ],
+        "color": "#dc2626"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.1,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Trụ PCCC & Bình chữa cháy 5S"
+    },
+    {
+      "asset_id": "LGC_PLC_CABINET_01",
+      "group_id": 9,
+      "display_name": "Tủ điện điều khiển PLC công nghiệp",
+      "mesh_url": "./assets/glb/LGC_PLC_CABINET_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.99,
+          1.92,
+          0.674
+        ],
+        "color": "#94a3b8"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.2,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Tủ điện điều khiển PLC công nghiệp"
+    },
+    {
+      "asset_id": "LGC_SAFETY_FENCE_01",
+      "group_id": 9,
+      "name": "Hàng rào an toàn Robot 1.5m",
+      "display_name": "Hàng rào an toàn Robot 1.5m",
+      "mesh_url": "./assets/glb/LGC_SAFETY_FENCE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.5,
+          1.85,
+          0.12
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {}
+    },
+    {
+      "asset_id": "LGC_STOPPER_01",
+      "name": "Cụm Stopper & Cảm biến chặn hàng",
+      "group_id": 9,
+      "mesh_url": "./assets/glb/LGC_STOPPER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.45,
+          0.9,
+          0.72
+        ],
+        "color": "#ef4444"
+      },
+      "clearance_m": {
+        "front": 0.5,
+        "back": 0.3,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [
+        "stopper_pin"
+      ],
+      "mass_kg": 18.0,
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.225,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.225,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.225,
+              0.8,
+              0.0
+            ],
+            [
+              0.225,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5
+        },
+        "stopper": {
+          "default_engaged": false
+        }
+      },
+      "display_name": "Cụm Stopper & Cảm biến chặn hàng"
+    },
+    {
+      "asset_id": "LGC_TRASH_5S_01",
+      "group_id": 9,
+      "display_name": "Trạm phân loại rác 5S (3 ngăn)",
+      "mesh_url": "./assets/glb/LGC_TRASH_5S_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.19,
+          0.87,
+          0.436
+        ],
+        "color": "#22c55e"
+      },
+      "clearance_m": {
+        "front": 0.5,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Trạm phân loại rác 5S (3 ngăn)"
+    },
+    {
+      "asset_id": "LGC_WAYPOINT_PIN_01",
+      "group_id": 9,
+      "name": "Ghim định vị điểm đến (Phạm vi bán kính m)",
+      "display_name": "Ghim định vị điểm đến (Phạm vi bán kính m)",
+      "mesh_url": "./assets/glb/LGC_WAYPOINT_PIN_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.48,
+          1.078,
+          0.48
+        ],
+        "color": "#ef4444"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.0,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "mass_kg": 1.0,
+      "traits": {
+        "waypoint_pin": {
+          "default_radius_m": 1.5,
+          "default_dwell_s": 2.5
+        }
+      }
+    },
+    {
+      "asset_id": "FAC_AIR_COMPRESSOR_01",
+      "group_id": 10,
+      "display_name": "Cụm máy nén khí trục vít + Bình tích áp",
+      "mesh_url": "./assets/glb/FAC_AIR_COMPRESSOR_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.18,
+          1.94,
+          1.06
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.6,
+        "left": 0.5,
+        "right": 0.5
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Cụm máy nén khí trục vít + Bình tích áp"
+    },
+    {
+      "asset_id": "FAC_AIR_SHOWER_01",
+      "group_id": 10,
+      "display_name": "Buồng thổi bụi phòng sạch (Air Shower)",
+      "mesh_url": "./assets/glb/FAC_AIR_SHOWER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          2.34,
+          1.501
+        ],
+        "color": "#f1f5f9"
+      },
+      "clearance_m": {
+        "front": 0.4,
+        "back": 0.4,
+        "left": 1.0,
+        "right": 1.0
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Buồng thổi bụi phòng sạch (Air Shower)"
+    },
+    {
+      "asset_id": "FAC_DOCK_LEVELER_01",
+      "group_id": 10,
+      "display_name": "Cửa Dock xuất nhập hàng + Đệm chắn xe",
+      "mesh_url": "./assets/glb/FAC_DOCK_LEVELER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.8,
+          3.18,
+          2.32
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 2.5,
+        "back": 2.0,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Cửa Dock xuất nhập hàng + Đệm chắn xe"
+    },
+    {
+      "asset_id": "FAC_ESD_TURNSTILE_01",
+      "group_id": 10,
+      "display_name": "Cổng kiểm tra tĩnh điện ESD (Turnstile)",
+      "mesh_url": "./assets/glb/FAC_ESD_TURNSTILE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.284,
+          1.176,
+          0.889
+        ],
+        "color": "#cbd5e1"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.9,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Cổng kiểm tra tĩnh điện ESD (Turnstile)"
+    },
+    {
+      "asset_id": "FAC_FREIGHT_ELEVATOR_01",
+      "group_id": 10,
+      "name": "Thang máy chở hàng & Xe nâng đa tầng",
+      "display_name": "Thang máy chở hàng & Xe nâng đa tầng",
+      "mesh_url": "./assets/glb/FAC_FREIGHT_ELEVATOR_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.58,
+          3.88,
+          2.822
+        ],
+        "color": "#8b5cf6"
+      },
+      "clearance_m": {
+        "front": 1.2,
+        "back": 1.2,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "elevator_cabin",
+        "elevator_gate_front",
+        "elevator_gate_back"
+      ],
+      "mass_kg": 2400.0,
+      "traits": {
+        "elevator": {
+          "capacity_vehicles": 1,
+          "speed_m_s": 0.9,
+          "door_time_s": 0.8,
+          "pass_through": true
+        }
+      }
+    },
+    {
+      "asset_id": "FAC_HIGHSPEED_DOOR_01",
+      "group_id": 10,
+      "display_name": "Cửa cuốn nhanh phòng sạch (High-Speed Door)",
+      "mesh_url": "./assets/glb/FAC_HIGHSPEED_DOOR_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          3.18,
+          3.4,
+          0.465
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 1.0,
+        "back": 1.0,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Cửa cuốn nhanh phòng sạch (High-Speed Door)"
+    },
+    {
+      "asset_id": "FAC_OFFICE_BOOTH_01",
+      "group_id": 10,
+      "display_name": "Phòng kính điều hành xưởng (Shopfloor Office)",
+      "mesh_url": "./assets/glb/FAC_OFFICE_BOOTH_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          3.21,
+          2.6,
+          2.41
+        ],
+        "color": "#64748b"
+      },
+      "clearance_m": {
+        "front": 1.1,
+        "back": 0.25,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {},
+      "name": "Phòng kính điều hành xưởng (Shopfloor Office)"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "asset_id": "VEH_AMR_DECK_01",
+  "name": "Robot tự hành AMR Mặt bàn con lăn",
+  "display_name": "Robot tự hành AMR Mặt bàn con lăn",
+  "group_id": 2,
+  "mesh_url": "./assets/glb/VEH_AMR_DECK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.74,
+      0.78,
+      1.02
+    ],
+    "color": "#0891b2"
+  },
+  "clearance_m": {
+    "front": 0.85,
+    "back": 0.7,
+    "left": 0.35,
+    "right": 0.35
+  },
+  "movable_nodes": [
+    "fork_carriage"
+  ],
+  "mass_kg": 160.0,
+  "traits": {
+    "locomotion": {
+      "speed_m_s": 1.6,
+      "load_time_s": 1.6,
+      "path_length_m": 6.0
+    },
+    "slots": [
+      {
+        "id": "fork_slot",
+        "pos_m": [
+          0.0,
+          0.78,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "CNT_PALLET_WOOD_01",
+          "CNT_PALLET_PLASTIC_01",
+          "CNT_PALLET_ESD_01",
+          "CNT_PALLET_CAGE_01",
+          "CNT_TOTE_KLT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED",
+          "OK",
+          "NG"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

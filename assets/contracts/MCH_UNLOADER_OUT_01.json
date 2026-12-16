@@ -1,0 +1,71 @@
+{
+  "asset_id": "MCH_UNLOADER_OUT_01",
+  "group_id": 6,
+  "name": "Máy thu phôi Output tự động",
+  "display_name": "Máy thu phôi Output tự động",
+  "mesh_url": "./assets/glb/MCH_UNLOADER_OUT_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.2,
+      1.65,
+      0.9
+    ],
+    "color": "#3b82f6"
+  },
+  "clearance_m": {
+    "front": 0.7,
+    "back": 0.4,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        [
+          0.0,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.45,
+      "pitch_cm": 30
+    },
+    "slots": [
+      {
+        "id": "unloader_mag",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 30,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

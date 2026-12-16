@@ -1,0 +1,75 @@
+{
+  "asset_id": "MCH_CHECKWEIGHER_01",
+  "group_id": 6,
+  "display_name": "Máy cân kiểm tra & Đẩy NG (Checkweigher)",
+  "mesh_url": "./assets/glb/MCH_CHECKWEIGHER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.18,
+      1.48,
+      0.869
+    ],
+    "color": "#cbd5e1"
+  },
+  "clearance_m": {
+    "front": 0.65,
+    "back": 0.45,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.6,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        [
+          0.6,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.28,
+      "pitch_cm": 30,
+      "pitch_sec": 1.1
+    },
+    "processor": {
+      "cycle_time_s": 1.8
+    }
+  },
+  "name": "Máy cân kiểm tra & Đẩy NG (Checkweigher)"
+}

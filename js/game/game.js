@@ -1,0 +1,11502 @@
+// ==========================================================================
+// Layout Studio 3D — Chế độ Kéo-Thả & Tự Xây Mặt Bằng Đa Tầng
+// Tính năng mới:
+// 1. Tự xây mặt bằng: Kéo vẽ Sàn, Phòng kín, Tường tự do (hỗ trợ nhập số đo), Cửa, Cầu thang
+// 2. Phân loại sàn PBR: Sàn Ô Gạch (nhập cỡ bất kỳ 60x60, 80x80...), Epoxy tĩnh điện ESD, Tôn nhám chống trượt
+// 3. Đa tầng / Gác lửng (Levels) + Cầu thang tự khoét lỗ thông sàn + Tách lớp tầng
+// 4. Tự động gióng thẳng hàng & căn đều khoảng cách kiểu Excel / PowerPoint (Smart Align)
+// 5. Lệnh Zoom kiểu AutoCAD (Phím Z quét vùng, Z->E hoặc Đúp chuột giữa Toàn cảnh, Z->S Vật chọn)
+// 6. Xếp chồng vật thể (Stacking: Pallet, Thùng liệu, Mặt bàn) + Liên kết kéo Cha-Con
+// ==========================================================================
+
+import { DOMAINS, FLOOR_SURFACE_TYPES } from '../core/catalog.js';
+import {
+  t,
+  getLang,
+  setLang,
+  onLangChange,
+  applyDomI18n,
+  getGroupLabel,
+  getSurfaceName,
+  getMarkingName,
+  getLocalizedAssetName,
+  getLocalizedProjectTpl,
+  getLocalizedJigType,
+  getLocalizedRailDevice,
+  getLocalizedMountedAcc,
+  getLocalizedAccRow,
+  getLocalizedOpPreset,
+  formatLineLabel,
+  localizeSimStatus,
+  localizeProjectName,
+  localizeLevelName
+} from '../core/i18n.js';
+import { PROJECT_TEMPLATES, uid } from '../core/schema.js';
+import { loadLibrary, deleteLibraryPart } from '../core/library.js';
+import {
+  ASSET_GROUPS,
+  loadAssetContracts,
+  getEffectiveContract,
+  getConveyorPitchSpec,
+  normalizeLabelKey,
+  splitLabelList,
+  parseLineZoneTag,
+  computeTaktSecFromUph,
+  buildLineZonesIndex,
+  buildInputStreamsIndex,
+  createDefaultRouting,
+  ensureRoutingGraph,
+  getRoutingForLine,
+  resolveOpRoutingRule,
+  getFinalRoutingLabel,
+  computeLineResourceSummary,
+  computeLineBalanceData,
+  isContainerCapablePart,
+  isUnderrideLiftablePart,
+  getDefaultContainerCapacity,
+  isVehicleCapablePart,
+  isManualPushConveyor,
+  isCurvedConveyorPart,
+  isFixedNonStretchConveyor,
+  isSemiAutoMachinePart,
+  isFlexibleMachinePart,
+  isOperatorPushedVehicle,
+  isChairPart,
+  getEditableSizeMode,
+  isCrowdGroupPart,
+  isWaypointPinPart,
+  isSemiAutoGlueDispenserPart,
+  isElevatorPart,
+  isMultiPurposeOpPart
+} from '../core/assetContract.js';
+import { computeCurvedConveyorSpec } from '../parts/specializedConveyors.js';
+import { FLOOR_MARKING_TYPES, FLOOR_MARKING_BY_ID, isPalletLikePart } from '../sim/vehicleFlow.js';
+import { FactoryStore } from '../core/state.js';
+import {
+  degToRad,
+  snapToGrid,
+  applyOrthoPoint,
+  findMagneticPortSnap,
+  getPartSupportSurfaces,
+  worldToPartLocal2D,
+  partLocalToWorld2D,
+  snapBoxOntoSupportSurface,
+  findConveyorEndSnap,
+  computeUpperChainSpan,
+  computeSelectionSpan
+} from '../core/snap.js';
+import { FactoryScene3D } from '../view3d/scene3d.js';
+import { studioThumbRenderer, compactCatalogTitle, BATCH_OP_ASSET_ID } from '../view3d/thumbRenderer.js';
+import { ViewCube3D } from '../ui/viewCube.js';
+import { FactorySimEngine } from '../sim/simEngine.js';
+import { exportAutoCadDxf } from '../io/projectStore.js';
+import { PartImportController } from '../import/importPart.js';
+import { computeSmartAlignment } from './smartAlign.js';
+import {
+  nextSequentialOpCode,
+  computeSmartDuplicateOpPose,
+  computeBatchOpPlacements
+} from './opPlacement.js';
+import { bakeModuleThumbnails, getParametricModuleForPart } from '../parts/registry.js';
+import {
+  DEFAULT_ACCESSORIES,
+  ACCESSORY_ROWS,
+  LINE_JIG_TYPES,
+  LINE_JIG_BY_ID,
+  RAIL_DEVICE_TYPES,
+  RAIL_DEVICE_BY_ID,
+  MOUNTED_ACC_TYPES,
+  MOUNTED_ACC_BY_ID,
+  normalizeMountedItems,
+  setMountedItemCount,
+  normalizeAccessories,
+  estimateOperators,
+  isStraightConveyorPart,
+  supportsFullStraightAccessories
+} from '../parts/conveyorAccessories.js';
+
+// Quạt ion nhỏ đã chuyển thành phụ kiện kéo trượt trực tiếp trên băng tải -> bỏ khỏi menu danh mục!
+const HIDDEN_CATALOG_ASSET_IDS = new Set(['STN_IONIZER_01']);
+import { BELT_CONVEYOR_1M_MODULE } from '../parts/beltConveyor1m.js';
+import { renderThumbnailDataUrl } from '../import/normalize.js';
+import { iconSvg, partIconKey, hydrateIcons } from '../ui/icons.js';
+import { FlowchartRoutingEditor } from '../ui/flowchartEditor.js';
+import { makeDraggablePanel } from '../ui/draggablePanel.js';
+import { PopupManager } from '../ui/popupManager.js';
+
+hydrateIcons(document);
+const popups = new PopupManager();
+let lastPickAnchor = null;       // Tọa độ chuột thực khi click chọn thiết bị
+let lastSelToolbarKey = '';      // Nhận diện đổi đối tượng để đặt lại popup cạnh con trỏ
+let suppressSelToolbarOnce = false; // Ẩn tạm #selToolbar khi chuột phải mở trực tiếp #accPanel
+
+const MM = 0.001;
+const GRID_STEP = 250;
+const DRAG_THRESHOLD_PX = 6;
+
+const store = new FactoryStore();
+const stage = document.getElementById('stage');
+const canvas = document.getElementById('threeCanvas');
+
+let THREE = null;
+let ready = false;
+
+// workspaceMode: 'furnish' (Thiết kế gộp Bố trí + Mặt bằng) | 'sim' (Mô phỏng)
+let workspaceMode = 'furnish';
+// buildTool: null | 'slab' | 'room' | 'wall' | 'zone_5s' | 'aisle_5s' | 'edit_slab'
+let buildTool = null;
+// activeLayoutCat (trong tab Mặt bằng của menu chuột phải): 'floor' | 'marking'
+let activeLayoutCat = 'floor';
+const layoutCfg = {
+  drawFloor: true,
+  drawWall: false,
+  markMode: 'zone_5s' // 'zone_5s' | 'aisle_5s'
+};
+let lastArchEditAnchor = null;
+const isBuildToolActive = () => workspaceMode === 'furnish' && Boolean(buildTool);
+
+const st = {
+  mode: 'idle',          // 'idle' | 'trayDrag' | 'placing' | 'pressPart' | 'movePart' | 'zoomWin' | 'drawRect' | 'drawWall'
+  tpl: null,
+  ghostRot: 0,
+  ghost: null,
+  ghostValid: true,
+  candidate: null,       // { x, y, z, rotDeg }
+  blockedBy: null,
+  avatar: null,
+  press: null,
+  movingId: null,
+  stackedFollowers: [],  // [{ id, dx, dy, dz }] đi theo khi kéo Pallet/Bàn bên dưới!
+  zoomStart: null,       // { sx, sy } khi quét khung Zoom phím Z
+  rectStart: null,       // { x, y } khi kéo vẽ Sàn hoặc Phòng
+  rectPreviewMesh: null,
+  wallPts: [],           // [{ x, y }, ...] khi chấm vẽ Tường tự do
+  wallLengthTyped: '',   // Bộ đệm gõ số mét trực tiếp khi vẽ tường
+  vehRouteId: null,      // ID xe đang vẽ lộ trình dẫn hướng
+  vehRoutePts: [],       // [{ x, y }, ...] các điểm dẫn hướng cho xe nâng / AGV
+  preferredTierIndex: null, // Tầng ưu tiên khi bấm phím T trên xe đẩy / kệ nhiều tầng
+  lastPointer: null,     // { x, y, altKey } lưu vị trí con trỏ gần nhất để cập nhật tức thì khi bấm T / R
+  batchPlan: null        // Kế hoạch rải Nhiều OP (OPR_BATCH_MULTI_01) theo băng tải
+};
+
+let activeTab = 'all';
+let activeGroupFilter = 0; // 0 = Tất cả 10 nhóm, 1..10 = lọc nhóm
+let trayCollapsed = false;
+let searchQuery = '';
+let toastTimer = null;
+
+// ==================== TIỆN ÍCH ====================
+function toast(msg, bad = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.toggle('bad', bad);
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+function hint(msg, bad = false) {
+  const el = document.getElementById('placeHint');
+  if (!msg) { el.classList.add('hidden'); return; }
+  el.textContent = msg;
+  el.classList.toggle('bad', bad);
+  el.classList.remove('hidden');
+}
+
+function fmtM(mm) {
+  const m = mm / 1000;
+  return Number.isInteger(m) ? `${m}` : m.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
+}
+
+function isOverCanvas(clientX, clientY) {
+  return document.elementFromPoint(clientX, clientY) === canvas;
+}
+
+/**
+ * Đọc ô nhập cỡ gạch: gõ 60 (cm) hay 600 (mm) đều chuẩn hóa đúng về 600 mm!
+ */
+function parseTileInputToMm(rawVal) {
+  const n = Math.max(5, parseFloat(rawVal) || 60);
+  return n >= 180 ? Math.round(n) : Math.round(n * 10);
+}
+
+// ==================== MẶT PHẲNG TẦNG ĐANG LÀM VIỆC ====================
+const groundPlane = { plane: null, hit: null };
+
+function syncGroundPlaneToActiveLevel() {
+  if (!groundPlane.plane) return;
+  const visElevM = store.getLevelElevationMm(store.activeLevelId) * MM;
+  // Phương trình mặt phẳng n·p + constant = 0 -> Y = visElevM => constant = -visElevM
+  groundPlane.plane.constant = -visElevM;
+}
+
+function groundPointAt(clientX, clientY) {
+  syncGroundPlaneToActiveLevel();
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const ok = scene3d.raycaster.ray.intersectPlane(groundPlane.plane, groundPlane.hit);
+  if (!ok) return null;
+  return { x: groundPlane.hit.x / MM, y: groundPlane.hit.z / MM };
+}
+
+function partAtPointer(clientX, clientY) {
+  if (store.floorPickerOpen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.pickables, false);
+  for (const h of hits) {
+    const id = h.object?.userData?.partId;
+    const p = store.factory.parts.find(x => x.id === id);
+    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+  }
+  return null;
+}
+
+function slabAtPointer(clientX, clientY) {
+  if (store.floorPickerOpen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.slabPickables || [], false);
+  for (const h of hits) {
+    const sid = h.object?.userData?.slabId;
+    const s = (store.factory.slabs || []).find(x => x.id === sid);
+    if (s && store.isLevelInteractive(s.levelId || 'lv-1')) return s;
+  }
+  return null;
+}
+
+function markingAtPointer(clientX, clientY) {
+  if (store.floorPickerOpen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.markingPickables || [], false);
+  for (const h of hits) {
+    const mid = h.object?.userData?.markingId;
+    const m = (store.factory.floorMarkings || []).find(x => x.id === mid);
+    if (m && store.isLevelInteractive(m.levelId || 'lv-1')) return m;
+  }
+  return null;
+}
+
+function aisleAtPointer(clientX, clientY) {
+  if (store.floorPickerOpen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.aislePickables || [], false);
+  for (const h of hits) {
+    const pid = h.object?.userData?.pathId;
+    const p = (store.factory.paths || []).find(x => x.id === pid);
+    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+  }
+  return null;
+}
+
+function wallAtPointer(clientX, clientY) {
+  if (store.floorPickerOpen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.wallPickables || [], false);
+  for (const h of hits) {
+    const pid = h.object?.userData?.pathId;
+    const p = (store.factory.paths || []).find(x => x.id === pid);
+    if (p && store.isLevelInteractive(p.levelId || 'lv-1')) return p;
+  }
+  return null;
+}
+
+function structHandleAtPointer(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  const hits = scene3d.raycaster.intersectObjects(scene3d.structHandlePickables || [], false);
+  if (!hits.length) return null;
+  return hits[0].object.userData.structHandle || null;
+}
+
+function cursorForStructHandle(sh) {
+  if (!sh) return 'default';
+  if (sh.kind === 'path' || sh.kind === 'path_mid') return 'pointer';
+  const h = sh.handle;
+  if (h === 'nw' || h === 'se') return 'nwse-resize';
+  if (h === 'ne' || h === 'sw') return 'nesw-resize';
+  if (h === 'e' || h === 'w') return 'ew-resize';
+  if (h === 'n' || h === 's') return 'ns-resize';
+  return 'pointer';
+}
+
+function snapPathEndpointToExisting(pt, kind, excludeId = null, tolMm = 260) {
+  let best = null;
+  let bestD = tolMm;
+  const lvId = store.activeLevelId || 'lv-1';
+  for (const p of store.factory.paths || []) {
+    if (!p || p.id === excludeId || p.kind !== kind || (p.levelId || 'lv-1') !== lvId) continue;
+    const pts = p.points || [];
+    for (const ep of [pts[0], pts[pts.length - 1]]) {
+      if (!ep) continue;
+      const d = Math.hypot(ep.x - pt.x, ep.y - pt.y);
+      if (d <= bestD) {
+        bestD = d;
+        best = { x: ep.x, y: ep.y };
+      }
+    }
+  }
+  if (best) return best;
+  if (kind === 'wall' && store.snapPointToStructuralAnchors) {
+    const anch = store.snapPointToStructuralAnchors(pt, lvId, Math.max(tolMm, 320), 250);
+    if (anch?.snapped) return { x: anch.x, y: anch.y };
+  }
+  return pt;
+}
+
+function snapBuildPointToAnchors(gp, gridStep = 500, altKey = false) {
+  if (!gp) return { x: 0, y: 0, snapped: false, fromLower: false, guides: [] };
+  if (altKey) {
+    scene3d.setActiveSnapAnchorHighlight?.(null);
+    return {
+      x: Math.round(gp.x / 50) * 50,
+      y: Math.round(gp.y / 50) * 50,
+      snapped: false,
+      fromLower: false,
+      guides: []
+    };
+  }
+  if (store.snapPointToStructuralAnchors) {
+    const res = store.snapPointToStructuralAnchors(gp, store.activeLevelId, 340, gridStep);
+    const visElev = store.getLevelElevationMm(store.activeLevelId);
+    scene3d.setActiveSnapAnchorHighlight?.(res.snapped ? { x: res.x, z: res.y } : null, visElev);
+    return res;
+  }
+  return {
+    x: snapToGrid(gp.x, gridStep),
+    y: snapToGrid(gp.y, gridStep),
+    snapped: false,
+    fromLower: false,
+    guides: []
+  };
+}
+
+// ==================== XẾP CHỒNG (STACKING) & VA CHẠM 3D ====================
+function footprint(p, shrink = 30) {
+  const r = degToRad(p.rotDeg || 0);
+  const c = Math.cos(r), s = Math.sin(r);
+  const hl = Math.max(10, p.l / 2 - shrink);
+  const hw = Math.max(10, p.w / 2 - shrink);
+  return [[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]].map(([a, b]) => ({
+    x: p.x + a * c - b * s,
+    y: p.y + a * s + b * c
+  }));
+}
+
+function polysOverlap(A, B) {
+  for (const poly of [A, B]) {
+    for (let i = 0; i < 4; i++) {
+      const p1 = poly[i], p2 = poly[(i + 1) % 4];
+      const nx = p2.y - p1.y, ny = p1.x - p2.x;
+      let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+      for (const q of A) { const d = q.x * nx + q.y * ny; minA = Math.min(minA, d); maxA = Math.max(maxA, d); }
+      for (const q of B) { const d = q.x * nx + q.y * ny; minB = Math.min(minB, d); maxB = Math.max(maxB, d); }
+      if (maxA < minB || maxB < minA) return false;
+    }
+  }
+  return true;
+}
+
+function verticalRangesOverlap(a, b, margin = 25) {
+  const az0 = (a.z || 0) + margin;
+  const az1 = (a.z || 0) + a.h - margin;
+  const bz0 = (b.z || 0) + margin;
+  const bz1 = (b.z || 0) + b.h - margin;
+  return az0 < bz1 && bz0 < az1;
+}
+
+/**
+ * Tìm bề mặt đỡ hợp lệ (Pallet, Thùng liệu khác, Mặt bàn thao tác, Kệ) bên dưới vật đang kéo
+ * để tự động nâng Z đặt chồng lên trên!
+ */
+/**
+ * Kiểm tra vật thể có thể đặt lên Mặt bàn / Thái bản / Rãnh nhỏ / Tầng xe đẩy & Kệ không
+ * (loại trừ Băng tải lớn, Nhân sự OP, Xe nâng, Máy sàn cao > 1.35m, và kiểm tra khoảng hở chiều cao tầng kệ!)
+ */
+function canRestOnWorkSurface(cand, surfaceKind, sf = null, hostPart = null) {
+  const aid = String(cand.assetId || '');
+  if (surfaceKind === 'seat') {
+    return isOperatorPart(cand);
+  }
+  if (surfaceKind === 'aux_conveyor_deck') {
+    // Cho phép đặt băng tải phụ gọn (±11cm) lên TRÊN hoặc sát DƯỚI mặt băng tải chính (kể cả quay ngang 90° bắc cầu sang chuyền đối diện!)
+    const isLowRet = aid === 'CNV_JIG_RETURN_01' || Boolean(cand.traits?.is_return_conveyor);
+    return isStraightConveyorPart(cand) && !isLowRet;
+  }
+  if (isOperatorPart(cand) || isVehiclePart(cand) || isAnyConveyorPart(cand) || isLifterPart(cand)) return false;
+  if (cand.shape === 'column' || cand.shape === 'stairs' || cand.shape === 'stairs_l') return false;
+  if (surfaceKind === 'trough') {
+    return (cand.l || 400) <= 950 && (cand.w || 300) <= 480 && (cand.h || 250) <= 650;
+  }
+  if (surfaceKind === 'shelf' || surfaceKind === 'mat_shelf') {
+    return (cand.l || 500) <= 1200 && (cand.w || 360) <= 650 && (cand.h || 300) <= 850;
+  }
+  if (surfaceKind === 'rack_tier') {
+    if (cand.shape === 'cart' || cand.shape === 'rack' || aid === 'STR_ESD_CART_01' || aid === 'STR_FLOW_RACK_01' || aid === 'STR_PALLET_RACK_01' || aid === 'STR_SHELF_MEDIUM_01') return false;
+    const maxH = sf?.maxItemH || 950;
+    const maxL = hostPart ? hostPart.l * 1.25 : 2800;
+    const maxW = sf?.maxItemW || (hostPart ? hostPart.w * 1.28 : 1400);
+    const fitsNormal = (cand.l || 400) <= maxL && (cand.w || 300) <= maxW;
+    const fitsRotated = (cand.w || 300) <= maxL && (cand.l || 400) <= maxW;
+    return (cand.h || 200) <= maxH && (fitsNormal || fitsRotated) && !aid.startsWith('MCH_REFLOW') && !aid.startsWith('MCH_CURING');
+  }
+  if (surfaceKind === 'tabletop') {
+    return (cand.h || 300) <= 1300 && !aid.startsWith('MCH_REFLOW') && !aid.startsWith('MCH_CURING');
+  }
+  return true;
+}
+
+/**
+ * Giao điểm chính xác giữa tia 3D từ camera (ray) và mặt phẳng ngang ở cao độ worldElevMm (mm)
+ */
+function intersectRayAtElevMm(ray, worldElevMm) {
+  if (!ray || !ray.origin || !ray.direction) return null;
+  if (Math.abs(ray.direction.y) < 1e-4) return null;
+  const planeY = worldElevMm * MM;
+  const t = (planeY - ray.origin.y) / ray.direction.y;
+  if (!(t > 0.04)) return null;
+  return {
+    x: (ray.origin.x + ray.direction.x * t) / MM,
+    y: (ray.origin.z + ray.direction.z * t) / MM,
+    rayDistM: t
+  };
+}
+
+/**
+ * Nếu part đang nằm trên (hoặc chồng qua khay trung gian trên) một Xe đẩy / Kệ nhiều tầng,
+ * trả về { host, tiers, currentTierIndex } để kiểm tra khoảng hở khoang & đổi tầng nhanh.
+ */
+function getMultiTierHostInfo(part) {
+  if (!part?.supportPartId) return null;
+  let curId = part.supportPartId;
+  let guard = 0;
+  const seen = new Set([part.id]);
+  while (curId && !seen.has(curId) && guard < 10) {
+    seen.add(curId);
+    const sup = store.factory.parts.find(x => x.id === curId);
+    if (!sup) break;
+    const tiers = getPartSupportSurfaces(sup)
+      .filter(s => s.kind === 'rack_tier')
+      .sort((a, b) => a.topZ - b.topZ);
+    if (tiers.length >= 2) {
+      let currentTierIndex = 0;
+      for (let i = 0; i < tiers.length; i++) {
+        if ((part.z || 0) >= tiers[i].topZ - 35) currentTierIndex = i;
+      }
+      return { host: sup, tiers, currentTierIndex };
+    }
+    curId = sup.supportPartId || null;
+    guard += 1;
+  }
+  return null;
+}
+
+function getRemainingRackBayHeadroomMm(partOnRack, surfaceTopZ) {
+  const info = getMultiTierHostInfo(partOnRack);
+  if (!info) return Infinity;
+  const tier = info.tiers[info.currentTierIndex];
+  if (!tier) return Infinity;
+  const bayCeilingZ = tier.topZ + (tier.maxItemH || 950);
+  return bayCeilingZ - surfaceTopZ;
+}
+
+function computeSnappedPlacementOnSurface(cand, p, sf, lx, lz, probeX, probeY, altBypass, excludeSet = new Set()) {
+  let nextX = cand.x;
+  let nextY = cand.y;
+  let nextRot = cand.rotDeg;
+  let guides = [];
+  let snapped = false;
+
+  if (sf.kind === 'seat') {
+    nextX = p.x;
+    nextY = p.y;
+    // Nếu ghế có tựa lưng (STN_ESD_CHAIR_01) -> xoay OP đúng hướng tựa lưng của ghế;
+    // Nếu ghế đôn tròn 360° (STN_ESD_STOOL_01) -> giữ nguyên hướng mặt OP đang chọn!
+    nextRot = sf.hasBackrest ? (p.rotDeg || 0) : (cand.rotDeg || 0);
+    snapped = true;
+    return { x: nextX, y: nextY, rotDeg: nextRot, guides, snapped };
+  }
+
+  if (sf.kind === 'aux_conveyor_deck') {
+    const pRot = ((p.rotDeg || 0) % 360 + 360) % 360;
+    const cRot = ((cand.rotDeg || 0) % 360 + 360) % 360;
+    // Cho phép xoay đủ 4 góc 0° / 90° / 180° / 270° -> trượt dọc song song HOẶC bắc ngang 90° chuyển liệu sang chuyền đối diện!
+    const relQuarter = Math.round(((cRot - pRot + 360) % 360) / 90) % 4;
+    nextRot = altBypass ? cand.rotDeg : ((pRot + relQuarter * 90) % 360);
+    const isCross90 = relQuarter % 2 === 1;
+
+    // Căn từ tính thông minh dọc theo băng tải gốc (mép trái, tâm, mép phải băng gốc & tâm các thiết bị kề cận)
+    const hostHalfL = (p.l || 1000) * 0.5;
+    const candHalfAlong = isCross90 ? ((cand.w || 480) * 0.5) : ((cand.l || 1000) * 0.5);
+    let snappedLx = altBypass ? lx : snapToGrid(lx, 50);
+    if (!altBypass) {
+      const snapTargets = [
+        0,
+        -hostHalfL + candHalfAlong,
+        hostHalfL - candHalfAlong,
+        -hostHalfL,
+        hostHalfL
+      ];
+      let bestSnap = null;
+      let bestD = 160;
+      for (const tx of snapTargets) {
+        const d = Math.abs(lx - tx);
+        if (d < bestD) { bestD = d; bestSnap = tx; }
+      }
+      if (bestSnap !== null) {
+        snappedLx = Math.round(bestSnap);
+        const g1 = partLocalToWorld2D(p, snappedLx, -(p.w || 600) * 0.9);
+        const g2 = partLocalToWorld2D(p, snappedLx, (p.w || 600) * 0.9);
+        guides.push({ kind: 'align', x1: Math.round(g1.x), y1: Math.round(g1.y), x2: Math.round(g2.x), y2: Math.round(g2.y) });
+      }
+    }
+
+    let snappedLz = altBypass ? lz : 0;
+    if (isCross90 && !altBypass) {
+      snappedLz = Math.abs(lz) <= 180 ? 0 : snapToGrid(lz, 50);
+    }
+
+    const wPos = partLocalToWorld2D(p, snappedLx, snappedLz);
+    nextX = Math.round(wPos.x);
+    nextY = Math.round(wPos.y);
+    snapped = true;
+    return { x: nextX, y: nextY, rotDeg: nextRot, guides, snapped };
+  }
+
+  if (sf.kind === 'trough' || sf.kind === 'shelf' || sf.kind === 'mat_shelf') {
+    const pRot = ((p.rotDeg || 0) % 360 + 360) % 360;
+    const cRot = ((cand.rotDeg || 0) % 360 + 360) % 360;
+    const relQuarter = Math.round(((cRot - pRot + 360) % 360) / 90) % 2;
+    nextRot = altBypass ? cand.rotDeg : ((pRot + relQuarter * 90) % 360);
+    const itemAlong = relQuarter === 1 ? cand.w : cand.l;
+    const minLx = sf.lxMin + 30 + Math.min(160, itemAlong * 0.35);
+    const maxLx = sf.lxMax - 30 - Math.min(160, itemAlong * 0.35);
+    const snappedLx = altBypass ? lx : Math.max(minLx, Math.min(maxLx, snapToGrid(lx, 50)));
+    const snappedLz = altBypass ? lz : sf.centerLz;
+    const wPos = partLocalToWorld2D(p, snappedLx, snappedLz);
+    nextX = Math.round(wPos.x);
+    nextY = Math.round(wPos.y);
+  } else if (sf.kind === 'rack_tier' || sf.kind === 'tabletop') {
+    const res = snapBoxOntoSupportSurface(cand, p, sf, lx, lz, store.factory.parts || [], excludeSet, altBypass);
+    nextX = res.x;
+    nextY = res.y;
+    nextRot = res.rotDeg;
+    guides = res.guides || [];
+    snapped = Boolean(res.snapped);
+  } else if (sf.kind === 'stack_top') {
+    const isSameBoxStack = (
+      !isPalletLikePart(p) &&
+      (cand.stackable || cand.shape === p.shape) &&
+      cand.l >= p.l * 0.84 &&
+      cand.w >= p.w * 0.84
+    );
+    const centerSnapDist = Math.min(p.l, p.w) * 0.44;
+    if (!altBypass && isSameBoxStack && Math.hypot(probeX - p.x, probeY - p.y) <= centerSnapDist) {
+      nextX = p.x;
+      nextY = p.y;
+      nextRot = p.rotDeg || 0;
+    } else if (isPalletLikePart(p) || cand.l < p.l * 0.88 || cand.w < p.w * 0.88) {
+      const res = snapBoxOntoSupportSurface(cand, p, sf, lx, lz, store.factory.parts || [], excludeSet, altBypass);
+      nextX = res.x;
+      nextY = res.y;
+      nextRot = res.rotDeg;
+      guides = res.guides || [];
+      snapped = Boolean(res.snapped);
+    } else {
+      const wPos = partLocalToWorld2D(p, Math.max(-p.l * 0.45, Math.min(p.l * 0.45, lx)), Math.max(-p.w * 0.45, Math.min(p.w * 0.45, lz)));
+      nextX = altBypass ? Math.round(wPos.x) : snapToGrid(wPos.x, 50);
+      nextY = altBypass ? Math.round(wPos.y) : snapToGrid(wPos.y, 50);
+    }
+  }
+
+  return { x: nextX, y: nextY, rotDeg: nextRot, guides, snapped };
+}
+
+/**
+ * Tìm bề mặt đỡ hợp lệ (Rãnh nhỏ 10cm, Thái bản 30cm, Mặt bàn thao tác, Tầng 1/2/3 Xe đẩy & Kệ, Pallet, Thùng liệu)
+ * Kết hợp cắt tia 3D trực tiếp tại cao độ từng tầng kệ + tự rơi xuống tầng trống + phím T khóa/đổi tầng!
+ */
+function findStackingSupport(cand, excludeSet, rawPt = null, altBypass = false, ray = null, visLevelElevMm = 0, preferredTierIdx = null) {
+  if (cand.mount === 'wall' || cand.mount === 'ceiling') return null;
+  if (cand.shape === 'stairs' || cand.shape === 'stairs_l' || cand.shape === 'column') return null;
+
+  const fallbackX = rawPt ? rawPt.x : cand.x;
+  const fallbackY = rawPt ? rawPt.y : cand.y;
+  const fpCandFloor = footprint({ ...cand, x: fallbackX, y: fallbackY }, 35);
+
+  let best = null;
+  let bestRank = -Infinity;
+
+  for (const p of store.factory.parts) {
+    if (excludeSet.has(p.id)) continue;
+    if ((p.levelId || 'lv-1') !== (cand.levelId || 'lv-1')) continue;
+    if (store.getPartDisplayState(p) === 'hidden') continue;
+
+    const surfaces = getPartSupportSurfaces(p);
+    if (!surfaces.length) continue;
+
+    const validRackTiers = surfaces.filter(s => s.kind === 'rack_tier' && canRestOnWorkSurface(cand, 'rack_tier', s, p));
+    const isMultiTierHost = validRackTiers.length >= 2;
+
+    // Nếu người dùng đã bấm phím T chọn tầng cụ thể, kiểm tra xem tia chuột có trỏ trúng bất kỳ tầng nào (hoặc thân) của xe/kệ p không
+    if (isMultiTierHost && preferredTierIdx !== null && preferredTierIdx !== undefined) {
+      let hitsAnyTierOfP = false;
+      for (const tSf of validRackTiers) {
+        const rHit = intersectRayAtElevMm(ray, visLevelElevMm + tSf.topZ);
+        const px = rHit ? rHit.x : fallbackX;
+        const py = rHit ? rHit.y : fallbackY;
+        const loc = worldToPartLocal2D(p, px, py);
+        if (loc.lx >= tSf.lxMin - 60 && loc.lx <= tSf.lxMax + 60 && loc.lz >= tSf.lzMin - 60 && loc.lz <= tSf.lzMax + 60) {
+          hitsAnyTierOfP = true;
+          break;
+        }
+      }
+      if (!hitsAnyTierOfP) {
+        const floorLoc = worldToPartLocal2D(p, fallbackX, fallbackY);
+        if (Math.abs(floorLoc.lx) <= p.l * 0.55 && Math.abs(floorLoc.lz) <= p.w * 0.55) {
+          hitsAnyTierOfP = true;
+        }
+      }
+      if (hitsAnyTierOfP) {
+        const chosenSf = validRackTiers[((preferredTierIdx % validRackTiers.length) + validRackTiers.length) % validRackTiers.length];
+        const rHit = intersectRayAtElevMm(ray, visLevelElevMm + chosenSf.topZ);
+        const px = rHit ? rHit.x : fallbackX;
+        const py = rHit ? rHit.y : fallbackY;
+        const loc = worldToPartLocal2D(p, px, py);
+        const snapped = computeSnappedPlacementOnSurface(cand, p, chosenSf, loc.lx, loc.lz, px, py, altBypass, excludeSet);
+        const rank = 5_000_000 - (rHit ? rHit.rayDistM * 100 : 0);
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = {
+            support: p,
+            surface: chosenSf,
+            topZ: chosenSf.topZ,
+            x: snapped.x,
+            y: snapped.y,
+            rotDeg: snapped.rotDeg,
+            guides: snapped.guides || [],
+            snapped: Boolean(snapped.snapped),
+            isMultiTier: true
+          };
+        }
+        continue;
+      }
+    }
+
+    let hitRackTierOnP = false;
+    for (const sf of surfaces) {
+      if (!canRestOnWorkSurface(cand, sf.kind, sf, p)) continue;
+      if (sf.kind === 'stack_top' && (cand.h || 200) > getRemainingRackBayHeadroomMm(p, sf.topZ)) continue;
+
+      const rHit = intersectRayAtElevMm(ray, visLevelElevMm + sf.topZ);
+      const probeX = rHit ? rHit.x : fallbackX;
+      const probeY = rHit ? rHit.y : fallbackY;
+      const { lx, lz } = worldToPartLocal2D(p, probeX, probeY);
+
+      if (sf.kind === 'aux_conveyor_deck') {
+        const auxDecks = surfaces.filter(s => s.kind === 'aux_conveyor_deck');
+        // Chỉ chạy 1 lần cho cặp Trên/Dưới để chọn đúng tầng (mặc định Trên +11cm, bấm T đổi sang Dưới -11cm!)
+        if (sf !== auxDecks[0]) continue;
+        const isOrigHost = Boolean(cand.supportPartId && cand.supportPartId === p.id);
+        const isMovingSlim = Boolean(cand.deckPos === 'upper' || cand.deckPos === 'lower' || cand.upperDeck);
+        const chosenIdx = (preferredTierIdx !== null && preferredTierIdx !== undefined)
+          ? (((preferredTierIdx % auxDecks.length) + auxDecks.length) % auxDecks.length)
+          : (cand.deckPos === 'lower' ? 1 : 0);
+        const chosenSf = auxDecks[chosenIdx] || sf;
+        // Ưu tiên trượt mượt dọc theo băng tải gốc (hành lang bắt rộng hơn cho băng phụ đang gắn trên băng gốc!)
+        const candPt = { x: fallbackX, y: fallbackY };
+        const deckHit = (!isMovingSlim && rHit) ? rHit : candPt;
+        const deckLoc = worldToPartLocal2D(p, deckHit.x, deckHit.y);
+        const floorLoc = worldToPartLocal2D(p, fallbackX, fallbackY);
+        const bodyHalfL = Math.max(220, (p.l || 1000) * 0.5 + (isOrigHost ? 900 : 280));
+        const bodyHalfW = isOrigHost
+          ? Math.max(1150, (p.w || 600) * 1.65)
+          : isMovingSlim
+            ? Math.max(680, (p.w || 600) * 1.10)
+            : Math.max(240, (p.w || 600) * 0.72);
+        const overUpper = Math.abs(deckLoc.lx) <= bodyHalfL && Math.abs(deckLoc.lz) <= bodyHalfW;
+        const overFloor = Math.abs(floorLoc.lx) <= bodyHalfL && Math.abs(floorLoc.lz) <= bodyHalfW;
+        if (!overUpper && !overFloor) continue;
+        const useLx = overUpper ? deckLoc.lx : floorLoc.lx;
+        const useLz = overUpper ? deckLoc.lz : floorLoc.lz;
+        const snapped = computeSnappedPlacementOnSurface(cand, p, chosenSf, useLx, useLz, deckHit.x, deckHit.y, altBypass, excludeSet);
+        const testCand = {
+          ...cand,
+          x: snapped.x,
+          y: snapped.y,
+          z: chosenSf.topZ,
+          h: chosenSf.deckHeightMm || 110,
+          rotDeg: snapped.rotDeg,
+          deckPos: chosenSf.deckPos,
+          upperDeck: chosenSf.deckPos === 'upper',
+          supportPartId: p.id
+        };
+        const blocked = Boolean(findBlocker(testCand, excludeSet, p.id));
+        const hostBonus = isOrigHost ? 400_000 : 0;
+        const rank = (blocked ? 0 : 2_000_000) + hostBonus + (overUpper ? 50_000 : 10_000) - Math.abs(useLz) * 10;
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = {
+            support: p,
+            surface: chosenSf,
+            topZ: chosenSf.topZ,
+            x: snapped.x,
+            y: snapped.y,
+            rotDeg: snapped.rotDeg,
+            guides: snapped.guides || [],
+            snapped: true,
+            isMultiTier: true
+          };
+        }
+        continue;
+      }
+
+      if (sf.kind === 'trough' || sf.kind === 'shelf' || sf.kind === 'mat_shelf') {
+        if (lx < sf.lxMin || lx > sf.lxMax || lz < sf.lzMin || lz > sf.lzMax) continue;
+        const snapped = computeSnappedPlacementOnSurface(cand, p, sf, lx, lz, probeX, probeY, altBypass, excludeSet);
+        const testCand = { ...cand, x: snapped.x, y: snapped.y, z: sf.topZ, rotDeg: snapped.rotDeg, supportPartId: p.id };
+        const blocked = Boolean(findBlocker(testCand, excludeSet, p.id));
+        const latDist = Math.abs(lz - sf.centerLz);
+        const rank = (blocked ? 0 : 1_000_000) + (rHit ? (50_000 - rHit.rayDistM * 1000) : sf.topZ * 10) - latDist * 2.5;
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = {
+            support: p,
+            surface: sf,
+            topZ: sf.topZ,
+            x: snapped.x,
+            y: snapped.y,
+            rotDeg: snapped.rotDeg,
+            guides: snapped.guides || [],
+            snapped: Boolean(snapped.snapped),
+            isMultiTier: false
+          };
+        }
+        continue;
+      }
+
+      if (sf.kind === 'seat') {
+        const seatCenterDist = Math.hypot(probeX - p.x, probeY - p.y);
+        const floorCenterDist = Math.hypot(fallbackX - p.x, fallbackY - p.y);
+        if (Math.min(seatCenterDist, floorCenterDist) > 380) continue;
+        // Không ngồi đè lên ghế đã có OP khác ngồi
+        const occupiedByOther = (store.factory.parts || []).some(
+          o => o.id !== cand.id && !excludeSet.has(o.id) && o.seatPartId === p.id
+        );
+        if (occupiedByOther) continue;
+        const snapped = computeSnappedPlacementOnSurface(cand, p, sf, lx, lz, probeX, probeY, altBypass, excludeSet);
+        const rank = 4_000_000 - Math.min(seatCenterDist, floorCenterDist) * 10;
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = {
+            support: p,
+            surface: sf,
+            topZ: sf.topZ,
+            x: snapped.x,
+            y: snapped.y,
+            rotDeg: snapped.rotDeg,
+            guides: [],
+            snapped: true,
+            isMultiTier: false
+          };
+        }
+        continue;
+      }
+
+      if (sf.kind !== 'rack_tier' && (cand.l > p.l * 1.35 || cand.w > p.w * 1.35)) continue;
+
+      const padX = sf.kind === 'rack_tier' ? 15 : Math.min(120, (cand.l || 300) * 0.22);
+      const padZ = sf.kind === 'rack_tier' ? 15 : Math.min(110, (cand.w || 300) * 0.22);
+      const inElevatedPlane = (
+        lx >= sf.lxMin - padX &&
+        lx <= sf.lxMax + padX &&
+        lz >= sf.lzMin - padZ &&
+        lz <= sf.lzMax + padZ
+      );
+
+      if (rHit) {
+        if (!inElevatedPlane) continue;
+      } else if (!inElevatedPlane && !polysOverlap(fpCandFloor, footprint(p, 10))) {
+        continue;
+      }
+      if (sf.kind === 'rack_tier') hitRackTierOnP = true;
+
+      const snapped = computeSnappedPlacementOnSurface(cand, p, sf, lx, lz, probeX, probeY, altBypass, excludeSet);
+      const testCand = { ...cand, x: snapped.x, y: snapped.y, z: sf.topZ, rotDeg: snapped.rotDeg, supportPartId: p.id };
+      const blocked = Boolean(findBlocker(testCand, excludeSet, p.id));
+
+      // Ưu tiên tuyệt đối tầng còn trống (!blocked); giữa các mặt phẳng mà tia 3D cắt qua, chọn mặt phẳng gần camera nhất (mặt kệ người dùng đang chỉ con trỏ trực tiếp vào!)
+      let rank = blocked ? 0 : 1_000_000;
+      if (rHit) {
+        rank += 50_000 - rHit.rayDistM * 1000 + (sf.kind === 'stack_top' ? 35 : 0);
+      } else {
+        rank += sf.topZ * 10 + (sf.kind === 'stack_top' ? 50 : 0);
+      }
+
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = {
+          support: p,
+          surface: sf,
+          topZ: sf.topZ,
+          x: snapped.x,
+          y: snapped.y,
+          rotDeg: snapped.rotDeg,
+          guides: snapped.guides || [],
+          snapped: Boolean(snapped.snapped),
+          isMultiTier: isMultiTierHost || Boolean(getMultiTierHostInfo(p))
+        };
+      }
+    }
+
+    // Dự phòng thông minh cho KỆ KHO CAO 3-4 TẦNG (VD: STR_PALLET_RACK_01 3.8m):
+    // Khi rê chuột vào chân / mặt đứng kệ khiến tia 3D nghiêng không cắt trực tiếp mặt cao tầng trên -> tự động bắt vào tầng trống đầu tiên (Tầng 1 -> 2 -> 3 -> 4)!
+    if (isMultiTierHost && !hitRackTierOnP) {
+      const floorLoc = worldToPartLocal2D(p, fallbackX, fallbackY);
+      if (Math.abs(floorLoc.lx) <= p.l * 0.56 && Math.abs(floorLoc.lz) <= p.w * 0.56) {
+        const sortedTiers = [...validRackTiers].sort((a, b) => a.topZ - b.topZ);
+        let pickedTier = null;
+        let pickedSnapped = null;
+        let pickedBlocked = true;
+        for (const tSf of sortedTiers) {
+          const sn = computeSnappedPlacementOnSurface(cand, p, tSf, floorLoc.lx, floorLoc.lz, fallbackX, fallbackY, altBypass, excludeSet);
+          const testCand = { ...cand, x: sn.x, y: sn.y, z: tSf.topZ, rotDeg: sn.rotDeg, supportPartId: p.id };
+          const blk = Boolean(findBlocker(testCand, excludeSet, p.id));
+          if (!blk) {
+            pickedTier = tSf;
+            pickedSnapped = sn;
+            pickedBlocked = false;
+            break;
+          }
+          if (!pickedTier) {
+            pickedTier = tSf;
+            pickedSnapped = sn;
+          }
+        }
+        if (pickedTier && pickedSnapped) {
+          const rank = (pickedBlocked ? 0 : 950_000) + 1000 - pickedTier.topZ * 0.05;
+          if (rank > bestRank) {
+            bestRank = rank;
+            best = {
+              support: p,
+              surface: pickedTier,
+              topZ: pickedTier.topZ,
+              x: pickedSnapped.x,
+              y: pickedSnapped.y,
+              rotDeg: pickedSnapped.rotDeg,
+              guides: pickedSnapped.guides || [],
+              snapped: Boolean(pickedSnapped.snapped),
+              isMultiTier: true
+            };
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function collectSupportAncestors(supportPartId) {
+  const ids = new Set();
+  let curId = supportPartId;
+  let guard = 0;
+  while (curId && !ids.has(curId) && guard < 12) {
+    ids.add(curId);
+    const sup = store.factory.parts.find(x => x.id === curId);
+    curId = sup?.supportPartId || null;
+    guard += 1;
+  }
+  return ids;
+}
+
+function findBlocker(cand, excludeSet = new Set(), supportPartId = null) {
+  const candReturn = cand.assetId === 'CNV_JIG_RETURN_01' || Boolean(cand.traits?.is_return_conveyor);
+  if (candReturn) return null; // Băng tải hồi Jig dưới gầm đi xuyên giữa các cặp chân băng tải chính
+  const candAuxDeck = cand.deckPos === 'upper' || cand.deckPos === 'lower' || Boolean(cand.upperDeck);
+  const supportChain = collectSupportAncestors(supportPartId || cand.supportPartId || null);
+  const shrinkA = isContainerCapablePart(cand) ? 36 : 30;
+  const fpA = footprint(cand, shrinkA);
+  const rA = Math.hypot(cand.l, cand.w) / 2;
+
+  for (const p of store.factory.parts) {
+    if (excludeSet.has(p.id) || supportChain.has(p.id)) continue;
+    if ((p.levelId || 'lv-1') !== (cand.levelId || 'lv-1')) continue;
+    if (store.getPartDisplayState(p) === 'hidden') continue;
+    if (p.assetId === 'CNV_JIG_RETURN_01' || Boolean(p.traits?.is_return_conveyor)) continue;
+    // Băng tải phụ Trên (+11cm) / Dưới (-11cm) đi gọn ngay trên hoặc ngay dưới mặt băng tải chính (kể cả bắc cầu ngang 90° qua 2 chuyền song song!)
+    const pAuxDeck = p.deckPos === 'upper' || p.deckPos === 'lower' || Boolean(p.upperDeck);
+    if ((candAuxDeck && isStraightConveyorPart(p) && !pAuxDeck) || (pAuxDeck && isStraightConveyorPart(cand) && !candAuxDeck)) continue;
+    // Nếu p là vật nhỏ đang đặt trên mặt bàn/thái bản/rãnh của chính cand (khi kéo/xoay cand), bỏ qua!
+    if (p.supportPartId && (p.supportPartId === cand.id || excludeSet.has(p.supportPartId))) continue;
+    // Nếu đang trong phiên mô phỏng mà thùng/pallet p đã được xe kéo đi hoặc OP Packing bê sang chỗ khác -> lấy tọa độ thực tế hiện tại!
+    let effP = p;
+    if (typeof simEngine !== 'undefined' && simEngine.simTime > 0) {
+      const liveCnt = simEngine.containers?.get(p.id);
+      if (liveCnt && (liveCnt.movedAway || liveCnt.carriedByAgvId || liveCnt.carriedByOpId || liveCnt.placedByPacker)) {
+        const lvMm = store.getLevelElevationMm(p.levelId || 'lv-1');
+        effP = {
+          ...p,
+          x: Math.round(liveCnt.curWorldPosM.x * 1000),
+          y: Math.round(liveCnt.curWorldPosM.z * 1000),
+          z: Math.max(0, Math.round(liveCnt.curWorldPosM.y * 1000 - lvMm))
+        };
+      }
+    }
+    if (!verticalRangesOverlap(cand, effP)) continue;
+
+    // Cho phép Nhân sự OP ngồi trực tiếp lên Ghế ESD / Ghế xoay (và cho phép trượt ghế xuống dưới chân OP) mà không báo va chạm!
+    if ((isOperatorPart(cand) && isChairPart(effP)) || (isChairPart(cand) && isOperatorPart(effP))) continue;
+
+    // Cho phép các thiết bị có cổng nối (Băng tải <-> Máy, Máy <-> Máy, Băng tải <-> Băng tải thẳng hoặc vuông góc 90°)
+    // áp sát mép cổng nối mà không báo va chạm giả!
+    if (cand.hasInOutPorts && effP.hasInOutPorts) {
+      const centerDist = Math.hypot(effP.x - cand.x, effP.y - cand.y);
+      const minSpan = Math.min(cand.l, cand.w, effP.l, effP.w) * 0.45;
+      if (centerDist >= minSpan) continue;
+    }
+
+    const rB = Math.hypot(effP.l, effP.w) / 2;
+    if (Math.hypot(effP.x - cand.x, effP.y - cand.y) > rA + rB) continue;
+    const shrinkB = isContainerCapablePart(effP) ? 36 : 30;
+    if (polysOverlap(fpA, footprint(effP, shrinkB))) return p;
+  }
+  return null;
+}
+
+function snapToNearestWall(x, y, partWidthMm, levelId, isOpening = false, maxSnapDist = 1500) {
+  let best = null;
+  let bestDist = maxSnapDist;
+
+  for (const path of store.factory.paths || []) {
+    if (path.kind !== 'wall' || !path.points || path.points.length < 2) continue;
+    if ((path.levelId || 'lv-1') !== levelId) continue;
+    const wallHalf = (path.width || 200) * 0.5;
+    for (let i = 0; i < path.points.length - 1; i++) {
+      const a = path.points[i], b = path.points[i + 1];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 100) continue;
+      const t = Math.max(0.03, Math.min(0.97, ((x - a.x) * dx + (y - a.y) * dy) / len2));
+      const px = a.x + t * dx;
+      const py = a.y + t * dy;
+      const d = Math.hypot(x - px, y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        const len = Math.sqrt(len2);
+        let nx = -dy / len, ny = dx / len;
+        if ((x - px) * nx + (y - py) * ny < 0) { nx = -nx; ny = -ny; }
+        // Cửa đi / Cửa sổ nằm xuyên tâm bức tường; Tủ điện / Kệ treo áp sát mặt tường
+        const offset = isOpening ? 0 : (wallHalf + partWidthMm * 0.5 + 10);
+        const wallDeg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+        best = {
+          x: Math.round(px + nx * offset),
+          y: Math.round(py + ny * offset),
+          rotDeg: ((wallDeg % 360) + 360) % 360
+        };
+      }
+    }
+  }
+  return best;
+}
+
+// ==================== VÙNG & NHÓM THEO VỊ TRÍ ====================
+function zoneAt(x, y) {
+  return store.factory.zones.find(z => x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.d) || null;
+}
+
+function lineForZone(zoneId) {
+  const active = store.factory.lines.find(l => l.id === store.activeLineId);
+  if (active && active.zoneId === zoneId) return active.id;
+  const first = store.factory.lines.find(l => l.zoneId === zoneId && l.id !== 'line-struct');
+  return first ? first.id : (store.factory.lines[0]?.id || 'line-01');
+}
+
+// ==================== BÓNG XEM TRƯỚC (GHOST) ====================
+let matOk = null, matBad = null;
+
+function removeGhost() {
+  if (st.ghost) {
+    scene3d.scene.remove(st.ghost);
+    st.ghost = null;
+  }
+  scene3d.setAlignmentGuides([]);
+  scene3d.requestRender();
+}
+
+function isBatchOpTemplate(tpl) {
+  return Boolean(tpl && (tpl.isBatchOp || tpl.assetId === BATCH_OP_ASSET_ID));
+}
+
+function getBatchOpSettings() {
+  const count = Math.max(2, Math.min(30, Math.round(Number(document.getElementById('inpBatchOpCount')?.value) || 4)));
+  const role = String(document.getElementById('selBatchOpRole')?.value || 'station');
+  const stepM = Math.max(0, Math.min(6, parseFloat(document.getElementById('inpBatchOpStepM')?.value) || 0));
+  return { count, role, stepMm: Math.round(stepM * 1000) };
+}
+
+function buildBatchOpGhost(count) {
+  removeGhost();
+  const root = new THREE.Group();
+  const n = Math.max(1, Math.min(30, count || 4));
+  for (let i = 0; i < n; i++) {
+    const unit = new THREE.Group();
+    const torso = new THREE.Mesh(scene3d.unitBox, matOk);
+    torso.scale.set(0.42, 0.88, 0.28);
+    torso.position.set(0, 0.94, 0);
+    const head = new THREE.Mesh(scene3d.unitBox, matOk);
+    head.scale.set(0.24, 0.24, 0.24);
+    head.position.set(0, 1.54, 0);
+    const legs = new THREE.Mesh(scene3d.unitBox, matOk);
+    legs.scale.set(0.34, 0.50, 0.24);
+    legs.position.set(0, 0.25, 0);
+    const foot = new THREE.Mesh(scene3d.unitBox, matOk);
+    foot.scale.set(0.56, 0.035, 0.44);
+    foot.position.set(0, 0.018, 0);
+    unit.add(foot, legs, torso, head);
+    root.add(unit);
+  }
+  root.visible = false;
+  scene3d.scene.add(root);
+  st.ghost = root;
+  st.ghostValid = true;
+}
+
+function buildGhost(spec) {
+  if (isBatchOpTemplate(spec)) {
+    buildBatchOpGhost(getBatchOpSettings().count);
+    return;
+  }
+  removeGhost();
+  const g = scene3d._createProceduralPart3D({ ...spec, id: '__ghost__', x: 0, y: 0, z: 0, rotDeg: 0 }, 'full', false);
+  scene3d.pickables = scene3d.pickables.filter(m => m.userData.partId !== '__ghost__');
+
+  const foot = new THREE.Mesh(scene3d.unitBox, matOk);
+  foot.scale.set(spec.l * MM, 0.03, spec.w * MM);
+  foot.position.set(0, 0.018, 0);
+  g.add(foot);
+
+  g.traverse(o => { if (o.isMesh) o.material = matOk; });
+  g.visible = false;
+  scene3d.scene.add(g);
+  st.ghost = g;
+  st.ghostValid = true;
+}
+
+function setGhostValid(valid) {
+  if (!st.ghost || st.ghostValid === valid) return;
+  st.ghostValid = valid;
+  const m = valid ? matOk : matBad;
+  st.ghost.traverse(o => { if (o.isMesh) o.material = m; });
+}
+
+function defaultElevationFor(spec) {
+  if (spec.mount === 'ceiling') return spec.elevation || 2800;
+  if (spec.mount === 'wall') return spec.elevation ?? 0;
+  return 0;
+}
+
+function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypassAlign = false) {
+  st.lastPointer = { x: clientX, y: clientY, altKey: Boolean(altBypassAlign) };
+  const levelId = store.activeLevelId;
+  const visLevelElev = store.getLevelElevationMm(levelId);
+  const isMovingSlimAux = Boolean(
+    st.mode === 'movePart' &&
+    isStraightConveyorPart(spec) &&
+    (st.moveOrigDeckPos === 'upper' || st.moveOrigDeckPos === 'lower' || spec.deckPos === 'upper' || spec.deckPos === 'lower' || spec.upperDeck)
+  );
+  const gpRaw = groundPointAt(clientX, clientY);
+  const liveRayNow = scene3d.raycaster?.ray || null;
+  let gp = gpRaw;
+  if (isMovingSlimAux && liveRayNow) {
+    const auxElev = visLevelElev + (spec.z || (st.moveOrigDeckPos === 'lower' ? 580 : 800));
+    const elevHit = intersectRayAtElevMm(liveRayNow, auxElev);
+    if (elevHit) {
+      const off = st.moveGrabOffset || { dx: 0, dy: 0 };
+      gp = { x: elevHit.x + off.dx, y: elevHit.y + off.dy };
+    }
+  }
+  if (!gp || !st.ghost) {
+    if (st.ghost) st.ghost.visible = false;
+    st.candidate = null;
+    st.batchPlan = null;
+    scene3d.setAlignmentGuides([]);
+    clearCadDimensions();
+    return;
+  }
+
+  // Chế độ rải hàng loạt Nhiều OP (OPR_BATCH_MULTI_01): tính tự căn đều dọc chuỗi băng tải
+  if (isBatchOpTemplate(spec)) {
+    const cfg = getBatchOpSettings();
+    if (st.ghost.children.length !== cfg.count) {
+      buildBatchOpGhost(cfg.count);
+    }
+    const plan = computeBatchOpPlacements(
+      { x: gp.x, y: gp.y },
+      cfg.count,
+      cfg.stepMm,
+      store.factory.parts || [],
+      store.factory.floorMarkings || [],
+      { levelId, opRole: cfg.role, ghostRotDeg: st.ghostRot }
+    );
+    st.batchPlan = plan;
+    st.ghost.position.set(0, 0, 0);
+    st.ghost.rotation.set(0, 0, 0);
+    let validCount = 0;
+    for (let i = 0; i < st.ghost.children.length; i++) {
+      const unit = st.ghost.children[i];
+      const pl = plan.placements[i];
+      if (!pl) {
+        unit.visible = false;
+        continue;
+      }
+      unit.visible = true;
+      unit.position.set(pl.x * MM, visLevelElev * MM, pl.y * MM);
+      unit.rotation.y = -degToRad(pl.rotDeg);
+      const uMat = pl.blocked ? matBad : matOk;
+      unit.traverse(o => { if (o.isMesh) o.material = uMat; });
+      if (!pl.blocked) validCount += 1;
+    }
+    st.ghost.visible = true;
+    st.candidate = { isBatchOp: true, x: Math.round(gp.x), y: Math.round(gp.y), z: 0, rotDeg: st.ghostRot };
+    st.blockedBy = validCount === 0 ? { name: 'Vị trí đã kín' } : null;
+    scene3d.setAlignmentGuides([]);
+    const codes = plan.placements.filter(p => !p.blocked).map(p => p.stationCode);
+    const codeRange = codes.length >= 2 ? `${codes[0]}→${codes[codes.length - 1]}` : (codes[0] || '');
+    const taktTxt = plan.taktSec ? ` · Takt ${plan.taktSec}s` : '';
+    const snapTxt = plan.conveyorId ? `dọc băng tải (${(plan.spacingMm / 1000).toFixed(2)}m)` : `hàng ngang (${(plan.spacingMm / 1000).toFixed(2)}m)`;
+    if (validCount === 0) {
+      hint('Vị trí rải Nhiều OP đang vướng thiết bị khác — di chuột sang đoạn trống', true);
+    } else {
+      hint(`👥 Rải ${validCount}/${cfg.count} OP (${codeRange}) ${snapTxt}${taktTxt} — Click đặt • R xoay • Esc hủy`);
+    }
+    scene3d.requestRender();
+    return;
+  }
+
+  let elevZ = isMovingSlimAux
+    ? (spec.z || (st.moveOrigDeckPos === 'lower' ? 580 : 800))
+    : defaultElevationFor(spec);
+
+  const cand = {
+    ...spec,
+    id: st.movingId || '__cand__',
+    levelId,
+    x: altBypassAlign ? Math.round(gp.x) : snapToGrid(gp.x, GRID_STEP),
+    y: altBypassAlign ? Math.round(gp.y) : snapToGrid(gp.y, GRID_STEP),
+    z: elevZ,
+    rotDeg: st.ghostRot,
+    ...(isMovingSlimAux ? {
+      deckPos: st.moveOrigDeckPos || spec.deckPos || 'upper',
+      upperDeck: (st.moveOrigDeckPos || spec.deckPos || 'upper') === 'upper',
+      supportPartId: st.moveOrigHostId || spec.supportPartId || null
+    } : {})
+  };
+
+  let snapNote = '';
+  let activeGuides = [];
+  const isDoorOrWin = ['door', 'roller_door', 'window'].includes(spec.shape);
+
+  if (spec.mount === 'wall' || isDoorOrWin) {
+    const wSnap = snapToNearestWall(gp.x, gp.y, spec.w, levelId, isDoorOrWin);
+    if (wSnap) {
+      cand.x = wSnap.x;
+      cand.y = wSnap.y;
+      cand.rotDeg = wSnap.rotDeg;
+      snapNote = isDoorOrWin ? '🚪 Đã khớp vào tường' : '🧱 Đã áp sát mặt tường';
+    }
+  } else {
+    // 1. Nam châm nối cổng băng tải / máy (KHÔNG hít vào cổng sàn khi đang trượt băng phụ Trên/Dưới!)
+    let portSnapped = false;
+    let supportPartId = null;
+    if (cand.hasInOutPorts && !altBypassAlign && !isMovingSlimAux) {
+      const mag = findMagneticPortSnap(cand, store.factory.parts, excludeSet, 900);
+      if (mag) {
+        cand.x = mag.x;
+        cand.y = mag.y;
+        cand.rotDeg = mag.rotDeg;
+        portSnapped = true;
+        snapNote = String(mag.snapKind || '').startsWith('perp90')
+          ? '🧲 Đã khớp băng tải vuông góc 90° (Đổi hướng dòng)'
+          : '🧲 Đã hít khớp nối đầu-cuối';
+      }
+    }
+
+    // 2. Đặt lên Bề mặt đỡ (Rãnh 10cm, Thái bản, Mặt bàn, Tầng 1/2/3/4 Kệ kho & Xe đẩy, Pallet, Ghế OP, Băng tải phụ Trên/Dưới!)
+    const liveRay = scene3d.raycaster?.ray || null;
+    const allowStackCheck = !(portSnapped && isAnyConveyorPart(cand));
+    const stackHit = allowStackCheck
+      ? findStackingSupport(cand, excludeSet, gp, altBypassAlign, liveRay, visLevelElev, st.preferredTierIndex)
+      : null;
+    if (stackHit) {
+      cand.z = stackHit.topZ;
+      cand.x = stackHit.x;
+      cand.y = stackHit.y;
+      cand.rotDeg = stackHit.rotDeg;
+      if (stackHit.surface?.kind === 'seat') {
+        cand.seatPartId = stackHit.support.id;
+        cand.seated = true;
+        cand.supportPartId = null;
+        supportPartId = null;
+        activeGuides = [];
+        snapNote = `🪑 Ngồi lên ${stackHit.surface.label}`;
+      } else if (stackHit.surface?.kind === 'aux_conveyor_deck') {
+        supportPartId = stackHit.support.id;
+        cand.supportPartId = supportPartId;
+        cand.deckPos = stackHit.surface.deckPos || 'upper';
+        cand.upperDeck = cand.deckPos === 'upper';
+        cand.h = stackHit.surface.deckHeightMm || 110;
+        activeGuides = Array.isArray(stackHit.guides) ? stackHit.guides : [];
+        const deckTxt = cand.deckPos === 'lower' ? 'DƯỚI (-11cm · 0.69m)' : 'TRÊN (+11cm · 0.91m)';
+        snapNote = `↔ Trượt dọc băng gốc · ${deckTxt} • R: Xoay 90° • T: Đổi Trên/Dưới`;
+      } else {
+        supportPartId = stackHit.support.id;
+        cand.supportPartId = supportPartId;
+        activeGuides = Array.isArray(stackHit.guides) ? stackHit.guides : [];
+        const sfLabel = stackHit.surface?.label || stackHit.support.name;
+        const tierTip = stackHit.isMultiTier ? ' • Phím T: đổi tầng' : '';
+        const alignTip = stackHit.snapped ? ' • Đã hít thẳng hàng với thùng/kệ' : '';
+        snapNote = `📦 Đặt lên ${sfLabel} (Cao độ +${fmtM(cand.z)}m)${tierTip}${alignTip}`;
+      }
+    } else if (!portSnapped && store.smartAlign && !altBypassAlign) {
+      if (isMovingSlimAux) {
+        // Giữ nguyên cao độ Trên/Dưới nếu người dùng kéo sang khoảng trống giữa 2 chuyền (chỉ về sàn khi chọn "Sàn 0.8m" trong bảng!)
+        cand.deckPos = st.moveOrigDeckPos || spec.deckPos || 'upper';
+        cand.upperDeck = cand.deckPos === 'upper';
+        cand.h = 110;
+        cand.z = cand.deckPos === 'lower' ? 580 : 800;
+        cand.supportPartId = null;
+      } else if (isStraightConveyorPart(cand) && (cand.upperDeck || cand.deckPos === 'upper' || cand.deckPos === 'lower')) {
+        cand.upperDeck = false;
+        cand.deckPos = 'floor';
+        cand.h = spec.origH || 800;
+      }
+      if (isOperatorPart(cand)) {
+        cand.seatPartId = null;
+        cand.seated = cand.assetId === 'OPR_OPERATOR_SEATED_01';
+      }
+      // 3. Tự động căn thẳng hàng & căn đều khoảng cách kiểu PowerPoint / Excel
+      const aligned = computeSmartAlignment(cand, store.factory.parts, excludeSet, 300);
+      cand.x = aligned.x;
+      cand.y = aligned.y;
+      activeGuides = aligned.guides;
+      if (activeGuides.length) {
+        snapNote = activeGuides.some(g => g.kind === 'spacing')
+          ? '📏 Đã căn đều khoảng cách'
+          : '📏 Đã gióng thẳng hàng';
+      }
+    } else {
+      if (isStraightConveyorPart(cand) && (cand.upperDeck || cand.deckPos === 'upper' || cand.deckPos === 'lower') && !portSnapped) {
+        cand.upperDeck = false;
+        cand.deckPos = 'floor';
+        cand.h = spec.origH || 800;
+      }
+      if (isOperatorPart(cand)) {
+        cand.seatPartId = null;
+        cand.seated = cand.assetId === 'OPR_OPERATOR_SEATED_01';
+      }
+    }
+  }
+
+  // Không vẽ đường gióng căn hàng (chỉ hiện duy nhất đường DIM khoảng cách tới đối tượng gần nhất)
+  scene3d.setAlignmentGuides([]);
+
+  const blocker = findBlocker(cand, excludeSet, cand.supportPartId || null);
+  st.candidate = {
+    x: cand.x,
+    y: cand.y,
+    z: cand.z,
+    h: cand.h,
+    rotDeg: cand.rotDeg,
+    supportPartId: cand.supportPartId || null,
+    deckPos: cand.deckPos || (cand.upperDeck ? 'upper' : 'floor'),
+    upperDeck: Boolean(cand.deckPos === 'upper' || cand.upperDeck),
+    seatPartId: cand.seatPartId || null,
+    seated: Boolean(cand.seated)
+  };
+  st.blockedBy = blocker;
+
+  st.ghost.visible = true;
+  st.ghost.position.set(cand.x * MM, (visLevelElev + cand.z) * MM, cand.y * MM);
+  st.ghost.rotation.y = -degToRad(cand.rotDeg);
+  setGhostValid(!blocker);
+
+  showPartCadDimensions(cand, visLevelElev, excludeSet, {
+    color: blocker ? 0xf43f5e : 0x0ea5e9,
+    badgeClass: blocker ? 'danger' : ''
+  });
+
+  if (blocker) {
+    hint(`Bị vướng "${blocker.name}" — dời sang chỗ khác`, true);
+  } else if (snapNote) {
+    hint(`${snapNote} — thả chuột để đặt`);
+  } else {
+    hint(st.mode === 'placing'
+      ? 'Click để đặt • R: xoay • Giữ Alt: bỏ bắt dính • Esc: dừng'
+      : 'Thả chuột để đặt • R: xoay • Giữ Alt: tự do');
+  }
+  scene3d.requestRender();
+}
+
+// ==================== ĐẶT / DI CHUYỂN (KÈM LIÊN KẾT CHA-CON KHI XẾP CHỒNG) ====================
+function commitPlacement() {
+  if (!st.candidate || !st.tpl) return false;
+
+  // Chốt đặt hàng loạt Nhiều OP (1 lần Undo hoàn tác cả cụm!)
+  if (isBatchOpTemplate(st.tpl) && st.batchPlan) {
+    const validSlots = (st.batchPlan.placements || []).filter(pl => !pl.blocked);
+    if (!validSlots.length) {
+      toast('Không có vị trí trống để rải Nhiều OP', true);
+      return false;
+    }
+    const baseOpTpl = store.getAllCatalog().find(it => it.assetId === 'OPR_OPERATOR_01')
+      || store.getAllCatalog().find(it => !it.isBatchOp && (it.shape === 'operator' || String(it.assetId || '').startsWith('OPR_')));
+    if (!baseOpTpl) {
+      toast('Không tìm thấy mẫu công nhân OP tiêu chuẩn', true);
+      return false;
+    }
+    const overridesList = validSlots.map(pl => {
+      const z = zoneAt(pl.x, pl.y);
+      const zoneId = z ? z.id : store.activeZoneId;
+      return {
+        x: pl.x,
+        y: pl.y,
+        z: 0,
+        rotDeg: pl.rotDeg,
+        levelId: pl.levelId || store.activeLevelId,
+        zoneId,
+        lineId: lineForZone(zoneId),
+        opRole: pl.opRole,
+        stationCode: pl.stationCode,
+        name: pl.name,
+        cycleTimeSec: pl.cycleTimeSec,
+        manualCycleTime: false
+      };
+    });
+    const created = store.addPartsBatch(baseOpTpl, overridesList);
+    simEngine.rebuildNetwork();
+    updateSelToolbar();
+    const firstC = created[0]?.stationCode || '';
+    const lastC = created[created.length - 1]?.stationCode || '';
+    const rangeTxt = created.length > 1 ? `${firstC}→${lastC}` : firstC;
+    const taktMsg = st.batchPlan.taktSec ? ` · C.T ${st.batchPlan.taktSec}s theo UPH` : '';
+    toast(`👥 Đã rải ${created.length} OP (${rangeTxt})${taktMsg}!`);
+    stopPlacing();
+    return true;
+  }
+
+  if (st.blockedBy) {
+    toast(`Không đặt được: vướng "${st.blockedBy.name}"`, true);
+    return false;
+  }
+  const z = zoneAt(st.candidate.x, st.candidate.y);
+  const zoneId = z ? z.id : store.activeZoneId;
+  // Nếu đặt cầu thang -> tự lấy chiều cao khớp với tầng kế tiếp!
+  const extra = {};
+  if (st.tpl.shape === 'stairs' || st.tpl.shape === 'stairs_l') {
+    const lv = store.getActiveLevel();
+    if (lv?.height) extra.h = lv.height;
+  }
+  if (isOperatorPart(st.tpl)) {
+    const code = nextAutoStationCode('A', st.candidate.x, st.candidate.y, store.activeLevelId);
+    extra.stationCode = code;
+    // Chỉ đặt C.T mặc định nếu chuyền KHÔNG cài UPH mục tiêu (nếu có UPH thì store.addPart tự gán Takt = 3600/UPH!)
+    const lIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+    const lHit = lIdx.resolvePointLine(st.candidate.x, st.candidate.y, store.activeLevelId, 120);
+    if (!lHit?.taktSec) {
+      extra.cycleTimeSec = st.tpl.cycleTimeSec || 2.6;
+    }
+    extra.name = `OP Trạm ${code}`;
+  }
+  if (st.candidate.supportPartId) {
+    extra.supportPartId = st.candidate.supportPartId;
+  }
+  if (st.candidate.deckPos === 'upper' || st.candidate.deckPos === 'lower' || st.candidate.upperDeck) {
+    extra.deckPos = st.candidate.deckPos || 'upper';
+    extra.upperDeck = extra.deckPos === 'upper';
+    extra.h = st.candidate.h || 110;
+  }
+  if (isOperatorPart(st.tpl)) {
+    if (st.candidate.seatPartId) {
+      extra.seatPartId = st.candidate.seatPartId;
+      extra.seated = true;
+    } else if (st.candidate.seated) {
+      extra.seated = true;
+    }
+  }
+
+  const createdPart = store.addPart(st.tpl, {
+    x: st.candidate.x,
+    y: st.candidate.y,
+    z: st.candidate.z,
+    rotDeg: st.candidate.rotDeg,
+    levelId: store.activeLevelId,
+    zoneId,
+    lineId: lineForZone(zoneId),
+    ...extra
+  });
+
+  // Nếu vừa đặt GHẾ ngay dưới chân 1 OP đang đứng -> tự động cho OP ngồi gọn lên ghế!
+  if (createdPart && isChairPart(createdPart)) {
+    const nearOp = (store.factory.parts || []).find(o =>
+      isOperatorPart(o) &&
+      (o.levelId || 'lv-1') === (createdPart.levelId || 'lv-1') &&
+      !o.seatPartId &&
+      Math.hypot(o.x - createdPart.x, o.y - createdPart.y) <= 340
+    );
+    if (nearOp) {
+      const hasBack = createdPart.assetId === 'STN_ESD_CHAIR_01' || createdPart.shape === 'chair' || Boolean(createdPart.traits?.seat?.has_backrest);
+      store.updatePart(nearOp.id, {
+        x: createdPart.x,
+        y: createdPart.y,
+        z: createdPart.z || 0,
+        ...(hasBack ? { rotDeg: createdPart.rotDeg || 0 } : {}),
+        seatPartId: createdPart.id,
+        seated: true
+      }, false);
+      toast(`🪑 Đã đặt ${createdPart.name} — ${nearOp.name} tự ngồi lên ghế!`);
+      return true;
+    }
+  }
+
+  toast(extra.seatPartId ? `🪑 ${extra.name || st.tpl.name} đã ngồi lên ghế` : `Đã đặt ${st.tpl.name}`);
+  return true;
+}
+
+function startPlacing(tpl, sticky) {
+  if (workspaceMode !== 'furnish') setWorkspaceMode('furnish');
+  if (buildTool) setBuildTool(null);
+  st.tpl = tpl;
+  st.ghostRot = 0;
+  st.preferredTierIndex = null;
+  st.batchPlan = null;
+  st.mode = sticky ? 'placing' : 'trayDrag';
+  buildGhost(tpl);
+  document.getElementById('batchOpHud')?.classList.toggle('hidden', !isBatchOpTemplate(tpl));
+  document.querySelectorAll('.item-card').forEach(c => c.classList.toggle('picked', c.dataset.tpl === tpl.tplId));
+  hideSelToolbar();
+}
+
+function stopPlacing() {
+  st.mode = 'idle';
+  st.tpl = null;
+  st.candidate = null;
+  st.batchPlan = null;
+  st.preferredTierIndex = null;
+  removeGhost();
+  clearCadDimensions();
+  document.getElementById('batchOpHud')?.classList.add('hidden');
+  hint(null);
+  document.querySelectorAll('.item-card').forEach(c => c.classList.remove('picked'));
+  if (st.avatar) { st.avatar.remove(); st.avatar = null; }
+}
+
+['inpBatchOpCount', 'selBatchOpRole', 'inpBatchOpStepM'].forEach(id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('input', () => {
+    if (!isBatchOpTemplate(st.tpl)) return;
+    if (st.lastPointer) updateCandidate(st.lastPointer.x, st.lastPointer.y, st.tpl, new Set(), st.lastPointer.altKey);
+  });
+  el.addEventListener('change', () => {
+    if (!isBatchOpTemplate(st.tpl)) return;
+    if (st.lastPointer) updateCandidate(st.lastPointer.x, st.lastPointer.y, st.tpl, new Set(), st.lastPointer.altKey);
+  });
+});
+document.getElementById('btnCancelBatchOp')?.addEventListener('click', () => stopPlacing());
+
+function beginMove(part, startClientX = null, startClientY = null) {
+  st.mode = 'movePart';
+  st.movingId = part.id;
+  st.moveOriginPos = { x: part.x, y: part.y };
+  st.ghostRot = part.rotDeg || 0;
+  st.preferredTierIndex = null;
+  st.tpl = part;
+
+  // Lưu offset vị trí nắm chuột & băng gốc nếu đang di chuyển băng tải phụ (tránh nhảy tâm khi kéo!)
+  const isSlimAux = isStraightConveyorPart(part) && (part.deckPos === 'upper' || part.deckPos === 'lower' || part.upperDeck);
+  st.moveOrigDeckPos = isSlimAux ? (part.deckPos || (part.upperDeck ? 'upper' : null)) : null;
+  st.moveOrigHostId = isSlimAux ? (part.supportPartId || null) : null;
+  st.moveGrabOffset = { dx: 0, dy: 0 };
+  if (isSlimAux && startClientX !== null && startClientY !== null) {
+    const visElev = store.getLevelElevationMm(store.activeLevelId);
+    const auxElev = visElev + (part.z || (st.moveOrigDeckPos === 'lower' ? 580 : 800));
+    groundPointAt(startClientX, startClientY); // cập nhật scene3d.raycaster
+    const hit = scene3d.raycaster?.ray ? intersectRayAtElevMm(scene3d.raycaster.ray, auxElev) : null;
+    if (hit) {
+      st.moveGrabOffset = { dx: part.x - hit.x, dy: part.y - hit.y };
+    }
+  }
+
+  const followerMap = new Map();
+  const seedParts = store.selectedIds.size > 1 && store.selectedIds.has(part.id)
+    ? store.getSelectedParts().filter(x => x.lineId !== 'line-struct')
+    : [part];
+  for (const sp of seedParts) {
+    if (sp.id !== part.id) followerMap.set(sp.id, sp);
+    for (const d of store.getStackedDescendants(sp)) {
+      if (d.id !== part.id) followerMap.set(d.id, d);
+    }
+  }
+  st.stackedFollowers = [...followerMap.values()].map(d => ({
+    id: d.id,
+    dx: d.x - part.x,
+    dy: d.y - part.y,
+    dz: (d.z || 0) - (part.z || 0)
+  }));
+
+  buildGhost(part);
+  const hideIds = new Set([part.id, ...st.stackedFollowers.map(f => f.id)]);
+  for (const grp of scene3d.rootGroup.children) {
+    if (hideIds.has(grp.userData.partId)) grp.visible = false;
+  }
+  hideSelToolbar();
+}
+
+function endMove(commit) {
+  const id = st.movingId;
+  const followers = st.stackedFollowers || [];
+  st.stackedFollowers = [];
+
+  if (commit && st.candidate && !st.blockedBy) {
+    store.snapshot();
+    const part = store.factory.parts.find(p => p.id === id);
+    if (part) {
+      const oldRot = part.rotDeg || 0;
+      const deltaRad = degToRad((st.candidate.rotDeg || 0) - oldRot);
+      const cosD = Math.cos(deltaRad);
+      const sinD = Math.sin(deltaRad);
+
+      part.x = st.candidate.x;
+      part.y = st.candidate.y;
+      part.z = st.candidate.z;
+      part.rotDeg = st.candidate.rotDeg;
+      part.levelId = store.activeLevelId;
+      if (st.candidate.supportPartId) part.supportPartId = st.candidate.supportPartId;
+      else delete part.supportPartId;
+      if (isStraightConveyorPart(part)) {
+        if (st.candidate.deckPos === 'upper' || st.candidate.deckPos === 'lower' || st.candidate.upperDeck) {
+          part.deckPos = st.candidate.deckPos || 'upper';
+          part.upperDeck = part.deckPos === 'upper';
+          part.h = st.candidate.h || 110;
+        } else if (part.upperDeck || part.deckPos === 'upper' || part.deckPos === 'lower') {
+          delete part.upperDeck;
+          delete part.deckPos;
+          part.h = st.candidate.h || 800;
+        }
+      }
+      if (isOperatorPart(part)) {
+        if (st.candidate.seatPartId) {
+          part.seatPartId = st.candidate.seatPartId;
+          part.seated = true;
+        } else {
+          delete part.seatPartId;
+          part.seated = part.assetId === 'OPR_OPERATOR_SEATED_01';
+        }
+      } else if (isChairPart(part)) {
+        // Nếu kéo ghế trượt ngay dưới chân 1 OP đang đứng -> tự động cho OP ngồi lên ghế!
+        const seatedAlready = (store.factory.parts || []).some(o => o.seatPartId === part.id);
+        if (!seatedAlready) {
+          const nearOp = (store.factory.parts || []).find(o =>
+            isOperatorPart(o) &&
+            (o.levelId || 'lv-1') === (part.levelId || 'lv-1') &&
+            !o.seatPartId &&
+            Math.hypot(o.x - part.x, o.y - part.y) <= 340
+          );
+          if (nearOp) {
+            nearOp.x = part.x;
+            nearOp.y = part.y;
+            nearOp.z = part.z || 0;
+            const hasBack = part.assetId === 'STN_ESD_CHAIR_01' || part.shape === 'chair' || Boolean(part.traits?.seat?.has_backrest);
+            if (hasBack) nearOp.rotDeg = part.rotDeg || 0;
+            nearOp.seatPartId = part.id;
+            nearOp.seated = true;
+            toast(`🪑 ${nearOp.name} đã ngồi lên ${part.name}`);
+          }
+        }
+      }
+
+      const z = zoneAt(part.x, part.y);
+      if (z && part.zoneId !== z.id && part.lineId !== 'line-struct') {
+        part.zoneId = z.id;
+        part.lineId = lineForZone(z.id);
+      }
+
+      const deltaDeg = (st.candidate.rotDeg || 0) - oldRot;
+      for (const f of followers) {
+        const child = store.factory.parts.find(p => p.id === f.id);
+        if (child) {
+          const rx = Math.round(f.dx * cosD - f.dy * sinD);
+          const ry = Math.round(f.dx * sinD + f.dy * cosD);
+          child.x = part.x + rx;
+          child.y = part.y + ry;
+          child.z = part.z + f.dz;
+          if (deltaDeg !== 0 && store.selectedIds.size <= 1) {
+            child.rotDeg = (((child.rotDeg || 0) + deltaDeg) % 360 + 360) % 360;
+          }
+          child.levelId = part.levelId;
+        }
+      }
+    }
+    if (!store.selectedIds.has(id) || store.selectedIds.size <= 1) {
+      store.selectedIds = new Set([id]);
+    }
+    store.emit('geometry');
+  } else {
+    if (commit && st.blockedBy) toast(`Không dời được: vướng "${st.blockedBy.name}"`, true);
+    store.emit('visibility');
+  }
+  st.mode = 'idle';
+  st.movingId = null;
+  st.moveOriginPos = null;
+  st.tpl = null;
+  st.preferredTierIndex = null;
+  st.moveGrabOffset = null;
+  st.moveOrigHostId = null;
+  st.moveOrigDeckPos = null;
+  removeGhost();
+  clearCadDimensions();
+  hint(null);
+}
+
+function updateModeSliderThumb() {
+  const sw = document.getElementById('modeSwitch');
+  const thumb = document.getElementById('modeSliderThumb');
+  const active = sw?.querySelector('button.active');
+  if (!sw || !thumb || !active) return;
+  const swRect = sw.getBoundingClientRect();
+  const btnRect = active.getBoundingClientRect();
+  if (!btnRect.width) return;
+  thumb.style.width = `${btnRect.width}px`;
+  thumb.style.transform = `translateX(${btnRect.left - swRect.left - 4}px)`;
+}
+
+// ==================== CHẾ ĐỘ LÀM VIỆC: THIẾT KẾ (GỘP BỐ TRÍ + MẶT BẰNG) / MÔ PHỎNG ====================
+function sync5sSwatchesActive(typeId, containerId = 'fiveSSwatches') {
+  document.querySelectorAll(`#${containerId} .fives-swatch-btn`).forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mtype === typeId);
+  });
+}
+
+function collapseTrayForDrawing() {
+  if (pinnedTray) {
+    trayCollapsed = true;
+    trayEl?.classList.add('collapsed');
+    const tog = document.getElementById('btnToggleTray');
+    if (tog) tog.innerHTML = `${iconSvg('chevronUp')} <span>${t('expand')}</span>`;
+  } else {
+    closeTrayContext();
+  }
+}
+
+function syncLayoutPaneUI() {
+  document.querySelectorAll('#layoutNavList .bnav-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.lcat === activeLayoutCat);
+  });
+  document.getElementById('layoutFloorPane')?.classList.toggle('hidden', activeLayoutCat !== 'floor');
+  document.getElementById('layoutMarkingPane')?.classList.toggle('hidden', activeLayoutCat !== 'marking');
+
+  // Toggles Sàn / Tường (chỉ bật viền sáng để chọn cấu hình, KHÔNG tự bắt đầu vẽ cho tới khi bấm nút Vẽ!)
+  const btnFloor = document.getElementById('btnOptDrawFloor');
+  const btnWall = document.getElementById('btnOptDrawWall');
+  if (btnFloor) {
+    btnFloor.classList.toggle('toggle-on', layoutCfg.drawFloor);
+    btnFloor.setAttribute('aria-pressed', String(layoutCfg.drawFloor));
+  }
+  if (btnWall) {
+    btnWall.classList.toggle('toggle-on', layoutCfg.drawWall);
+    btnWall.setAttribute('aria-pressed', String(layoutCfg.drawWall));
+  }
+  document.getElementById('layoutFloorOpts')?.classList.toggle('hidden', !layoutCfg.drawFloor);
+  document.getElementById('layoutWallOpts')?.classList.toggle('hidden', !layoutCfg.drawWall);
+  document.getElementById('btnTypeSlabSize')?.classList.toggle('hidden', !layoutCfg.drawFloor);
+  const surfVal = document.getElementById('selFloorSurface')?.value || 'tile';
+  document.getElementById('tileSizeWrap')?.classList.toggle('hidden', surfVal !== 'tile');
+
+  const btnStartFloor = document.getElementById('btnStartLayoutDraw');
+  if (btnStartFloor) {
+    btnStartFloor.disabled = !layoutCfg.drawFloor && !layoutCfg.drawWall;
+  }
+
+  // Toggles Vạch 5S / Lối đi Vàng (cũng chọn cấu hình trước, bấm Vẽ mới thu gọn bảng để vẽ!)
+  const isZone = layoutCfg.markMode !== 'aisle_5s';
+  const btnZone = document.getElementById('btnOptMarkZone');
+  const btnAisle = document.getElementById('btnOptMarkAisle');
+  if (btnZone) {
+    btnZone.classList.toggle('toggle-on', isZone);
+    btnZone.setAttribute('aria-pressed', String(isZone));
+  }
+  if (btnAisle) {
+    btnAisle.classList.toggle('toggle-on', !isZone);
+    btnAisle.setAttribute('aria-pressed', String(!isZone));
+  }
+  document.getElementById('layoutZoneOpts')?.classList.toggle('hidden', !isZone);
+  document.getElementById('layoutAisleOpts')?.classList.toggle('hidden', isZone);
+  document.getElementById('btnType5sSize')?.classList.toggle('hidden', !isZone);
+
+  sync5sSwatchesActive(document.getElementById('sel5sType')?.value || 'yellow_zone', 'fiveSSwatches');
+}
+
+function syncBuildBarVisibility() {
+  syncLayoutPaneUI();
+
+  const selPath = store.selectedPathId ? (store.factory.paths || []).find(p => p.id === store.selectedPathId) : null;
+  const hasSelSlab = Boolean(store.selectedSlabId);
+  const hasSelMarking = Boolean(store.selectedMarkingId);
+  const hasSelAisle = Boolean(selPath && (selPath.kind === 'aisle_5s' || selPath.kind === 'walkway'));
+  const hasSelWall = Boolean(selPath && selPath.kind === 'wall');
+  const hasSelStruct = hasSelSlab || hasSelMarking || hasSelAisle || hasSelWall;
+
+  // Thanh gọn báo đang vẽ (chỉ hiện khi bấm Vẽ và bảng Danh mục đã thu gọn)
+  const activeDrawTools = new Set(['slab', 'room', 'wall', 'zone_5s', 'aisle_5s']);
+  const showDrawPill = workspaceMode === 'furnish' && activeDrawTools.has(buildTool);
+  const pillEl = document.getElementById('drawActivePill');
+  if (pillEl) {
+    pillEl.classList.toggle('hidden', !showDrawPill);
+    const lblEl = document.getElementById('lblDrawActiveText');
+    if (lblEl && showDrawPill) {
+      const keyMap = {
+        slab: 'drawing_slab',
+        room: 'drawing_room',
+        wall: 'drawing_wall',
+        zone_5s: 'drawing_zone5s',
+        aisle_5s: 'drawing_aisle5s'
+      };
+      lblEl.textContent = t(keyMap[buildTool] || 'drawing_slab');
+    }
+  }
+
+  // Popup sửa mặt bằng gọn gần con trỏ — CHỈ HIỆN KHI NHẤP ĐÚP CHUỘT TRÁI VÀO SÀN / TƯỜNG / VẠCH 5S!
+  const editPop = document.getElementById('archEditPop');
+  const showEditPop = workspaceMode === 'furnish' && buildTool === 'edit_slab' && hasSelStruct;
+  if (editPop) {
+    const wasHidden = editPop.classList.contains('hidden');
+    editPop.classList.toggle('hidden', !showEditPop);
+    if (showEditPop) {
+      document.getElementById('archEditSlab')?.classList.toggle('hidden', !hasSelSlab);
+      document.getElementById('archEditMarking')?.classList.toggle('hidden', !hasSelMarking);
+      document.getElementById('archEditAisle')?.classList.toggle('hidden', !hasSelAisle);
+      document.getElementById('archEditWall')?.classList.toggle('hidden', !hasSelWall);
+
+      const titleEl = document.getElementById('lblArchEditTitle');
+      if (titleEl) {
+        if (hasSelSlab) titleEl.textContent = t('edit_slab_title');
+        else if (hasSelMarking) titleEl.textContent = t('edit_marking_title');
+        else if (hasSelAisle) titleEl.textContent = t('edit_aisle_title');
+        else if (hasSelWall) titleEl.textContent = t('edit_wall_title');
+      }
+
+      if (wasHidden) {
+        const anchor = lastArchEditAnchor || { x: Math.round(window.innerWidth * 0.55), y: Math.round(window.innerHeight * 0.42) };
+        popups.placeNearCursor(editPop, anchor.x, anchor.y, { fallbackW: 312, fallbackH: 250 });
+      }
+      popups.bringToFront('archEdit');
+    }
+  }
+}
+
+function setWorkspaceMode(ws) {
+  const wantBuild = ws === 'build';
+  const normalized = ws === 'sim' ? 'sim' : (ws === 'present' ? 'present' : 'furnish');
+  const prevMode = workspaceMode;
+  if (prevMode === 'present' && normalized !== 'present') {
+    exitPresentationMode();
+  }
+  workspaceMode = normalized;
+  stage.classList.remove('zen-hud');
+  stopPlacing();
+  clearBuildDrafts();
+  store.selectedIds.clear();
+  store.selectedSlabId = null;
+  store.selectedMarkingId = null;
+  store.selectedPathId = null;
+
+  document.querySelectorAll('#modeSwitch button').forEach(b => {
+    b.classList.toggle('active', b.dataset.ws === normalized);
+  });
+  requestAnimationFrame(updateModeSliderThumb);
+  document.getElementById('simBar').classList.toggle('hidden', normalized !== 'sim');
+  if (normalized === 'sim' || normalized === 'present') {
+    document.getElementById('tray').classList.add('hidden');
+  } else {
+    syncTrayModeUI();
+  }
+
+  if (normalized === 'furnish' && simEngine.running) {
+    simEngine.pause();
+  }
+  store.emit('selection');
+
+  if (normalized === 'present') {
+    if (buildTool) setBuildTool(null);
+    syncBuildBarVisibility();
+    enterPresentationMode();
+    return;
+  }
+
+  if (normalized === 'sim') {
+    if (buildTool) setBuildTool(null);
+    syncBuildBarVisibility();
+    refreshSimLineOptions();
+    simEngine.rebuildNetwork();
+    updateSimBarUI(simEngine.getMetrics());
+    hint(null);
+  } else if (wantBuild) {
+    activeTab = 'floor';
+    renderTray();
+    setBuildTool(buildTool || 'slab');
+  } else {
+    syncBuildBarVisibility();
+    hint(null);
+  }
+}
+
+function setBuildTool(tool) {
+  clearBuildDrafts();
+  if (tool && tool !== 'select') collapseTrayForDrawing();
+  if (!tool || tool === 'select') {
+    buildTool = null;
+    if (store.selectedSlabId || store.selectedMarkingId || store.selectedPathId) {
+      store.selectedSlabId = null;
+      store.selectedMarkingId = null;
+      store.selectedPathId = null;
+      store.emit('selection');
+    }
+    syncBuildBarVisibility();
+    hint(null);
+    updateSelToolbar();
+    return;
+  }
+  if (workspaceMode !== 'furnish') setWorkspaceMode('furnish');
+  stopPlacing();
+  store.selectedIds.clear();
+  buildTool = tool;
+  syncBuildBarVisibility();
+  store.emit('selection');
+  updateSelToolbar();
+  if (tool === 'slab') hint(t('drawing_slab'));
+  else if (tool === 'room') hint(t('drawing_room'));
+  else if (tool === 'wall') hint(t('drawing_wall'));
+  else if (tool === 'aisle_5s') hint(t('drawing_aisle5s'));
+  else if (tool === 'zone_5s') hint(t('drawing_zone5s'));
+  else if (tool === 'edit_slab') hint(t('editing_arch'));
+}
+
+// ==================== AUTOCAD-STYLE LIVE DYNAMIC DIMENSIONS (DIM) ====================
+const cadDimLayer = document.getElementById('cadDimLayer');
+let _activeCadDimSpec = null;
+let _cadDimAutoClearTimer = null;
+
+function _escDim(s) {
+  return String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+}
+
+function clearCadDimensions() {
+  if (_cadDimAutoClearTimer) {
+    clearTimeout(_cadDimAutoClearTimer);
+    _cadDimAutoClearTimer = null;
+  }
+  _activeCadDimSpec = null;
+  if (cadDimLayer) cadDimLayer.innerHTML = '';
+  scene3d?.setCadDimLines?.([]);
+}
+
+function syncCadDimLabels() {
+  if (!cadDimLayer) return;
+  const spec = _activeCadDimSpec;
+  if (!spec) {
+    cadDimLayer.innerHTML = '';
+    return;
+  }
+  let html = '';
+  for (const ln of spec.lines || []) {
+    if (!ln.text) continue;
+    const dx = (ln.bx ?? 0) - (ln.ax ?? 0);
+    const dy = (ln.by ?? 0) - (ln.ay ?? 0);
+    const len = Math.hypot(dx, dy);
+    if (len < 10) continue;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const off = Number(ln.offsetMm || 0);
+    const mx = (ln.ax + ln.bx) * 0.5 + nx * off;
+    const my = (ln.ay + ln.by) * 0.5 + ny * off;
+    const pt = scene3d.projectMmToScreen?.(mx, my, (ln.elevMm || 0) + 60);
+    if (!pt || !pt.visible) continue;
+    const cls = ln.badgeClass ? ` ${ln.badgeClass}` : '';
+    html += `<div class="cad-dim-box${cls}" style="left:${Math.round(pt.x)}px;top:${Math.round(pt.y)}px">${_escDim(ln.text)}</div>`;
+  }
+  if (spec.areaBadge?.text) {
+    const ab = spec.areaBadge;
+    const pt = scene3d.projectMmToScreen?.(ab.xMm, ab.yMm, (ab.elevMm || 0) + 65);
+    if (pt?.visible) {
+      html += `<div class="cad-dim-box area" style="left:${Math.round(pt.x)}px;top:${Math.round(pt.y)}px">${_escDim(ab.text)}</div>`;
+    }
+  }
+  if (spec.pointBadge?.text) {
+    const pb = spec.pointBadge;
+    const pt = scene3d.projectMmToScreen?.(pb.xMm, pb.yMm, (pb.elevMm || 0) + 65);
+    if (pt?.visible) {
+      const cls = pb.badgeClass ? ` ${pb.badgeClass}` : '';
+      html += `<div class="cad-dim-box${cls}" style="left:${Math.round(pt.x)}px;top:${Math.round(pt.y)}px">${_escDim(pb.text)}</div>`;
+    }
+  }
+  if (spec.cursorHud?.text && Number.isFinite(spec.cursorHud.x) && Number.isFinite(spec.cursorHud.y)) {
+    const cx = Math.min(window.innerWidth - 190, Math.max(12, spec.cursorHud.x));
+    const cy = Math.min(window.innerHeight - 60, Math.max(46, spec.cursorHud.y));
+    const subHtml = spec.cursorHud.sub ? `<small>${_escDim(spec.cursorHud.sub)}</small>` : '';
+    html += `<div class="cad-dim-cursor" style="left:${Math.round(cx)}px;top:${Math.round(cy)}px">${_escDim(spec.cursorHud.text)}${subHtml}</div>`;
+  }
+  cadDimLayer.innerHTML = html;
+}
+
+function renderCadDimensions(spec) {
+  if (_cadDimAutoClearTimer) {
+    clearTimeout(_cadDimAutoClearTimer);
+    _cadDimAutoClearTimer = null;
+  }
+  _activeCadDimSpec = spec || null;
+  if (!spec) {
+    if (cadDimLayer) cadDimLayer.innerHTML = '';
+    scene3d?.setCadDimLines?.([]);
+    return;
+  }
+  scene3d._onCameraMoveDimSync = syncCadDimLabels;
+  scene3d?.setCadDimLines?.(spec.lines || []);
+  syncCadDimLabels();
+  if (spec.autoHideMs > 0) {
+    _cadDimAutoClearTimer = setTimeout(() => {
+      clearCadDimensions();
+    }, spec.autoHideMs);
+  }
+}
+
+function showRectCadDimensions(xMm, yMm, wMm, dMm, elevMm = 0, accentColor = 0x0ea5e9, badgeClass = '') {
+  const off = Math.min(480, Math.max(220, Math.min(wMm, dMm) * 0.08));
+  const areaM2 = ((wMm * dMm) / 1e6).toFixed(1);
+  renderCadDimensions({
+    lines: [
+      {
+        ax: xMm, ay: yMm + dMm, bx: xMm + wMm, by: yMm + dMm,
+        elevMm, offsetMm: off, color: accentColor, badgeClass,
+        text: `${t('dim_w')}: ${fmtM(wMm)} m`
+      },
+      {
+        ax: xMm + wMm, ay: yMm, bx: xMm + wMm, by: yMm + dMm,
+        elevMm, offsetMm: -off, color: accentColor, badgeClass,
+        text: `${t('dim_d')}: ${fmtM(dMm)} m`
+      }
+    ],
+    areaBadge: {
+      xMm: xMm + wMm * 0.5,
+      yMm: yMm + dMm * 0.5,
+      elevMm,
+      text: `${fmtM(wMm)} × ${fmtM(dMm)} m · ${areaM2} m²`
+    }
+  });
+}
+
+function _buildPartOBB2D(p) {
+  const L = Math.max(50, Number(p.l || 1000));
+  const W = Math.max(50, Number(p.w || 800));
+  const rad = degToRad(p.rotDeg || 0);
+  const ux = Math.cos(rad), uy = Math.sin(rad);
+  const vx = -uy, vy = ux;
+  const cx = Number(p.x || 0);
+  const cy = Number(p.y || 0);
+  const hl = L * 0.5, hw = W * 0.5;
+  const c0 = { x: cx - hl * ux - hw * vx, y: cy - hl * uy - hw * vy };
+  const c1 = { x: cx + hl * ux - hw * vx, y: cy + hl * uy - hw * vy };
+  const c2 = { x: cx + hl * ux + hw * vx, y: cy + hl * uy + hw * vy };
+  const c3 = { x: cx - hl * ux + hw * vx, y: cy - hl * uy + hw * vy };
+  return {
+    cx, cy, hl, hw, ux, uy, vx, vy, L, W,
+    corners: [c0, c1, c2, c3],
+    edges: [
+      { p0: c0, p1: c1, tx: ux, ty: uy, nx: -vx, ny: -vy, len: L },
+      { p0: c1, p1: c2, tx: vx, ty: vy, nx: ux,  ny: uy,  len: W },
+      { p0: c2, p1: c3, tx: -ux, ty: -uy, nx: vx, ny: vy, len: L },
+      { p0: c3, p1: c0, tx: -vx, ty: -vy, nx: -ux, ny: -uy, len: W }
+    ]
+  };
+}
+
+function _clampPointToOBB2D(px, py, obb) {
+  const dx = px - obb.cx;
+  const dy = py - obb.cy;
+  const lu = Math.max(-obb.hl, Math.min(obb.hl, dx * obb.ux + dy * obb.uy));
+  const lv = Math.max(-obb.hw, Math.min(obb.hw, dx * obb.vx + dy * obb.vy));
+  return {
+    x: obb.cx + lu * obb.ux + lv * obb.vx,
+    y: obb.cy + lu * obb.uy + lv * obb.vy
+  };
+}
+
+function _closestSegmentBetweenOBBs2D(A, B) {
+  const axes = [
+    { x: A.ux, y: A.uy },
+    { x: A.vx, y: A.vy },
+    { x: B.ux, y: B.uy },
+    { x: B.vx, y: B.vy }
+  ];
+  let maxGap = -Infinity;
+  let bestAxis = axes[0];
+  let bestSign = 1;
+  for (const ax of axes) {
+    const rA = A.hl * Math.abs(A.ux * ax.x + A.uy * ax.y) + A.hw * Math.abs(A.vx * ax.x + A.vy * ax.y);
+    const rB = B.hl * Math.abs(B.ux * ax.x + B.uy * ax.y) + B.hw * Math.abs(B.vx * ax.x + B.vy * ax.y);
+    const sep = (B.cx - A.cx) * ax.x + (B.cy - A.cy) * ax.y;
+    const gap = Math.abs(sep) - (rA + rB);
+    if (gap > maxGap) {
+      maxGap = gap;
+      bestAxis = ax;
+      bestSign = sep >= 0 ? 1 : -1;
+    }
+  }
+  // Overlapping or flush contact (<= 2mm)
+  if (maxGap <= 2) {
+    const nx = bestAxis.x * bestSign;
+    const ny = bestAxis.y * bestSign;
+    const rA = A.hl * Math.abs(A.ux * nx + A.uy * ny) + A.hw * Math.abs(A.vx * nx + A.vy * ny);
+    const mx = A.cx + nx * rA;
+    const my = A.cy + ny * rA;
+    return { distMm: 0, ax: mx, ay: my, bx: mx, by: my };
+  }
+
+  let bestDist = Infinity;
+  let bestAx = A.cx, bestAy = A.cy, bestBx = B.cx, bestBy = B.cy;
+
+  for (const c of A.corners) {
+    const q = _clampPointToOBB2D(c.x, c.y, B);
+    const d = Math.hypot(q.x - c.x, q.y - c.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestAx = c.x; bestAy = c.y;
+      bestBx = q.x; bestBy = q.y;
+    }
+  }
+  for (const c of B.corners) {
+    const p = _clampPointToOBB2D(c.x, c.y, A);
+    const d = Math.hypot(c.x - p.x, c.y - p.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestAx = p.x; bestAy = p.y;
+      bestBx = c.x; bestBy = c.y;
+    }
+  }
+
+  // Refine parallel facing edges so the DIM line bridges dead-center across the shared facing span
+  for (const eA of A.edges) {
+    for (const eB of B.edges) {
+      if (eA.nx * eB.nx + eA.ny * eB.ny > -0.985) continue;
+      const perp = (eB.p0.x - eA.p0.x) * eA.nx + (eB.p0.y - eA.p0.y) * eA.ny;
+      if (perp < -2 || Math.abs(perp - bestDist) > 14) continue;
+      const t0 = (eB.p0.x - eA.p0.x) * eA.tx + (eB.p0.y - eA.p0.y) * eA.ty;
+      const t1 = (eB.p1.x - eA.p0.x) * eA.tx + (eB.p1.y - eA.p0.y) * eA.ty;
+      const ovLo = Math.max(0, Math.min(t0, t1));
+      const ovHi = Math.min(eA.len, Math.max(t0, t1));
+      if (ovHi > ovLo + 15) {
+        const tMid = (ovLo + ovHi) * 0.5;
+        const ax = eA.p0.x + eA.tx * tMid;
+        const ay = eA.p0.y + eA.ty * tMid;
+        const q = _clampPointToOBB2D(ax + eA.nx * Math.max(0, perp), ay + eA.ny * Math.max(0, perp), B);
+        const d = Math.hypot(q.x - ax, q.y - ay);
+        if (d <= bestDist + 14) {
+          bestDist = d;
+          bestAx = ax; bestAy = ay;
+          bestBx = q.x; bestBy = q.y;
+        }
+      }
+    }
+  }
+
+  return { distMm: Math.max(0, Math.round(bestDist)), ax: bestAx, ay: bestAy, bx: bestBx, by: bestBy };
+}
+
+function findNearestPartClearance(partLike, excludeIds = null, maxDistMm = 15000) {
+  if (!partLike) return null;
+  const lvId = partLike.levelId || store.activeLevelId || 'lv-1';
+  const excl = excludeIds instanceof Set ? excludeIds : new Set(Array.isArray(excludeIds) ? excludeIds : []);
+  const selfId = partLike.id;
+  const supId = partLike.supportPartId || null;
+  const obbA = _buildPartOBB2D(partLike);
+  const zA0 = Number(partLike.z || 0);
+  const zA1 = zA0 + Math.max(50, Number(partLike.h || 800));
+
+  let best = null;
+  for (const other of (store.factory.parts || [])) {
+    if (!other || other.id === '__ghost__' || other.id === selfId) continue;
+    if (excl.has(other.id)) continue;
+    if ((other.levelId || 'lv-1') !== lvId) continue;
+    // Skip own vertical support parent/child so stacked items measure to adjacent neighbors rather than 0m to the table beneath
+    if (supId && other.id === supId) continue;
+    if (selfId && other.supportPartId === selfId) continue;
+    // If part is elevated on a surface, prefer neighbors at overlapping elevation band
+    if (supId) {
+      const zB0 = Number(other.z || 0);
+      const zB1 = zB0 + Math.max(50, Number(other.h || 800));
+      if (zB1 < zA0 - 120 || zB0 > zA1 + 120) continue;
+    }
+
+    // Fast radial bounding pre-reject before exact OBB test
+    const roughR = obbA.hl + obbA.hw + Math.max(50, Number(other.l || 1000)) + Math.max(50, Number(other.w || 800));
+    const centerD = Math.hypot((other.x || 0) - obbA.cx, (other.y || 0) - obbA.cy);
+    if (centerD - roughR > maxDistMm) continue;
+    if (best && (centerD - roughR) > best.distMm) continue;
+
+    const obbB = _buildPartOBB2D(other);
+    const seg = _closestSegmentBetweenOBBs2D(obbA, obbB);
+    if (seg.distMm > maxDistMm) continue;
+    if (!best || seg.distMm < best.distMm) {
+      best = { ...seg, neighbor: other };
+    }
+  }
+  return best;
+}
+
+function showPartCadDimensions(partLike, visLevelElevMm, excludeIds = null, opts = {}) {
+  if (!partLike) return;
+  const nearest = findNearestPartClearance(partLike, excludeIds);
+  if (!nearest) {
+    clearCadDimensions();
+    return;
+  }
+  const elevMm = visLevelElevMm + Math.max(Number(partLike.z || 0), Number(nearest.neighbor?.z || 0));
+  const lineCol = opts.color ?? 0x0ea5e9;
+  const badgeCls = opts.badgeClass || '';
+  const distText = `${fmtM(nearest.distMm)} m`;
+
+  if (nearest.distMm < 15) {
+    renderCadDimensions({
+      lines: [],
+      pointBadge: {
+        xMm: (nearest.ax + nearest.bx) * 0.5,
+        yMm: (nearest.ay + nearest.by) * 0.5,
+        elevMm,
+        badgeClass: badgeCls,
+        text: distText
+      },
+      autoHideMs: opts.autoHideMs || 0
+    });
+    return;
+  }
+
+  renderCadDimensions({
+    lines: [
+      {
+        ax: nearest.ax,
+        ay: nearest.ay,
+        bx: nearest.bx,
+        by: nearest.by,
+        elevMm,
+        offsetMm: 0,
+        color: lineCol,
+        badgeClass: badgeCls,
+        text: distText
+      }
+    ],
+    autoHideMs: opts.autoHideMs || 0
+  });
+}
+
+function flashCopyCadDimensions(_srcPart, dstPart) {
+  if (!dstPart) return;
+  const visElev = store.getLevelElevationMm(dstPart.levelId || store.activeLevelId);
+  showPartCadDimensions(
+    dstPart,
+    visElev,
+    new Set([dstPart.id]),
+    {
+      color: 0x10b981,
+      badgeClass: 'copy',
+      autoHideMs: 2400
+    }
+  );
+}
+
+function clearBuildDrafts() {
+  if (st.rectPreviewMesh) {
+    scene3d.scene.remove(st.rectPreviewMesh);
+    st.rectPreviewMesh = null;
+  }
+  st.rectStart = null;
+  st.wallPts = [];
+  st.wallLengthTyped = '';
+  scene3d.setAlignmentGuides([]);
+  scene3d.setActiveSnapAnchorHighlight?.(null);
+  clearCadDimensions();
+}
+
+function currentFloorSpecFromUI(forEdit = false) {
+  const surfEl = document.getElementById(forEdit ? 'selEditFloorSurface' : 'selFloorSurface');
+  const twEl = document.getElementById(forEdit ? 'inpEditTileW' : 'inpTileW');
+  const tlEl = document.getElementById(forEdit ? 'inpEditTileL' : 'inpTileL');
+  const colEl = document.getElementById(forEdit ? 'inpEditFloorColor' : 'inpFloorColor');
+  const txtEl = document.getElementById(forEdit ? 'inpEditSlabText' : 'inpSlabFloorLabel');
+  const surface = surfEl?.value || 'tile';
+  const tileW = parseTileInputToMm(twEl?.value || 60);
+  const tileL = parseTileInputToMm(tlEl?.value || 60);
+  const color = colEl?.value || '#cbd5e1';
+  const floorLabel = String(txtEl?.value || '').trim();
+  return { surface, tileW, tileL, color, ...(floorLabel ? { floorLabel } : {}) };
+}
+
+function updateRectPreview3D(p1, p2, altBypass = false) {
+  if (!THREE) return;
+  let minX = Math.min(p1.x, p2.x), maxX = Math.max(p1.x, p2.x);
+  let minY = Math.min(p1.y, p2.y), maxY = Math.max(p1.y, p2.y);
+  let w = Math.max(250, maxX - minX);
+  let d = Math.max(250, maxY - minY);
+  let willMerge = false;
+
+  if (!altBypass && (buildTool === 'zone_5s' || buildTool === 'slab')) {
+    const mType = document.getElementById('sel5sType')?.value || 'yellow_zone';
+    const surf = document.getElementById('selFloorSurface')?.value || 'tile';
+    const snapped = store.snapRectToNeighbors(
+      { levelId: store.activeLevelId, x: minX, y: minY, w, d, markingType: mType, surface: surf },
+      buildTool === 'zone_5s' ? 'marking' : 'slab',
+      null,
+      240
+    );
+    minX = snapped.x;
+    minY = snapped.y;
+    willMerge = snapped.willMerge;
+    scene3d.setAlignmentGuides(snapped.guides, store.getLevelElevationMm(store.activeLevelId));
+  } else {
+    scene3d.setAlignmentGuides([]);
+  }
+
+  const visY = store.getLevelElevationMm(store.activeLevelId) * MM;
+  const selSpec = FLOOR_MARKING_BY_ID[document.getElementById('sel5sType')?.value] || FLOOR_MARKING_TYPES[0];
+  const previewColor = buildTool === 'zone_5s' ? selSpec.borderColor : '#fbbf24';
+  if (!st.rectPreviewMesh) {
+    const mat = new THREE.MeshBasicMaterial({ color: previewColor, transparent: true, opacity: 0.38, depthWrite: false });
+    st.rectPreviewMesh = new THREE.Mesh(scene3d.unitBox, mat);
+    scene3d.scene.add(st.rectPreviewMesh);
+  } else {
+    st.rectPreviewMesh.material.color.set(previewColor);
+  }
+  const previewH = buildTool === 'room' ? 0.45 : (buildTool === 'zone_5s' ? 0.04 : 0.08);
+  st.rectPreviewMesh.scale.set(w * MM, previewH, d * MM);
+  st.rectPreviewMesh.position.set((minX + w * 0.5) * MM, visY + previewH * 0.5, (minY + d * 0.5) * MM);
+
+  const label = buildTool === 'room' ? 'Phòng' : buildTool === 'zone_5s' ? `Vạch ${selSpec.short}` : 'Sàn';
+  const mergeTip = willMerge ? ' • 🧲 Sát mép: Thả chuột để tự GỘP chung!' : '';
+  hint(`${label}: ${fmtM(w)} m × ${fmtM(d)} m (${(w * d / 1e6).toFixed(1)} m²) — Thả chuột để tạo${mergeTip}`);
+  showRectCadDimensions(
+    minX, minY, w, d,
+    store.getLevelElevationMm(store.activeLevelId),
+    buildTool === 'zone_5s' ? 0xf59e0b : 0x0ea5e9,
+    buildTool === 'zone_5s' ? 'accent' : ''
+  );
+  scene3d.requestRender();
+}
+
+function commitSlabOrRoom(p1, p2, altBypass = false) {
+  let x = Math.min(p1.x, p2.x);
+  let y = Math.min(p1.y, p2.y);
+  const w = Math.abs(p2.x - p1.x);
+  const d = Math.abs(p2.y - p1.y);
+
+  if (buildTool === 'zone_5s') {
+    if (w < 250 || d < 250) {
+      toast('Kéo chuột rộng tối thiểu 0.25m × 0.25m để tạo ô vạch 5S', true);
+      return;
+    }
+    const mType = document.getElementById('sel5sType')?.value || 'yellow_zone';
+    const rawLbl = String(document.getElementById('inp5sLabel')?.value || '').trim();
+    const rawFloorTxt = String(document.getElementById('inp5sFloorLabel')?.value || '').trim();
+    const rawUph = Math.max(0, Math.round(Number(document.getElementById('inp5sTargetUph')?.value) || 0));
+    const spec = FLOOR_MARKING_BY_ID[mType] || FLOOR_MARKING_TYPES[0];
+    if (!altBypass) {
+      const snapped = store.snapRectToNeighbors(
+        { levelId: store.activeLevelId, x, y, w, d, markingType: mType },
+        'marking',
+        null,
+        240
+      );
+      x = snapped.x;
+      y = snapped.y;
+    }
+    const fm = store.addFloorMarking({
+      levelId: store.activeLevelId,
+      markingType: mType,
+      label: rawLbl,
+      ...(rawFloorTxt ? { floorLabel: rawFloorTxt } : {}),
+      ...(rawUph > 0 ? { targetUph: rawUph } : {}),
+      name: `${spec.short}${rawLbl ? ` [${rawLbl}]` : ''}`,
+      x, y, w, d
+    });
+    const mergedN = !altBypass ? store.mergeFloorMarkingWithNeighbors(fm.id, false, false) : 0;
+    if (rawUph > 0) {
+      const lIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+      const hit = lIdx.resolvePointLine(fm.x + fm.w * 0.5, fm.y + fm.d * 0.5, fm.levelId || 'lv-1', 100);
+      if (hit?.lineKey) store.setLineTargetUph(hit.lineKey, rawUph, false, false);
+    }
+    syncBuildBarTo5s(fm, null);
+    const uphHint = rawUph > 0 ? ` · ${rawUph} UPH (Takt ${computeTaktSecFromUph(rawUph)}s)` : '';
+    toast(mergedN > 0
+      ? `🧲 ${fm.name} (${fmtM(fm.w)}×${fmtM(fm.d)}m)${uphHint}`
+      : `${fm.name} (${fmtM(fm.w)}×${fmtM(fm.d)}m)${uphHint}`);
+    return;
+  }
+
+  if (w < 500 || d < 500) {
+    toast('Vùng sàn quá nhỏ (kéo tối thiểu 0.5m × 0.5m)', true);
+    return;
+  }
+
+  const cfg = currentFloorSpecFromUI(false);
+  if (!altBypass && buildTool === 'slab') {
+    const snapped = store.snapRectToNeighbors(
+      { levelId: store.activeLevelId, x, y, w, d, surface: cfg.surface },
+      'slab',
+      null,
+      240
+    );
+    x = snapped.x;
+    y = snapped.y;
+  }
+  const lv = store.getActiveLevel();
+  const slab = store.addSlab({
+    levelId: store.activeLevelId,
+    name: `${buildTool === 'room' ? 'Phòng' : 'Sàn'} ${fmtM(w)}×${fmtM(d)}m`,
+    x, y, w, d,
+    ...cfg
+  });
+  const mergedSlabN = (!altBypass && buildTool === 'slab')
+    ? store.mergeSlabWithNeighbors(slab.id, false, false)
+    : 0;
+
+  if (buildTool === 'room') {
+    const wallHM = Math.max(0.5, Math.min(15, parseFloat(document.getElementById('inpWallHeightM')?.value) || ((lv?.height || 3600) / 1000)));
+    const wallH = Math.round(wallHM * 1000);
+    const roomWall = {
+      id: uid('wall'),
+      kind: 'wall',
+      levelId: store.activeLevelId,
+      layer: '1_COLUMN_WALL',
+      zoneId: store.activeZoneId,
+      width: 200,
+      height: wallH,
+      points: [
+        { x, y },
+        { x: x + w, y },
+        { x: x + w, y: y + d },
+        { x, y: y + d },
+        { x, y }
+      ]
+    };
+    store.factory.paths.push(roomWall);
+    store.emit('geometry');
+  }
+  syncBuildBarToSlab(slab);
+  toast(mergedSlabN > 0 ? `🧲 ${slab.name}` : `${slab.name}`);
+}
+
+function finishWallDraft() {
+  if (st.wallPts.length >= 2) {
+    store.snapshot();
+    if (buildTool === 'aisle_5s') {
+      const dir = document.getElementById('selAisleDir')?.value || 'bi';
+      const wM = Math.max(0.6, Math.min(8, parseFloat(document.getElementById('inpAisleWidthM')?.value) || 1.5));
+      const aisleTxt = String(document.getElementById('inpAisleFloorLabel')?.value || '').trim();
+      const pts = [...st.wallPts];
+      pts[0] = snapPathEndpointToExisting(pts[0], 'aisle_5s', null, 260);
+      pts[pts.length - 1] = snapPathEndpointToExisting(pts[pts.length - 1], 'aisle_5s', null, 260);
+      const newPath = {
+        id: uid('aisle'),
+        kind: 'aisle_5s',
+        flowDir: dir,
+        ...(aisleTxt ? { floorLabel: aisleTxt } : {}),
+        levelId: store.activeLevelId,
+        layer: '2_WALKWAY',
+        zoneId: store.activeZoneId,
+        width: Math.round(wM * 1000),
+        points: pts
+      };
+      store.factory.paths.push(newPath);
+      store.selectedPathId = newPath.id;
+      store.selectedMarkingId = null;
+      store.selectedSlabId = null;
+      const mergedN = store.mergePathWithNeighbors(newPath.id, 260, false);
+      store.emit('geometry');
+      syncBuildBarTo5s(null, newPath);
+      toast(mergedN > 0
+        ? `🧲 ${t('opt_mark_aisle')}`
+        : `${t('opt_mark_aisle')} (${wM}m)`);
+    } else {
+      const lv = store.getActiveLevel();
+      const wallHM = Math.max(0.5, Math.min(15, parseFloat(document.getElementById('inpWallHeightM')?.value) || ((lv?.height || 3600) / 1000)));
+      const pts = [...st.wallPts];
+      pts[0] = snapPathEndpointToExisting(pts[0], 'wall', null, 260);
+      pts[pts.length - 1] = snapPathEndpointToExisting(pts[pts.length - 1], 'wall', null, 260);
+      const newWall = {
+        id: uid('wall'),
+        kind: 'wall',
+        levelId: store.activeLevelId,
+        layer: '1_COLUMN_WALL',
+        zoneId: store.activeZoneId,
+        width: 200,
+        height: Math.round(wallHM * 1000),
+        points: pts
+      };
+      store.factory.paths.push(newWall);
+      store.selectedPathId = newWall.id;
+      store.selectedMarkingId = null;
+      store.selectedSlabId = null;
+      const mergedWallN = store.mergePathWithNeighbors(newWall.id, 260, false);
+      store.emit('geometry');
+      syncBuildBarTo5s(null, newWall);
+      toast(mergedWallN > 0
+        ? `🧲 ${t('opt_draw_wall')}`
+        : `${t('opt_draw_wall')} (${newWall.points.length - 1})`);
+    }
+  }
+  st.wallPts = [];
+  st.wallLengthTyped = '';
+  scene3d.setAlignmentGuides([]);
+}
+
+function syncBuildBarTo5s(fm = null, pathObj = null) {
+  if (fm) {
+    const selT = document.getElementById('selEdit5sType');
+    const inpL = document.getElementById('inpEdit5sLabel');
+    const inpFL = document.getElementById('inpEdit5sText');
+    const inpUph = document.getElementById('inpEdit5sTargetUph');
+    const lblTakt = document.getElementById('lblEdit5sTakt');
+    const inpWM = document.getElementById('inpEdit5sWM');
+    const inpDM = document.getElementById('inpEdit5sDM');
+    if (selT) selT.value = fm.markingType || 'yellow_zone';
+    if (inpL && document.activeElement !== inpL) inpL.value = fm.label || '';
+    if (inpFL && document.activeElement !== inpFL) inpFL.value = fm.floorLabel || '';
+    const fmUph = Math.max(0, Math.round(Number(fm.targetUph) || 0));
+    if (inpUph && document.activeElement !== inpUph) inpUph.value = fmUph > 0 ? String(fmUph) : '';
+    if (lblTakt) {
+      const tk = computeTaktSecFromUph(fmUph);
+      lblTakt.textContent = tk ? `Takt: ${tk}s` : 'Takt: —';
+    }
+    if (inpWM && document.activeElement !== inpWM) inpWM.value = (fm.w / 1000).toFixed(2).replace(/\.?0+$/, '');
+    if (inpDM && document.activeElement !== inpDM) inpDM.value = (fm.d / 1000).toFixed(2).replace(/\.?0+$/, '');
+    sync5sSwatchesActive(fm.markingType || 'yellow_zone', 'editFiveSSwatches');
+  } else if (pathObj && pathObj.kind === 'wall') {
+    const inpWH = document.getElementById('inpEditWallHeightM');
+    if (inpWH && document.activeElement !== inpWH) {
+      inpWH.value = ((pathObj.height || 3600) / 1000).toFixed(1).replace(/\.0$/, '');
+    }
+  } else if (pathObj) {
+    const selD = document.getElementById('selEditAisleDir');
+    const inpW = document.getElementById('inpEditAisleWidthM');
+    const inpFL = document.getElementById('inpEditAisleText');
+    if (selD) selD.value = pathObj.flowDir || 'bi';
+    if (inpW && document.activeElement !== inpW) inpW.value = ((pathObj.width || 1500) / 1000).toFixed(1).replace(/\.0$/, '');
+    if (inpFL && document.activeElement !== inpFL) inpFL.value = pathObj.floorLabel || '';
+  }
+  syncBuildBarVisibility();
+}
+
+function syncBuildBarToSlab(slab) {
+  const tileWrap = document.getElementById('editTileSizeWrap');
+  const surfSel = document.getElementById('selEditFloorSurface');
+  const inpSW = document.getElementById('inpEditSlabWM');
+  const inpSD = document.getElementById('inpEditSlabDM');
+  const inpSFL = document.getElementById('inpEditSlabText');
+  const inpTW = document.getElementById('inpEditTileW');
+  const inpTL = document.getElementById('inpEditTileL');
+  const inpCol = document.getElementById('inpEditFloorColor');
+
+  if (!slab) {
+    if (inpSFL && document.activeElement !== inpSFL) inpSFL.value = '';
+    if (tileWrap && surfSel) tileWrap.classList.toggle('hidden', surfSel.value !== 'tile');
+    syncBuildBarVisibility();
+    return;
+  }
+
+  if (surfSel) surfSel.value = slab.surface || 'tile';
+  if (inpTW) inpTW.value = Math.round((slab.tileW || 600) / 10);
+  if (inpTL) inpTL.value = Math.round((slab.tileL || 600) / 10);
+  if (inpCol) inpCol.value = slab.color || '#cbd5e1';
+  if (inpSW && document.activeElement !== inpSW) inpSW.value = (slab.w / 1000).toFixed(2).replace(/\.?0+$/, '');
+  if (inpSD && document.activeElement !== inpSD) inpSD.value = (slab.d / 1000).toFixed(2).replace(/\.?0+$/, '');
+  if (inpSFL && document.activeElement !== inpSFL) inpSFL.value = slab.floorLabel || '';
+  if (tileWrap && surfSel) tileWrap.classList.toggle('hidden', surfSel.value !== 'tile');
+  syncBuildBarVisibility();
+}
+
+// ==================== LỆNH ZOOM KIỂU AUTOCAD (PHÍM Z) ====================
+const zoomMarquee = document.getElementById('zoomMarquee');
+
+function enterCadZoomMode() {
+  stopPlacing();
+  st.mode = 'zoomWin';
+  st.zoomStart = null;
+  hint('ZOOM (CAD): Kéo chuột quét vùng cần phóng to • Phím E: Toàn cảnh • Phím S: Vật đang chọn • Esc: Hủy');
+}
+
+function applyZoomWindow(sx1, sy1, sx2, sy2) {
+  const p1 = groundPointAt(sx1, sy1);
+  const p2 = groundPointAt(sx2, sy2);
+  if (!p1 || !p2) {
+    scene3d.frameVisibleOrSelected(false, false);
+    return;
+  }
+  const cx = (p1.x + p2.x) * 0.5;
+  const cy = (p1.y + p2.y) * 0.5;
+  const span = Math.max(2500, Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y));
+  const visZ = store.getLevelElevationMm(store.activeLevelId);
+  const dist = span * 0.95;
+  scene3d.flyToPoseMm(
+    { x: cx - dist * 0.16, y: cy + dist * 0.86, z: visZ + dist * 0.72 },
+    { x: cx, y: cy, z: visZ + 400 },
+    380
+  );
+}
+
+// ==================== NÚT NỔI KHI CHỌN ĐỒ VẬT ====================
+const selToolbar = document.getElementById('selToolbar');
+const accPanel = document.getElementById('accPanel');
+
+function isConfigurableConveyor(part) {
+  if (!part) return false;
+  const aid = String(part.assetId || '');
+  return Boolean(
+    part.moduleId === 'belt_conveyor_1m' ||
+    part.moduleId === 'pth_chain_conveyor' ||
+    part.moduleId === 'wheel_manual_conveyor' ||
+    part.moduleId === 'jig_return_horiz_conveyor' ||
+    part.moduleId === 'jig_xfer_cross_conveyor' ||
+    part.moduleId === 'ball_transfer_table' ||
+    part.moduleId === 'curved_conveyor' ||
+    part.shape === 'conveyor' ||
+    aid.startsWith('CNV_')
+  );
+}
+
+function supportsFullBeltAccessories(part) {
+  return supportsFullStraightAccessories(part);
+}
+
+function isStretchableConveyor(part) {
+  if (!part) return false;
+  if (isFixedNonStretchConveyor(part) || isCurvedConveyorPart(part)) return false;
+  const aid = String(part.assetId || '');
+  if (aid === 'CNV_BALL_TRANSFER_01') return false; // Chỉnh bằng hàng Dài × Rộng chuẩn
+  if (
+    aid === 'CNV_PTH_CHAIN_01' ||
+    aid === 'CNV_WHEEL_MANUAL_01' ||
+    aid === 'CNV_JIG_RETURN_HORIZ_01' ||
+    aid === 'CNV_JIG_XFER_CROSS_01' ||
+    aid === 'CNV_ROLLER_2M_01'
+  ) {
+    return true;
+  }
+  return Boolean(isConfigurableConveyor(part) || part.traits?.is_return_conveyor || part.traits?.stretchable === true);
+}
+
+function isVehiclePart(part) {
+  return isVehicleCapablePart(part);
+}
+
+function isLifterPart(part) {
+  if (!part) return false;
+  return Boolean(String(part.assetId || '').startsWith('JIG_LIFTER') || part.traits?.lifter);
+}
+
+function isOperatorPart(part) {
+  if (!part || isCrowdGroupPart(part) || isMultiPurposeOpPart(part) || part.isBatchOp) return false;
+  return Boolean(part.groupId === 7 || part.shape === 'operator' || String(part.assetId || '').startsWith('OPR_') || part.traits?.operator);
+}
+
+function isAnyConveyorPart(part) {
+  if (!part) return false;
+  return Boolean(
+    isStretchableConveyor(part) ||
+    String(part.assetId || '').startsWith('CNV_') ||
+    part.traits?.conveyor_path
+  );
+}
+
+function isCapacityFeederPart(part) {
+  if (!part) return false;
+  if (isLifterPart(part) || String(part.assetId || '').startsWith('LGC_')) return false;
+  if (part.assetId === 'CNV_JIG_RETURN_01' || part.traits?.is_return_conveyor) return false;
+  const aid = String(part.assetId || '');
+  const eff = getEffectiveContract(part);
+  return Boolean(
+    eff.traits?.auto_input ||
+    aid === 'MCH_LOADER_IN_01' ||
+    (aid.startsWith('STR_') && part.containerKind === 'input')
+  );
+}
+
+function isTestEquipmentPart(part) {
+  if (!part) return false;
+  if (isFlexibleMachinePart(part)) return true;
+  const aid = String(part.assetId || '');
+  return Boolean(
+    aid.startsWith('STN_') ||
+    part.shape === 'workstation'
+  );
+}
+
+function isRoofNameEligiblePart(part) {
+  if (!part || isOperatorPart(part) || isMultiPurposeOpPart(part) || isElevatorPart(part) || isCrowdGroupPart(part) || isWaypointPinPart(part)) return false;
+  const aid = String(part.assetId || '');
+  if (aid.startsWith('CNT_') || aid.startsWith('FAC_') || ['column', 'door', 'roller_door', 'window', 'stairs', 'stairs_l', 'tote', 'box', 'carton', 'pallet', 'pallet_empty'].includes(part.shape)) {
+    return false;
+  }
+  if (aid.includes('STOOL') || aid.includes('CHAIR') || part.shape === 'chair') return false;
+  return Boolean(
+    aid.startsWith('MCH_') ||
+    aid.startsWith('STN_') ||
+    aid.startsWith('JIG_LIFTER') ||
+    aid.startsWith('STR_RACK') ||
+    aid.startsWith('STR_FLOW') ||
+    ['machine', 'oven', 'robot', 'workstation'].includes(part.shape) ||
+    part.traits?.processor ||
+    part.traits?.auto_input
+  );
+}
+
+function nextAutoStationCode(prefix = 'A', x = null, y = null, levelId = null) {
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const targetLineKey = (x !== null && y !== null)
+    ? (lineIdx.resolvePartLine({ x, y, levelId: levelId || store.activeLevelId })?.lineKey || '')
+    : '';
+  const used = new Set(
+    (store.factory.parts || [])
+      .filter(p => {
+        if (!isOperatorPart(p) || !p.stationCode) return false;
+        const pLineKey = lineIdx.resolvePartLine(p)?.lineKey || '';
+        return pLineKey === targetLineKey;
+      })
+      .map(p => normalizeLabelKey(p.stationCode))
+  );
+  let i = 1;
+  while (used.has(normalizeLabelKey(`${prefix}${i}`))) i += 1;
+  return `${prefix}${i}`;
+}
+
+function startVehRouteDraft(part) {
+  stopPlacing();
+  st.mode = 'drawVehPath';
+  st.vehRouteId = part.id;
+  st.vehRoutePts = [{ x: part.x, y: part.y }];
+  hideSelToolbar();
+  const lvElev = store.getLevelElevationMm(part.levelId || 'lv-1');
+  scene3d.setRouteDraftOverlay(st.vehRoutePts, lvElev);
+  hint('Click từng điểm trên sàn để vẽ đường dẫn cho Xe nâng • Chuột phải hoặc Enter để lưu • Esc hủy');
+}
+
+function finishVehRouteDraft(commit = true) {
+  const vid = st.vehRouteId;
+  const pts = [...st.vehRoutePts];
+  st.mode = 'idle';
+  st.vehRouteId = null;
+  st.vehRoutePts = [];
+  scene3d.setRouteDraftOverlay([]);
+  hint(null);
+
+  if (commit && vid && pts.length >= 2) {
+    store.updatePart(vid, { waypoints: pts, routeLoop: false, vehMode: 'manual' }, true);
+    if (workspaceMode === 'sim') {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics());
+    }
+    toast(`🛣️ Đã lưu đường dẫn hướng ${pts.length} điểm cho xe nâng`);
+  }
+}
+
+function delete3DRouteHit(routeHit) {
+  if (!routeHit) return false;
+  if (routeHit.kind === 'veh_route' && routeHit.partId) {
+    const veh = (store.factory.parts || []).find(p => p.id === routeHit.partId);
+    if (!veh || !Array.isArray(veh.waypoints) || !veh.waypoints.length) return false;
+    scene3d.setHoveredRoute?.(null);
+    st.hoverRouteActive = false;
+    store.updatePart(veh.id, { waypoints: [], routeLoop: false, vehMode: 'auto_flow' }, true);
+    if (workspaceMode === 'sim' || simEngine.simTime > 0) {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics());
+    }
+    updateSelToolbar();
+    hint(null);
+    toast(t('route_deleted_toast'));
+    return true;
+  }
+  if (routeHit.kind === 'op_link' && routeHit.partId) {
+    const cnt = (store.factory.parts || []).find(p => p.id === routeHit.partId);
+    if (!cnt || !cnt.linkedOpId) return false;
+    scene3d.setHoveredRoute?.(null);
+    st.hoverRouteActive = false;
+    store.updatePart(cnt.id, { linkedOpId: null }, true);
+    if (workspaceMode === 'sim' || simEngine.simTime > 0) {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics());
+    }
+    updateSelToolbar();
+    hint(null);
+    toast(t('op_link_deleted_toast'));
+    return true;
+  }
+  if (routeHit.kind === 'crowd_edge' && routeHit.edgeId) {
+    const cr = store.factory?.crowdRouting || store.factory?.routing?.crowdRouting;
+    if (!cr || !Array.isArray(cr.edges)) return false;
+    const beforeLen = cr.edges.length;
+    if (!cr.edges.some(e => e.id === routeHit.edgeId)) return false;
+    scene3d.setHoveredRoute?.(null);
+    st.hoverRouteActive = false;
+    store.snapshot();
+    cr.edges = cr.edges.filter(e => e.id !== routeHit.edgeId);
+    cr.autoSync = false;
+    if (cr.edges.length === beforeLen) return false;
+    store.emit('geometry');
+    simEngine.rebuildNetwork();
+    renderRoutingBoard();
+    updateSelToolbar();
+    updateSimBarUI(simEngine.getMetrics());
+    hint(null);
+    toast(t('route_deleted_toast'));
+    return true;
+  }
+  return false;
+}
+
+function hideSelToolbar() {
+  selToolbar.classList.add('hidden');
+  lastSelToolbarKey = '';
+}
+
+function positionSelToolbarNearAnchor(fallbackSx, fallbackSy) {
+  const selEntry = popups.windows.get('sel');
+  if (selEntry && selEntry.customMoved) {
+    popups.clampAll();
+    return;
+  }
+  const ax = lastPickAnchor ? lastPickAnchor.x : fallbackSx;
+  const ay = lastPickAnchor ? lastPickAnchor.y : fallbackSy;
+  popups.placeNearCursor(selToolbar, ax, ay, {
+    excludeIds: ['sel'],
+    fallbackW: 360,
+    fallbackH: 205,
+    gap: 18
+  });
+  popups.bringToFront('sel');
+}
+
+function formatLiveContainerFillText(part, liveCnt) {
+  const cap = Math.max(1, Math.round(Number(part?.capacity) || getDefaultContainerCapacity(part)));
+  if (!liveCnt) return `0 / ${cap}`;
+  const effCnt = simEngine.getEffectiveContainerCount(part.id);
+  const curTotal = effCnt ? effCnt.totalStored : liveCnt.storedCount;
+  const childNote = effCnt && effCnt.childCount > 0 ? ` ${t('sel_cnt_boxes', { n: effCnt.childCount })}` : '';
+  const isAggParent = Boolean(effCnt && effCnt.childCount > 0);
+  const stopNote = liveCnt.carriedByAgvId
+    ? t('sel_cnt_carried')
+    : (liveCnt.role === 'input' || liveCnt.role === 'jig') && curTotal <= 0
+      ? (liveCnt.role === 'jig' ? t('sel_cnt_no_jig') : t('sel_cnt_empty'))
+      : (liveCnt.role === 'output' || isAggParent) && curTotal >= cap
+        ? t('sel_cnt_full')
+        : '';
+  return `${curTotal} / ${cap}${childNote}${stopNote}`;
+}
+
+function updateSelToolbar() {
+  if (suppressSelToolbarOnce) {
+    suppressSelToolbarOnce = false;
+    hideSelToolbar();
+    return;
+  }
+  const rbEl = document.getElementById('routingBoard');
+  const lrbEl = document.getElementById('lineResourceBoard');
+  const modalOpen = Boolean(
+    (rbEl && !rbEl.classList.contains('hidden')) ||
+    (lrbEl && !lrbEl.classList.contains('hidden'))
+  );
+  if (!ready || st.mode !== 'idle' || isBuildToolActive() || workspaceMode === 'present' || modalOpen) {
+    hideSelToolbar();
+    accPanel.classList.add('hidden');
+    return;
+  }
+  const sel = store.getSelectedParts();
+  if (!sel.length) {
+    hideSelToolbar();
+    accPanel.classList.add('hidden');
+    return;
+  }
+  const selKey = sel.map(x => x.id).sort().join(',');
+  if (selKey !== lastSelToolbarKey) {
+    lastSelToolbarKey = selKey;
+    const selEntry = popups.windows.get('sel');
+    if (selEntry) selEntry.customMoved = false;
+  }
+
+  const multiBar = document.getElementById('selMultiBar');
+  const singleBody = document.getElementById('selSingleBody');
+  const expandBtn = document.getElementById('btnSelExpand');
+  const cInfo = document.getElementById('selContractInfo');
+
+  if (sel.length > 1) {
+    accPanel.classList.add('hidden');
+    singleBody.classList.add('hidden');
+    cInfo.classList.add('hidden');
+    expandBtn.classList.add('hidden');
+    multiBar.classList.remove('hidden');
+
+    const cx = sel.reduce((s, x) => s + x.x, 0) / sel.length;
+    const cy = sel.reduce((s, x) => s + x.y, 0) / sel.length;
+    const maxTop = sel.reduce((m, x) => {
+      const lv = store.getLevelElevationMm(x.levelId || 'lv-1');
+      return Math.max(m, (lv + (x.z || 0) + x.h) * MM);
+    }, 0);
+    const v = new THREE.Vector3(cx * MM, maxTop + 0.4, cy * MM);
+    v.project(scene3d.camera);
+    if (v.z > 1) { hideSelToolbar(); return; }
+    const rect = canvas.getBoundingClientRect();
+    const sx = (v.x * 0.5 + 0.5) * rect.width;
+    const sy = (-v.y * 0.5 + 0.5) * rect.height;
+
+    document.getElementById('selTitle').innerHTML = `<b>${_escRes(t('sel_group_title', { n: sel.length }))}</b>`;
+    document.getElementById('lblMultiCount').textContent = t('selected_count', { n: sel.length });
+
+    // Hiển thị tổng chiều dài nhịp (ΣL) khi chọn cụm băng tải / lò hàn / máy + nút sinh nhanh Băng hồi gầm & Băng tầng trên!
+    const multiSpanRow = document.getElementById('multiSpanRow');
+    const lblMultiSpan = document.getElementById('lblMultiSpan');
+    const spanInfo = computeSelectionSpan(sel);
+    if (multiSpanRow && lblMultiSpan) {
+      const showSpan = Boolean(spanInfo && spanInfo.count >= 2);
+      multiSpanRow.classList.toggle('hidden', !showSpan);
+      if (showSpan) {
+        lblMultiSpan.textContent = t('sel_multi_span', { m: fmtM(spanInfo.l), n: spanInfo.count });
+      }
+    }
+
+    const batchRow = document.getElementById('multiBatchEdit');
+    const lblBatch = document.getElementById('lblBatchField');
+    const inpBatch = document.getElementById('inpBatchVal');
+    const allOps = sel.every(isOperatorPart);
+    const allCnt = sel.every(isContainerCapablePart);
+    const allConv = sel.every(isAnyConveyorPart);
+    batchRow.dataset.batchKind = allOps ? 'op_ct' : allCnt ? 'cnt_cap' : allConv ? 'conv_pitch' : '';
+    batchRow.classList.toggle('hidden', !(allOps || allCnt || allConv));
+    if (allOps) {
+      lblBatch.textContent = t('sel_batch_ct');
+      if (document.activeElement !== inpBatch) inpBatch.value = String(Number(sel[0].cycleTimeSec || 1.5));
+    } else if (allCnt) {
+      lblBatch.textContent = t('sel_batch_cap');
+      if (document.activeElement !== inpBatch) inpBatch.value = String(Number(sel[0].capacity || getDefaultContainerCapacity(sel[0])));
+    } else if (allConv) {
+      lblBatch.textContent = t('sel_batch_pitch');
+      if (document.activeElement !== inpBatch) inpBatch.value = String(Number(sel[0].pitchSec || 1.5));
+    }
+
+    selToolbar.classList.remove('hidden');
+    positionSelToolbarNearAnchor(sx, sy);
+    return;
+  }
+
+  multiBar.classList.add('hidden');
+  singleBody.classList.remove('hidden');
+  expandBtn.classList.remove('hidden');
+
+  const p = sel[0];
+  const isConv = isConfigurableConveyor(p);
+
+  if (!accPanel.classList.contains('hidden')) renderAccPanel(p);
+
+  const lvElev = store.getLevelElevationMm(p.levelId || 'lv-1');
+  const v = new THREE.Vector3(p.x * MM, (lvElev + (p.z || 0) + p.h) * MM + 0.4, p.y * MM);
+  v.project(scene3d.camera);
+  if (v.z > 1) { hideSelToolbar(); return; }
+
+  const rect = canvas.getBoundingClientRect();
+  const sx = (v.x * 0.5 + 0.5) * rect.width;
+  const sy = (-v.y * 0.5 + 0.5) * rect.height;
+
+  const isOp = isOperatorPart(p);
+  document.getElementById('btnStackUp').classList.toggle('hidden', !(p.stackable || p.canSupportTop));
+  const tierInfo = getMultiTierHostInfo(p);
+  const cycleTierBtn = document.getElementById('btnCycleTier');
+  if (cycleTierBtn) {
+    cycleTierBtn.classList.toggle('hidden', !tierInfo);
+    if (tierInfo) {
+      const sp = cycleTierBtn.querySelector('span');
+      const curTier = tierInfo.tiers[tierInfo.currentTierIndex];
+      if (sp) sp.textContent = `${curTier?.tierLabel?.split(' ')[0] || 'Tầng'} ${(tierInfo.currentTierIndex + 1)}/${tierInfo.tiers.length} ⇅`;
+      cycleTierBtn.title = `Đang ở ${curTier?.tierLabel || ''} trên "${tierInfo.host.name}" • Bấm hoặc nhấn phím T để chuyển tầng`;
+    }
+  }
+  const hasGlueTankAcc = Boolean(
+    p.assetId === 'MCH_GLUE_SEMI_DUAL_01' ||
+    p.assetId === 'MCH_GLUE_SEMI_SINGLE_01' ||
+    p.traits?.supports_glue_tank_acc ||
+    p.contract?.traits?.supports_glue_tank_acc
+  );
+  const glueQuickBtn = document.getElementById('btnGlueTankQuick');
+  if (glueQuickBtn) {
+    glueQuickBtn.classList.toggle('hidden', !hasGlueTankAcc);
+    glueQuickBtn.classList.toggle('active', Boolean(p.glueTankOn));
+  }
+  const accBtn = document.getElementById('btnAccessories');
+  accBtn.classList.toggle('hidden', !(isConv || isOp || hasGlueTankAcc));
+  if (isConv || isOp || hasGlueTankAcc) {
+    const sp = accBtn.querySelector('span');
+    if (sp) sp.textContent = isOp ? t('sel_btn_trays') : t('accessories');
+    accBtn.title = isOp ? t('sel_btn_trays_tip') : t('sel_btn_acc_tip');
+  }
+
+  const eff = getEffectiveContract(p);
+  const isStopper = Boolean(eff.traits?.stopper || String(eff.asset_id || '').startsWith('LGC_STOPPER'));
+  const stopperBtn = document.getElementById('btnToggleSelStopper');
+  stopperBtn.classList.toggle('hidden', !isStopper);
+  if (isStopper) {
+    const engaged = simEngine.stopperStates.get(p.id);
+    stopperBtn.querySelector('span').textContent = engaged ? t('sel_stopper_open') : t('sel_stopper_block');
+  }
+
+  const isLifter = isLifterPart(p);
+  const lifterBtn = document.getElementById('btnToggleLifterMode');
+  lifterBtn.classList.toggle('hidden', !isLifter);
+  if (isLifter) {
+    const mode = p.lifterMode || eff.traits?.lifter?.default_mode || 'down';
+    lifterBtn.querySelector('span').textContent = mode === 'up' ? t('sel_lifter_up') : t('sel_lifter_down');
+  }
+
+  const isVeh = isVehiclePart(p);
+  document.getElementById('btnEditVehPath').classList.toggle('hidden', !isVeh);
+  document.getElementById('btnClearVehPath').classList.toggle('hidden', !(isVeh && p.waypoints?.length >= 2));
+
+  if (p.assetId || p.isContractAsset || isConv) {
+    const portN = eff.traits?.snap_ports?.length || 0;
+    const slotN = eff.traits?.slots?.length || 0;
+    const sensorOn = isConv
+      ? normalizeAccessories(p.accessories, Boolean(p.assetId === 'CNV_JIG_RETURN_01' || eff.traits?.is_return_conveyor)).endSensor?.on
+      : false;
+    const simNodeClr = isConv ? simEngine.nodes.get(p.id) : null;
+    const jigStreamTxt = simNodeClr?.isReturnConveyor
+      ? (simNodeClr.jigStreamMode === 'inline'
+          ? t('sel_jig_inline')
+          : t('sel_jig_separate', { m: simNodeClr.jigLateralOffsetM }))
+      : null;
+    const partsTxt = [
+      `<b>${eff.asset_id}</b>`,
+      portN ? t('sel_ports_n', { n: portN }) : null,
+      slotN ? `${slotN} slot` : null,
+      eff.traits?.processor ? `${eff.traits.processor.cycle_time_s}s` : null,
+      sensorOn ? t('sel_end_sensor') : null,
+      jigStreamTxt,
+      isVeh ? (p.waypoints?.length >= 2 ? t('sel_route_pts', { n: p.waypoints.length }) : t('sel_no_route')) : null
+    ].filter(Boolean);
+    cInfo.innerHTML = partsTxt.join(' · ');
+    cInfo.classList.remove('hidden');
+  } else {
+    cInfo.classList.add('hidden');
+  }
+
+  const canStretch = isStretchableConveyor(p);
+  const stretchRow = document.getElementById('selStretchRow');
+  stretchRow.classList.toggle('hidden', !canStretch);
+  if (canStretch) {
+    const inpL = document.getElementById('inpQuickLenM');
+    if (document.activeElement !== inpL) {
+      inpL.value = (p.l / 1000).toFixed(2).replace(/\.?0+$/, '');
+    }
+    const inpW = document.getElementById('inpQuickWidM');
+    if (document.activeElement !== inpW) {
+      inpW.value = (p.w / 1000).toFixed(2).replace(/\.?0+$/, '');
+    }
+    const btnMatch = document.getElementById('btnMatchUpperChain');
+    if (btnMatch) {
+      const upperSpan = computeUpperChainSpan(p, store.factory.parts || []);
+      btnMatch.classList.toggle('hidden', !upperSpan);
+      if (upperSpan) {
+        btnMatch.textContent = `📏 ${t('sel_btn_match_chain_m', { m: fmtM(upperSpan.l) })}`;
+        btnMatch.title = t('sel_btn_match_chain_tip');
+      }
+    }
+    const btnUpper = document.getElementById('btnSpawnUpperDeck');
+    if (btnUpper) {
+      const isLowRet = p.assetId === 'CNV_JIG_RETURN_01' || Boolean(p.traits?.is_return_conveyor);
+      btnUpper.classList.toggle('hidden', isLowRet);
+      const curDeck = p.deckPos || (p.upperDeck ? 'upper' : 'floor');
+      btnUpper.textContent = curDeck === 'upper'
+        ? `⬇ ${t('sel_btn_to_lower')}`
+        : curDeck === 'lower'
+          ? `⬇ ${t('sel_btn_to_floor')}`
+          : `⇅ ${t('sel_btn_upper_deck')}`;
+      btnUpper.title = t('sel_btn_upper_deck');
+    }
+  }
+
+  // Nhập tay kích thước Dài × Rộng (Bàn, Bàn bi lăn) hoặc Dài × Rộng × Cao (Sản phẩm, Jig)
+  const dimMode = !canStretch ? getEditableSizeMode(p, eff) : null;
+  const dimRow = document.getElementById('selDimRow');
+  if (dimRow) {
+    dimRow.classList.toggle('hidden', !dimMode);
+    if (dimMode) {
+      const inpDL = document.getElementById('inpDimLM');
+      const inpDW = document.getElementById('inpDimWM');
+      const inpDH = document.getElementById('inpDimHM');
+      const wrapH = document.getElementById('wrapDimH');
+      if (document.activeElement !== inpDL) inpDL.value = (p.l / 1000).toFixed(2).replace(/\.?0+$/, '');
+      if (document.activeElement !== inpDW) inpDW.value = (p.w / 1000).toFixed(2).replace(/\.?0+$/, '');
+      if (wrapH) wrapH.classList.toggle('hidden', dimMode !== 'lwh');
+      if (dimMode === 'lwh' && inpDH && document.activeElement !== inpDH) {
+        inpDH.value = (p.h / 1000).toFixed(2).replace(/\.?0+$/, '');
+      }
+    }
+  }
+
+  // Băng tải cong tham số: Góc cong (30°–180°), Bán kính R (m), Bề rộng băng (m)
+  const isCurved = isCurvedConveyorPart(p, eff);
+  const curveRow = document.getElementById('selCurveRow');
+  if (curveRow) {
+    curveRow.classList.toggle('hidden', !isCurved);
+    if (isCurved) {
+      const cSpec = computeCurvedConveyorSpec(p);
+      const inpAng = document.getElementById('inpCurveAngleDeg');
+      const inpRad = document.getElementById('inpCurveRadiusM');
+      const inpBw = document.getElementById('inpCurveBeltW');
+      if (document.activeElement !== inpAng) inpAng.value = String(Math.round(cSpec.angleDeg));
+      if (document.activeElement !== inpRad) inpRad.value = cSpec.radiusM.toFixed(2).replace(/\.?0+$/, '');
+      if (document.activeElement !== inpBw) inpBw.value = cSpec.beltW.toFixed(2).replace(/\.?0+$/, '');
+      curveRow.querySelectorAll('[data-curve-angle]').forEach(btn => {
+        btn.classList.toggle('active', Math.round(cSpec.angleDeg) === Number(btn.dataset.curveAngle));
+      });
+    }
+  }
+
+  // Thiết bị Bán tự động (MCH_*, STN_SOLDER_HAND_01) & Xe đẩy tay 1 mặt (VEH_FLAT_DOLLY_01): Gán link OP!
+  const isOpDolly = isOperatorPushedVehicle(p, eff);
+  const canSemiAuto = Boolean(
+    isOpDolly ||
+    isSemiAutoMachinePart(p, eff) ||
+    (String(eff.asset_id || '').startsWith('MCH_') && !eff.traits?.auto_input && String(eff.asset_id || '') !== 'MCH_UNLOADER_OUT_01')
+  );
+  const semiRow = document.getElementById('selSemiAutoRow');
+  if (semiRow) {
+    semiRow.classList.toggle('hidden', !canSemiAuto);
+    if (canSemiAuto) {
+      const btnSemi = document.getElementById('btnToggleSemiAuto');
+      const selOp = document.getElementById('selMachineOpLink');
+      const lblSt = document.getElementById('lblMachineOpStatus');
+      const semiOn = isOpDolly ? true : isSemiAutoMachinePart(p, eff);
+      if (btnSemi) {
+        btnSemi.classList.toggle('hidden', isOpDolly);
+        btnSemi.classList.toggle('on', semiOn);
+        btnSemi.textContent = semiOn ? t('sel_semi_on') : t('sel_semi_off');
+      }
+      if (selOp) {
+        selOp.classList.toggle('hidden', !semiOn);
+        const allOps = (store.factory.parts || []).filter(x => isOperatorPart(x) && (x.levelId || 'lv-1') === (p.levelId || 'lv-1'));
+        const curLinked = p.linkedOpId || '';
+        const optsHtml = `<option value="">${_escRes(isOpDolly ? t('sel_pick_op_push') : t('sel_pick_op_run'))}</option>` +
+          allOps.map(op => {
+            const roleTag = op.opRole === 'input' ? 'IN' : op.opRole === 'output' ? 'OUT' : op.opRole === 'packing' ? 'PACK' : (op.stationCode || 'OP');
+            return `<option value="${op.id}" ${op.id === curLinked ? 'selected' : ''}>${op.name} (${roleTag})</option>`;
+          }).join('');
+        if (selOp.innerHTML !== optsHtml) selOp.innerHTML = optsHtml;
+        selOp.value = curLinked;
+      }
+      if (lblSt) {
+        const linkedOp = (store.factory.parts || []).find(x => x.id === p.linkedOpId);
+        if (!semiOn) {
+          lblSt.textContent = t('sel_auto_run');
+          lblSt.className = 'op-flow-pill output';
+        } else if (linkedOp) {
+          const opTag = linkedOp.opRole === 'input' ? 'IN' : linkedOp.opRole === 'output' ? 'OUT' : (linkedOp.stationCode || 'OP');
+          lblSt.textContent = isOpDolly ? t('sel_op_push_ok', { tag: opTag }) : t('sel_op_run_ok', { tag: opTag });
+          lblSt.className = 'op-flow-pill output';
+        } else {
+          lblSt.textContent = isOpDolly ? t('sel_wait_op_push') : t('sel_wait_op_assign');
+          lblSt.className = 'op-flow-pill test';
+        }
+      }
+    }
+  }
+
+  // Ẩn nút prompt "Cỡ" thừa khi đã có ô nhập Dài×Rộng / Góc cong trực tiếp
+  const btnSizePrompt = selToolbar.querySelector('[data-act="size"]');
+  if (btnSizePrompt) btnSizePrompt.classList.toggle('hidden', Boolean(canStretch || dimMode || isCurved));
+
+  const isDedicatedLoaderOrMachine = Boolean(eff.traits?.auto_input || String(eff.asset_id || '').startsWith('MCH_'));
+  const isManualConv = isManualPushConveyor(p, eff);
+  const hasSpeed = isAnyConveyorPart(p) && !isLifter && !isStopper && !isDedicatedLoaderOrMachine && !isManualConv;
+  const speedRow = document.getElementById('selSpeedRow');
+  speedRow.classList.toggle('hidden', !hasSpeed);
+  if (isManualConv && cInfo && !cInfo.classList.contains('hidden')) {
+    cInfo.innerHTML += ` · ${_escRes(t('sel_manual_push_tag'))}`;
+  }
+  if (hasSpeed) {
+    const simNode = simEngine.nodes.get(p.id);
+    const livePitch = simNode ? simEngine._getLivePitch(simNode) : getConveyorPitchSpec(p, eff.traits);
+    const inpSec = document.getElementById('inpConvPitchSec');
+    const inpCm = document.getElementById('inpConvPitchCm');
+    if (document.activeElement !== inpSec) {
+      inpSec.value = livePitch.pitchSec.toFixed(1).replace(/\.0$/, '');
+    }
+    if (document.activeElement !== inpCm) {
+      inpCm.value = String(Math.round(livePitch.pitchCm));
+    }
+    const isSynced = Boolean(eff.traits?.is_return_conveyor && !(Number(p.pitchSec) > 0) && !(Number(p.speedM_s) > 0));
+    document.getElementById('lblConvSpeedInfo').textContent = `${isSynced ? t('sel_synced_upper') : ''}${livePitch.speedM_s.toFixed(2)} m/s`;
+  }
+
+  const opRow = document.getElementById('selOpRow');
+  opRow.classList.toggle('hidden', !isOp);
+  if (isOp) {
+    const role = p.opRole || 'station';
+    const selRole = document.getElementById('selOpRole');
+    const inpSt = document.getElementById('inpOpStation');
+    const inpCt = document.getElementById('inpOpCt');
+    const flowPill = document.getElementById('lblOpFlow');
+    const btnSeat = document.getElementById('btnOpSeatToggle');
+    const btnUseJig = document.getElementById('btnOpUseJig');
+    const btnRelJig = document.getElementById('btnOpReleaseJig');
+    const ct = Number(p.cycleTimeSec || eff.traits?.operator?.cycle_time_s || 2.4);
+
+    if (document.activeElement !== selRole) selRole.value = role;
+    inpSt.classList.toggle('hidden', role === 'output' || role === 'input' || role === 'packing');
+    const isOpSeatedUi = Boolean(p.seated || p.seatPartId || p.assetId === 'OPR_OPERATOR_SEATED_01');
+    if (btnSeat) {
+      btnSeat.classList.toggle('on', isOpSeatedUi);
+      btnSeat.innerHTML = isOpSeatedUi
+        ? `${iconSvg('user', 'ico sm')} ${_escRes(t('sel_seated_on'))}`
+        : `${iconSvg('user', 'ico sm')} ${_escRes(t('sel_seated_off'))}`;
+    }
+    btnUseJig.classList.toggle('hidden', role !== 'input');
+    btnRelJig.classList.toggle('hidden', role === 'input' || role === 'packing');
+    btnUseJig.classList.toggle('on', Boolean(p.useJig));
+    btnUseJig.innerHTML = p.useJig ? `${iconSvg('wrench', 'ico sm')} ${_escRes(t('sel_jig_on'))}` : `${iconSvg('wrench', 'ico sm')} ${_escRes(t('sel_jig_off'))}`;
+    btnRelJig.classList.toggle('on', Boolean(p.releaseJig));
+    btnRelJig.innerHTML = p.releaseJig ? `${iconSvg('wrench', 'ico sm')} ${_escRes(t('sel_rel_jig_on'))}` : `${iconSvg('wrench', 'ico sm')} ${_escRes(t('sel_rel_jig_off'))}`;
+
+    const streamIdxForUi = buildInputStreamsIndex(store.factory.parts || [], store.factory.floorMarkings || []);
+    const opStreamInfo = streamIdxForUi.resolvePartStream(p);
+    const opLineKey = opStreamInfo?.simLineKey || '';
+    const opStreamKey = opStreamInfo?.streamKey || opLineKey;
+    const routing = getRoutingForLine(store.factory, opStreamKey);
+    const lineTagHtml = opStreamInfo?.isMultiStream && opStreamInfo?.streamCode
+      ? `[${opStreamInfo.simLineKey ? `${opStreamInfo.lineCode}·` : ''}${opStreamInfo.streamCode}] `
+      : (opStreamInfo?.simLineKey && opStreamInfo?.lineCode ? `[${opStreamInfo.lineCode}] ` : '');
+    const inpStream = document.getElementById('inpOpStream');
+    if (inpStream) {
+      if (document.activeElement !== inpStream) inpStream.value = p.flowStream || '';
+      inpStream.placeholder = opStreamInfo?.streamCode || t('stream_ph');
+    }
+    const simOp = simEngine.operators.find(o => o.part.id === p.id);
+    flowPill.classList.remove('output', 'input', 'test');
+    if (role === 'packing') {
+      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Xếp thùng → Pallet &amp; Bù Pallet`;
+      flowPill.classList.add('output');
+    } else if (role === 'output') {
+      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Nhận "${getFinalRoutingLabel(routing, opStreamKey)}"`;
+      flowPill.classList.add('output');
+    } else if (role === 'input') {
+      const initLbl = String(routing.initialLabel || 'A0').trim() || 'A0';
+      flowPill.innerHTML = p.useJig ? `${iconSvg('download', 'ico sm')} ${lineTagHtml}"${initLbl}" + Jig` : `${iconSvg('download', 'ico sm')} ${lineTagHtml}Cấp "${initLbl}"`;
+      flowPill.classList.add('input');
+    } else if (role === 'test') {
+      const tCode = String(p.stationCode || 'T1').trim() || 'T1';
+      if (document.activeElement !== inpSt) inpSt.value = tCode;
+      const rule = resolveOpRoutingRule(routing, tCode, opStreamKey);
+      const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
+      flowPill.innerHTML = rule.matched
+        ? `${iconSvg('flask', 'ico sm')} ${lineTagHtml}${rule.inputStage} → ${rule.outputStage}${rule.ngOutputStage ? ` / ${rule.ngOutputStage}` : ''} (${tCode})${xfer}`
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${tCode}" chưa nối`;
+      flowPill.classList.add('test');
+    } else {
+      const sCode = String(p.stationCode || 'A1').trim() || 'A1';
+      if (document.activeElement !== inpSt) inpSt.value = sCode;
+      const rule = resolveOpRoutingRule(routing, sCode, opStreamKey);
+      const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
+      flowPill.innerHTML = rule.matched
+        ? `${lineTagHtml}${rule.inputStage} → ${rule.outputStage}${xfer}`
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${sCode}" chưa nối`;
+    }
+    if (document.activeElement !== inpCt) inpCt.value = ct.toFixed(1).replace(/\.0$/, '');
+    const inpEff = document.getElementById('inpOpEff');
+    const inpFail = document.getElementById('inpOpFail');
+    const effVal = Number(p.efficiencyPct ?? 100);
+    const failVal = Number(p.failRatePct ?? 0);
+    if (inpEff && document.activeElement !== inpEff) inpEff.value = String(Math.round(effVal));
+    if (inpFail && document.activeElement !== inpFail) inpFail.value = String(Math.round(failVal * 10) / 10);
+    const inpPick = document.getElementById('inpOpPickTime');
+    const inpPlace = document.getElementById('inpOpPlaceTime');
+    const pickSec = Number(p.pickTimeSec ?? eff.traits?.operator?.pick_time_s ?? 1.0);
+    const placeSec = Number(p.placeTimeSec ?? eff.traits?.operator?.place_time_s ?? 1.0);
+    if (document.activeElement !== inpPick) inpPick.value = pickSec.toFixed(1).replace(/\.0$/, '');
+    if (document.activeElement !== inpPlace) inpPlace.value = placeSec.toFixed(1).replace(/\.0$/, '');
+  }
+
+  const canCapacityFeed = isCapacityFeederPart(p);
+  const inputRow = document.getElementById('selInputRow');
+  inputRow.classList.toggle('hidden', !canCapacityFeed);
+  if (canCapacityFeed) {
+    const inpSec = document.getElementById('inpAutoInputSec');
+    const inpInStream = document.getElementById('inpAutoInputStream');
+    const btnAutoJig = document.getElementById('btnAutoUseJig');
+    const defInSec = Number(p.inputCycleSec || eff.traits?.auto_input?.cycle_time_s || 2.5);
+    btnAutoJig.classList.toggle('on', Boolean(p.useJig));
+    btnAutoJig.innerHTML = p.useJig ? `${iconSvg('wrench', 'ico sm')} Jig: On` : `${iconSvg('wrench', 'ico sm')} Jig: Off`;
+    if (document.activeElement !== inpSec) {
+      inpSec.value = String(defInSec).replace(/\.0$/, '');
+    }
+    if (inpInStream && document.activeElement !== inpInStream) {
+      inpInStream.value = p.flowStream || '';
+    }
+  }
+
+  const isContainer = (isContainerCapablePart(p) || isUnderrideLiftablePart(p)) && !isVeh;
+  const cntRow = document.getElementById('selContainerRow');
+  cntRow.classList.toggle('hidden', !isContainer);
+  if (isContainer) {
+    const inpFlow = document.getElementById('inpContainerFlowLabel');
+    const selKind = document.getElementById('selContainerKind');
+    const inpCap = document.getElementById('inpContainerCap');
+    const lblFill = document.getElementById('lblContainerFill');
+    const cap = Math.max(1, Math.round(Number(p.capacity) || getDefaultContainerCapacity(p)));
+    const liveCnt = simEngine.containers.get(p.id);
+    if (inpFlow && document.activeElement !== inpFlow) inpFlow.value = p.flowLabel || '';
+    if (document.activeElement !== selKind) selKind.value = p.containerKind || 'auto';
+    if (document.activeElement !== inpCap) inpCap.value = String(cap);
+    lblFill.textContent = formatLiveContainerFillText(p, liveCnt);
+  }
+
+  const vehRow = document.getElementById('selVehicleRow');
+  if (vehRow) {
+    vehRow.classList.toggle('hidden', !isVeh);
+    if (isVeh) {
+      const selVMode = document.getElementById('selVehMode');
+      const inpVLbl = document.getElementById('inpVehFlowLabel');
+      const inpVSpd = document.getElementById('inpVehSpeed');
+      const inpVLoad = document.getElementById('inpVehLoadSec');
+      const curMode = p.vehMode || (p.waypoints?.length >= 2 ? 'manual' : 'auto_flow');
+      const curSpd = Number(p.vehSpeedM_s ?? eff.traits?.locomotion?.speed_m_s ?? 1.2);
+      const curLoad = Number(p.vehLoadSec ?? eff.traits?.locomotion?.load_time_s ?? 2.5);
+      if (document.activeElement !== selVMode) selVMode.value = curMode;
+      if (document.activeElement !== inpVLbl) inpVLbl.value = p.flowLabel || '';
+      if (document.activeElement !== inpVSpd) inpVSpd.value = curSpd.toFixed(2).replace(/\.?0+$/, '');
+      if (document.activeElement !== inpVLoad) inpVLoad.value = curLoad.toFixed(1).replace(/\.0$/, '');
+    }
+  }
+
+  const isElev = isElevatorPart(p, eff);
+  const elevRow = document.getElementById('selElevatorRow');
+  if (elevRow) {
+    elevRow.classList.toggle('hidden', !isElev);
+    if (isElev) {
+      const inpELbl = document.getElementById('inpElevFlowLabel');
+      const selETgt = document.getElementById('selElevTargetLevel');
+      const btnEAdd = document.getElementById('btnElevAddUpperLevel');
+      const inpESpd = document.getElementById('inpElevSpeed');
+      const inpEDoor = document.getElementById('inpElevDoorSec');
+      const curCode = String(p.flowLabel || 'E1').trim() || 'E1';
+      const curSpd = Math.max(0.2, Math.min(4.0, Number(p.elevSpeedM_s ?? eff.traits?.elevator?.speed_m_s ?? 0.9) || 0.9));
+      const curDoor = Math.max(0.2, Math.min(30.0, Number(p.elevDoorSec ?? eff.traits?.elevator?.door_time_s ?? 1.0) || 1.0));
+      if (inpELbl && document.activeElement !== inpELbl) inpELbl.value = curCode;
+      if (inpESpd && document.activeElement !== inpESpd) inpESpd.value = curSpd.toFixed(2).replace(/\.?0+$/, '');
+      if (inpEDoor && document.activeElement !== inpEDoor) inpEDoor.value = curDoor.toFixed(2).replace(/\.?0+$/, '');
+      const levelsAsc = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+      const pLvId = p.levelId || levelsAsc[0]?.id || 'lv-1';
+      const otherLevels = levelsAsc.filter(lv => lv.id !== pLvId);
+      const resolved = store.resolveElevatorLevels(p);
+      if (selETgt) {
+        selETgt.classList.toggle('hidden', otherLevels.length === 0);
+        if (otherLevels.length > 0 && document.activeElement !== selETgt) {
+          const curTarget = resolved?.toLevel?.id || otherLevels[0].id;
+          const optsHtml = otherLevels.map(lv => {
+            const idx = levelsAsc.findIndex(x => x.id === lv.id) + 1;
+            const disp = `${formatLevelShortTag(idx)} · ${localizeLevelName(lv.name)} (+${fmtM(lv.elevation || 0)}m)`;
+            return `<option value="${_escRes(lv.id)}"${lv.id === curTarget ? ' selected' : ''}>${_escRes(disp)}</option>`;
+          }).join('');
+          if (selETgt.innerHTML !== optsHtml) selETgt.innerHTML = optsHtml;
+          selETgt.value = curTarget;
+        }
+      }
+      if (btnEAdd) {
+        btnEAdd.classList.toggle('hidden', otherLevels.length > 0);
+      }
+    }
+  }
+
+  const isCrowd = isCrowdGroupPart(p, eff);
+  const crowdRow = document.getElementById('selCrowdRow');
+  if (crowdRow) {
+    crowdRow.classList.toggle('hidden', !isCrowd);
+    if (isCrowd) {
+      const inpCCode = document.getElementById('inpCrowdCode');
+      const inpCCount = document.getElementById('inpCrowdCount');
+      const inpCSpd = document.getElementById('inpCrowdSpeed');
+      const inpCGap = document.getElementById('inpCrowdGap');
+      const btnCLoop = document.getElementById('btnCrowdLoop');
+      const cCode = String(p.crowdCode || p.flowLabel || 'G1').trim();
+      const cCnt = Math.max(1, Math.min(120, Math.round(Number(p.crowdCount ?? eff.traits?.crowd_group?.default_count ?? 8) || 8)));
+      const cSpd = Math.max(0.3, Math.min(3.5, Number(p.crowdSpeedM_s ?? eff.traits?.crowd_group?.speed_m_s ?? 1.15) || 1.15));
+      const cGap = Math.max(0.15, Math.min(15, Number(p.crowdGapSec ?? eff.traits?.crowd_group?.spawn_gap_s ?? 0.85) || 0.85));
+      if (inpCCode && document.activeElement !== inpCCode) inpCCode.value = cCode;
+      if (inpCCount && document.activeElement !== inpCCount) inpCCount.value = String(cCnt);
+      if (inpCSpd && document.activeElement !== inpCSpd) inpCSpd.value = cSpd.toFixed(2).replace(/\.?0+$/, '');
+      if (inpCGap && document.activeElement !== inpCGap) inpCGap.value = cGap.toFixed(2).replace(/\.?0+$/, '');
+      if (btnCLoop) btnCLoop.classList.toggle('active', Boolean(p.crowdLoop));
+    }
+  }
+
+  const isPin = isWaypointPinPart(p, eff);
+  const pinRow = document.getElementById('selPinRow');
+  if (pinRow) {
+    pinRow.classList.toggle('hidden', !isPin);
+    if (isPin) {
+      const inpPCode = document.getElementById('inpPinCode');
+      const inpPRad = document.getElementById('inpPinRadius');
+      const inpPDwell = document.getElementById('inpPinDwell');
+      const pCode = String(p.pinCode || p.flowLabel || 'M1').trim();
+      const pRad = Math.max(0.4, Math.min(15, Number(p.pinRadiusM ?? eff.traits?.waypoint_pin?.default_radius_m ?? 1.5) || 1.5));
+      const pDwell = Math.max(0.2, Math.min(300, Number(p.pinDwellSec ?? eff.traits?.waypoint_pin?.default_dwell_s ?? 2.5) || 2.5));
+      if (inpPCode && document.activeElement !== inpPCode) inpPCode.value = pCode;
+      if (inpPRad && document.activeElement !== inpPRad) inpPRad.value = pRad.toFixed(2).replace(/\.?0+$/, '');
+      if (inpPDwell && document.activeElement !== inpPDwell) inpPDwell.value = pDwell.toFixed(1).replace(/\.0$/, '');
+    }
+  }
+
+  const isTestEq = isTestEquipmentPart(p);
+  const testRow = document.getElementById('selTestRow');
+  testRow.classList.toggle('hidden', !isTestEq);
+  if (isTestEq) {
+    const selMode = document.getElementById('selMachineMode');
+    const inpT = document.getElementById('inpTestCode');
+    const inpH = document.getElementById('inpTestHandling');
+    const inpTT = document.getElementById('inpTestTime');
+    const inpTEff = document.getElementById('inpTestEff');
+    const inpTFail = document.getElementById('inpTestFail');
+    const lblT = document.getElementById('lblTestPair');
+    const isFlexMch = isFlexibleMachinePart(p, eff);
+    const tCode = String(p.testCode || p.stationCode || '').trim();
+    const tKey = normalizeLabelKey(tCode);
+    const hSec = Number(p.handlingTimeSec ?? eff.traits?.test_handling_s ?? 1.2);
+    const tSec = Number(p.testTimeSec ?? p.cycleTimeSec ?? eff.traits?.test_time_s ?? eff.traits?.processor?.cycle_time_s ?? 4.5);
+    const tEff = Number(p.efficiencyPct ?? 100);
+    const tFail = Number(p.failRatePct ?? 0);
+    if (selMode) {
+      selMode.classList.toggle('hidden', !isFlexMch);
+      if (document.activeElement !== selMode) selMode.value = p.machineMode || 'auto';
+    }
+    if (document.activeElement !== inpT) inpT.value = tCode;
+    if (document.activeElement !== inpH) inpH.value = hSec.toFixed(1).replace(/\.0$/, '');
+    if (document.activeElement !== inpTT) inpTT.value = tSec.toFixed(1).replace(/\.0$/, '');
+    if (inpTEff && document.activeElement !== inpTEff) inpTEff.value = String(Math.round(tEff));
+    if (inpTFail && document.activeElement !== inpTFail) inpTFail.value = String(Math.round(tFail * 10) / 10);
+
+    const simNode = simEngine.nodes.get(p.id);
+    const effMode = isFlexMch
+      ? (p._effectiveMachineMode || (simEngine.testStations.has(p.id) ? 'offline' : (simNode && (simNode.incomingCount > 0 || simNode.nextPartId) ? 'inline' : 'offline')))
+      : 'offline';
+
+    if (effMode === 'inline') {
+      if (simNode?.isSemiAuto) {
+        const hasOp = Boolean(p.linkedOpId && (store.factory.parts || []).some(x => x.id === p.linkedOpId));
+        lblT.textContent = hasOp ? '⚡ Inline · Bán tự động ✓' : '⚡ Inline · Chờ gán OP';
+      } else {
+        lblT.textContent = tCode ? `⚡ Inline · Tự động (${tCode})` : '⚡ Inline · Tự động';
+      }
+      lblT.classList.add('test');
+    } else {
+      const matchedOp = (store.factory.parts || []).find(
+        x => isOperatorPart(x) &&
+          (x.opRole === 'test' || x.opRole === 'station') &&
+          (
+            (p.linkedOpId && p.linkedOpId === x.id) ||
+            (tKey && splitLabelList(x.stationCode).some(lbl => normalizeLabelKey(lbl) === tKey))
+          )
+      );
+      if (matchedOp) {
+        lblT.textContent = `✓ Offline · Khớp ${tCode || matchedOp.stationCode || matchedOp.name}`;
+        lblT.classList.add('test');
+      } else if (tKey) {
+        lblT.textContent = `⚠ Offline · Chờ OP "${tCode}"`;
+        lblT.classList.add('test');
+      } else {
+        lblT.textContent = isFlexMch ? 'Offline · Chưa gán mã' : t('unassigned');
+        lblT.classList.remove('test');
+      }
+    }
+  }
+
+  const canRoofName = isRoofNameEligiblePart(p);
+  const roofRow = document.getElementById('selRoofLabelRow');
+  if (roofRow) {
+    roofRow.classList.toggle('hidden', !canRoofName);
+    if (canRoofName) {
+      const inpRoof = document.getElementById('inpRoofLabel');
+      const inpRoofRot = document.getElementById('inpRoofLabelRot');
+      const btnClrRoof = document.getElementById('btnClearRoofLabel');
+      const curRoof = String(p.roofLabel || '');
+      const curRot = (((Number(p.roofLabelRot) || 0) % 360) + 360) % 360;
+      if (inpRoof && document.activeElement !== inpRoof) inpRoof.value = curRoof;
+      if (inpRoofRot && document.activeElement !== inpRoofRot) inpRoofRot.value = String(Math.round(curRot));
+      if (btnClrRoof) btnClrRoof.classList.toggle('hidden', !curRoof.trim());
+    }
+  }
+
+  const zNote = p.z ? ` · +${fmtM(p.z)}m` : '';
+  document.getElementById('selTitle').innerHTML =
+    `<b>${p.name}</b> · ${fmtM(p.l)}×${fmtM(p.w)}×${fmtM(p.h)} m${zNote}`;
+  selToolbar.classList.remove('hidden');
+  positionSelToolbarNearAnchor(sx, sy);
+}
+
+function rotateSelected() {
+  const sel = store.getSelectedParts().filter(p => p.lineId !== 'line-struct');
+  if (!sel.length) return;
+  if (sel.length === 1) {
+    const p = sel[0];
+    const desc = store.getStackedDescendants(p);
+    const exIds = new Set([p.id, ...desc.map(d => d.id)]);
+    const cand = { ...p, rotDeg: ((p.rotDeg || 0) + 90) % 360 };
+    const blocker = findBlocker(cand, exIds, p.supportPartId || null);
+    if (blocker) { toast(`Xoay bị vướng "${blocker.name}"`, true); return; }
+    store.snapshot();
+    p.rotDeg = cand.rotDeg;
+    for (const d of desc) {
+      const dx = d.x - p.x;
+      const dy = d.y - p.y;
+      d.x = Math.round(p.x - dy);
+      d.y = Math.round(p.y + dx);
+      d.rotDeg = ((d.rotDeg || 0) + 90) % 360;
+    }
+    if (isOperatorPart(p)) {
+      toast(`↻ Đã xoay hướng mặt ${p.name} sang ${p.rotDeg}° (ưu tiên làm việc theo hướng mặt)`);
+    }
+    store.emit('geometry');
+    return;
+  }
+  store.snapshot();
+  const cx = sel.reduce((s, x) => s + x.x, 0) / sel.length;
+  const cy = sel.reduce((s, x) => s + x.y, 0) / sel.length;
+  for (const p of sel) {
+    const dx = p.x - cx;
+    const dy = p.y - cy;
+    p.x = Math.round(cx - dy);
+    p.y = Math.round(cy + dx);
+    p.rotDeg = ((p.rotDeg || 0) + 90) % 360;
+  }
+  store.emit('geometry');
+  toast(`Đã xoay cụm ${sel.length} đối tượng +90°`);
+}
+
+function alignSelected(mode) {
+  const sel = store.getSelectedParts().filter(p => p.lineId !== 'line-struct');
+  if (sel.length < 2) return;
+  store.snapshot();
+  if (mode === 'left') {
+    const minX = Math.min(...sel.map(p => p.x));
+    sel.forEach(p => { p.x = minX; });
+    toast('Đã căn thẳng mép trái (X)');
+  } else if (mode === 'centerX') {
+    const avgX = Math.round(sel.reduce((s, p) => s + p.x, 0) / sel.length / 50) * 50;
+    sel.forEach(p => { p.x = avgX; });
+    toast('Đã căn giữa theo trục X');
+  } else if (mode === 'alignY') {
+    const avgY = Math.round(sel.reduce((s, p) => s + p.y, 0) / sel.length / 50) * 50;
+    sel.forEach(p => { p.y = avgY; });
+    toast('Đã căn thẳng hàng ngang (Y)');
+  } else if (mode === 'distributeX' && sel.length >= 3) {
+    const sorted = [...sel].sort((a, b) => a.x - b.x);
+    const minX = sorted[0].x;
+    const maxX = sorted[sorted.length - 1].x;
+    const step = (maxX - minX) / (sorted.length - 1);
+    sorted.forEach((p, idx) => { p.x = Math.round(minX + step * idx); });
+    toast('Đã chia đều khoảng cách theo X');
+  }
+  store.emit('geometry');
+}
+
+function copySelected() {
+  const sel = store.getSelectedParts().filter(p => p.lineId !== 'line-struct');
+  if (!sel.length) return;
+  if (sel.length > 1) {
+    store.duplicateSelected(0, 1800);
+    const copies = store.getSelectedParts();
+    if (copies.length) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const cp of copies) {
+        const halfL = (cp.l || 800) * 0.5, halfW = (cp.w || 800) * 0.5;
+        const rMax = Math.max(halfL, halfW);
+        minX = Math.min(minX, cp.x - rMax); maxX = Math.max(maxX, cp.x + rMax);
+        minY = Math.min(minY, cp.y - rMax); maxY = Math.max(maxY, cp.y + rMax);
+      }
+      const visElev = store.getLevelElevationMm(copies[0].levelId || store.activeLevelId);
+      showRectCadDimensions(minX, minY, Math.max(200, maxX - minX), Math.max(200, maxY - minY), visElev, 0x10b981, 'copy');
+      _cadDimAutoClearTimer = setTimeout(() => clearCadDimensions(), 2800);
+    }
+    toast(t('toast_duplicated_n', { n: sel.length }));
+    return;
+  }
+  const p = sel[0];
+
+  // Nhân bản OP thông minh: ưu tiên xuôi dòng băng tải trống kế bên + đánh mã nối tiếp +1 (không quay lại A1!)
+  if (isOperatorPart(p)) {
+    const pose = computeSmartDuplicateOpPose(p, store.factory.parts || []);
+    if (pose) {
+      const code = nextSequentialOpCode(p, store.factory.parts || [], store.factory.floorMarkings || [], {
+        x: pose.x,
+        y: pose.y,
+        levelId: p.levelId || store.activeLevelId
+      });
+      store.duplicateSelected(pose.x - p.x, pose.y - p.y);
+      const copy = store.getSelectedParts()[0];
+      if (copy) {
+        store.updatePart(copy.id, {
+          rotDeg: pose.rotDeg,
+          stationCode: code,
+          name: `OP ${code}`,
+          seatPartId: null,
+          seated: copy.assetId === 'OPR_OPERATOR_SEATED_01'
+        }, false);
+        flashCopyCadDimensions(p, copy);
+      }
+      const dirLabel = pose.direction === 'downstream'
+        ? 'xuôi dòng băng tải'
+        : pose.direction === 'upstream'
+          ? 'dọc băng tải'
+          : 'bên cạnh';
+      toast(`👥 Đã nhân bản ${code} (${dirLabel})`);
+      return;
+    }
+  }
+
+  const r = degToRad(p.rotDeg || 0);
+  const along = { x: Math.cos(r), y: Math.sin(r) };
+  const across = { x: -Math.sin(r), y: Math.cos(r) };
+  const tries = [
+    { d: along, k: p.l + 250 }, { d: across, k: p.w + 250 },
+    { d: { x: -along.x, y: -along.y }, k: p.l + 250 }, { d: { x: -across.x, y: -across.y }, k: p.w + 250 }
+  ];
+  for (const tTry of tries) {
+    const cand = { ...p, x: Math.round(p.x + tTry.d.x * tTry.k), y: Math.round(p.y + tTry.d.y * tTry.k) };
+    if (!findBlocker(cand)) {
+      store.duplicateSelected(cand.x - p.x, cand.y - p.y);
+      const copy = store.getSelectedParts()[0];
+      if (copy) flashCopyCadDimensions(p, copy);
+      toast(`${t('dim_copied')} (${fmtM(p.l)} × ${fmtM(p.w)} × ${fmtM(p.h)} m)`);
+      return;
+    }
+  }
+  // Nếu xung quanh chật kín mà vật cho phép xếp chồng -> tự chồng lên trên luôn!
+  if (p.stackable) {
+    store.stackOneOnSelected();
+    toast('Xung quanh kín chỗ — đã xếp chồng thêm 1 lớp lên đỉnh!');
+    return;
+  }
+  toast('Xung quanh hết chỗ trống để nhân bản', true);
+}
+
+/**
+ * Kéo dài đoạn thân giữa của băng tải theo chiều dài mới (newLenMm),
+ * ưu tiên neo cố định đầu đuôi (-X) để băng tải vươn thẳng về phía trước mà không đâm ngược vào máy sau!
+ */
+function stretchPartLengthMm(part, newLenMm) {
+  const clampedL = Math.max(450, Math.min(50000, Math.round(newLenMm)));
+  const deltaHalf = (clampedL - part.l) * 0.5;
+  const rad = degToRad(part.rotDeg || 0);
+  const tailAnchoredX = Math.round(part.x + Math.cos(rad) * deltaHalf);
+  const tailAnchoredY = Math.round(part.y + Math.sin(rad) * deltaHalf);
+
+  const candTail = { ...part, l: clampedL, x: tailAnchoredX, y: tailAnchoredY };
+  if (!findBlocker(candTail, new Set([part.id]))) {
+    store.updatePart(part.id, { l: clampedL, x: tailAnchoredX, y: tailAnchoredY }, true);
+    toast(`Đã kéo dài đoạn giữa thành ${fmtM(clampedL)} m (2 đầu động cơ giữ nguyên tỷ lệ)`);
+    return;
+  }
+
+  // Nếu phía trước vướng máy -> thử giãn đều từ tâm
+  const candCenter = { ...part, l: clampedL };
+  if (!findBlocker(candCenter, new Set([part.id]))) {
+    store.updatePart(part.id, { l: clampedL }, true);
+    toast(`Đã đổi chiều dài thành ${fmtM(clampedL)} m`);
+    return;
+  }
+  toast('Không kéo dài được: phía trước đang vướng thiết bị khác!', true);
+}
+
+function resizeSelected() {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const ans = prompt(
+    'Nhập Chiều dài mới (VD: 3.5 mét hoặc 3500 mm)\nHoặc nhập đủ Dài × Rộng × Cao (mét), VD: 3.5 x 0.6 x 0.8',
+    `${fmtM(p.l)} x ${fmtM(p.w)} x ${fmtM(p.h)}`
+  );
+  if (!ans) return;
+  const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n > 0);
+  if (!nums.length) return;
+  const toMm = (v) => (v >= 150 ? Math.round(v) : Math.round(v * 1000));
+
+  if (nums.length === 1) {
+    stretchPartLengthMm(p, toMm(nums[0]));
+    return;
+  }
+  const patch = { l: Math.max(300, toMm(nums[0])), w: Math.max(200, toMm(nums[1])) };
+  if (nums[2]) patch.h = Math.max(200, toMm(nums[2]));
+  store.updatePart(p.id, patch, true);
+}
+
+function changeElevationSelected() {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const ans = prompt('Cao độ đáy tính từ sàn tầng hiện tại (mét):', fmtM(p.z || 0));
+  if (ans === null) return;
+  const valM = parseFloat(ans.replace(',', '.'));
+  if (!Number.isNaN(valM)) {
+    store.updatePart(p.id, { z: Math.max(0, Math.round(valM * 1000)) }, true);
+  }
+}
+
+function renameSelected() {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const name = prompt('Tên mới:', sel[0].name);
+  if (name && name.trim()) store.updatePart(sel[0].id, { name: name.trim() }, true);
+}
+
+function deleteSelected() {
+  if (store.selectedMarkingId) {
+    store.deleteFloorMarking(store.selectedMarkingId);
+    syncBuildBarVisibility();
+    toast('Đã xóa ô vạch kẻ sàn 5S');
+    return;
+  }
+  if (store.selectedPathId) {
+    const pt = (store.factory.paths || []).find(p => p.id === store.selectedPathId);
+    const isWall = pt?.kind === 'wall';
+    store.deletePathById(store.selectedPathId);
+    syncBuildBarVisibility();
+    toast(isWall ? 'Đã xóa tường' : 'Đã xóa lối đi vạch vàng 5S');
+    return;
+  }
+  if (store.selectedSlabId) {
+    store.deleteSlab(store.selectedSlabId);
+    syncBuildBarToSlab(null);
+    toast('Đã xóa tấm sàn');
+    return;
+  }
+  const n = store.deleteSelected();
+  if (n) toast(`Đã xóa ${n} đối tượng (Ctrl+Z để lấy lại)`);
+}
+
+function cycleSelectedPartTier(targetPart = null) {
+  const p = targetPart || (store.getSelectedParts().length === 1 ? store.getSelectedParts()[0] : null);
+  if (!p) return false;
+  const info = getMultiTierHostInfo(p);
+  if (!info || info.tiers.length < 2) return false;
+
+  const { host, tiers, currentTierIndex } = info;
+  const descendants = store.getStackedDescendants(p);
+  const excludeSet = new Set([p.id, ...descendants.map(d => d.id)]);
+  const totalStackH = descendants.reduce((maxH, d) => Math.max(maxH, ((d.z || 0) - (p.z || 0)) + d.h), p.h);
+
+  for (let step = 1; step <= tiers.length; step++) {
+    const nextIdx = (currentTierIndex + step) % tiers.length;
+    if (nextIdx === currentTierIndex) break;
+    const nextTier = tiers[nextIdx];
+    if (totalStackH > (nextTier.maxItemH || 950)) continue;
+
+    const dz = nextTier.topZ - (p.z || 0);
+    const cand = { ...p, z: nextTier.topZ, supportPartId: host.id };
+    if (findBlocker(cand, excludeSet, host.id)) continue;
+
+    let childBlocked = false;
+    for (const d of descendants) {
+      if (findBlocker({ ...d, z: (d.z || 0) + dz }, excludeSet, p.id)) {
+        childBlocked = true;
+        break;
+      }
+    }
+    if (childBlocked) continue;
+
+    store.snapshot();
+    p.z = nextTier.topZ;
+    p.supportPartId = host.id;
+    for (const d of descendants) {
+      d.z = (d.z || 0) + dz;
+    }
+    store.emit('geometry');
+    updateSelToolbar();
+    if (!accPanel.classList.contains('hidden')) renderAccPanel(p);
+    toast(`⇅ Đã chuyển "${p.name}" sang ${nextTier.tierLabel} (+${fmtM(nextTier.topZ)}m)`);
+    return true;
+  }
+
+  toast('Các tầng còn lại đã kín chỗ tại vị trí này hoặc không đủ chiều cao khoang!', true);
+  return false;
+}
+
+selToolbar.addEventListener('click', (e) => {
+  const pitchBtn = e.target.closest('[data-pitch-delta]');
+  if (pitchBtn) {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1) {
+      const p = sel[0];
+      const curSpec = getConveyorPitchSpec(p, getEffectiveContract(p).traits);
+      const nextSec = Math.max(0.2, Math.min(120, Math.round((curSpec.pitchSec + Number(pitchBtn.dataset.pitchDelta)) * 10) / 10));
+      const nextSpd = (curSpec.pitchM) / nextSec;
+      store.updatePart(p.id, { pitchSec: nextSec, pitchCm: curSpec.pitchCm, speedM_s: nextSpd }, true);
+      updateSelToolbar();
+      toast(`⏱ Nhịp băng tải: ${nextSec.toFixed(1).replace(/\.0$/, '')} s/ô (${curSpec.pitchCm}cm · ${nextSpd.toFixed(2)} m/s)`);
+    }
+    return;
+  }
+  const stretchBtn = e.target.closest('[data-stretch]');
+  if (stretchBtn) {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1) {
+      stretchPartLengthMm(sel[0], sel[0].l + Number(stretchBtn.dataset.stretch));
+    }
+    return;
+  }
+  const act = e.target.closest('button')?.dataset.act;
+  if (act === 'stack') {
+    const created = store.stackOneOnSelected();
+    if (created) toast(`Đã chồng lên cao độ +${fmtM(created.z)}m`);
+  } else if (act === 'cycle_tier') {
+    cycleSelectedPartTier();
+  } else if (act === 'accessories') {
+    const sel = store.getSelectedParts();
+    const p0 = sel[0];
+    const hasGlueAcc = Boolean(
+      p0 && (
+        isSemiAutoGlueDispenserPart(p0) ||
+        p0.traits?.supports_glue_tank_acc ||
+        p0.contract?.traits?.supports_glue_tank_acc
+      )
+    );
+    if (sel.length === 1 && (isConfigurableConveyor(p0) || isOperatorPart(p0) || hasGlueAcc)) {
+      if (accPanel.classList.contains('hidden')) openAccPanelAt(p0);
+      else accPanel.classList.add('hidden');
+    }
+  } else if (act === 'stopper') {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1) {
+      simEngine.toggleStopper(sel[0].id);
+      updateSelToolbar();
+      toast(simEngine.stopperStates.get(sel[0].id) ? '🛑 Đã BẬT chốt chặn Stopper' : '🟢 Đã MỞ chốt chặn Stopper');
+    }
+  } else if (act === 'lifter_mode') {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1) {
+      const cur = sel[0].lifterMode || 'down';
+      const next = cur === 'up' ? 'down' : 'up';
+      store.updatePart(sel[0].id, { lifterMode: next }, true);
+      if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+      updateSelToolbar();
+      toast(next === 'up' ? '⇅ Đã chuyển Lifter sang chiều NÂNG (0.25m → 0.80m)' : '⇅ Đã chuyển Lifter sang chiều HẠ (0.80m → 0.25m)');
+    }
+  } else if (act === 'veh_route') {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1 && isVehiclePart(sel[0])) startVehRouteDraft(sel[0]);
+  } else if (act === 'veh_route_clear') {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1 && isVehiclePart(sel[0])) {
+      store.updatePart(sel[0].id, { waypoints: [], routeLoop: false, vehMode: 'auto_flow' }, true);
+      if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+      updateSelToolbar();
+      toast(t('route_deleted_toast'));
+    }
+  } else if (act === 'rotate') rotateSelected();
+  else if (act === 'copy') copySelected();
+  else if (act === 'size') resizeSelected();
+  else if (act === 'elev') changeElevationSelected();
+  else if (act === 'rename') renameSelected();
+  else if (act === 'delete') deleteSelected();
+});
+
+function syncSelExpandBtnText() {
+  const btn = document.getElementById('btnSelExpand');
+  if (!btn) return;
+  const expanded = selToolbar.classList.contains('expanded');
+  btn.classList.toggle('active', expanded);
+  btn.innerHTML = expanded
+    ? `${iconSvg('chevronUp', 'ico sm')} <span>${_escRes(t('collapse'))}</span>`
+    : `${iconSvg('sliders', 'ico sm')} <span>${_escRes(t('details'))}</span>`;
+}
+document.getElementById('btnSelExpand').addEventListener('click', () => {
+  selToolbar.classList.toggle('expanded');
+  syncSelExpandBtnText();
+});
+
+document.getElementById('btnAlignLeft').addEventListener('click', () => alignSelected('left'));
+document.getElementById('btnAlignCenter').addEventListener('click', () => alignSelected('centerX'));
+document.getElementById('btnAlignY').addEventListener('click', () => alignSelected('alignY'));
+document.getElementById('btnDistributeX').addEventListener('click', () => alignSelected('distributeX'));
+document.getElementById('btnMultiRotate').addEventListener('click', () => rotateSelected());
+document.getElementById('btnMultiCopy').addEventListener('click', () => copySelected());
+document.getElementById('btnMultiDelete').addEventListener('click', () => deleteSelected());
+
+function matchSelectedConveyorToUpperChain(targetPart = null) {
+  const p = targetPart || (store.getSelectedParts().length === 1 ? store.getSelectedParts()[0] : null);
+  if (!p || !isStraightConveyorPart(p)) return false;
+  const span = computeUpperChainSpan(p, store.factory.parts || []);
+  if (!span) {
+    toast('Không tìm thấy chuỗi băng tải / lò hàn thẳng hàng gần đối tượng này', true);
+    return false;
+  }
+  store.updatePart(p.id, { x: span.x, y: span.y, l: span.l, rotDeg: span.rotDeg }, true);
+  if (workspaceMode === 'sim') {
+    simEngine.rebuildNetwork();
+    updateSimBarUI(simEngine.getMetrics());
+  }
+  toast(`📏 Đã tự khớp chiều dài ${fmtM(span.l)}m (${span.partCount} thiết bị trên tuyến — không cần cộng tay!)`);
+  return true;
+}
+
+function setConveyorDeckPos(targetPart, nextDeckPos = 'upper') {
+  if (!targetPart || !isStraightConveyorPart(targetPart)) return null;
+  const host = targetPart.supportPartId
+    ? (store.factory.parts || []).find(x => x.id === targetPart.supportPartId)
+    : null;
+  const baseTopZ = host ? ((host.z || 0) + (host.h || 800)) : 800;
+  if (nextDeckPos === 'floor') {
+    store.updatePart(targetPart.id, { deckPos: 'floor', upperDeck: false, z: 0, h: 800, supportPartId: null }, true);
+    toast(`⬇ Đã đưa "${targetPart.name}" về cao độ sàn (0.80m)`);
+  } else if (nextDeckPos === 'lower') {
+    const zLow = Math.max(250, baseTopZ - 220);
+    store.updatePart(targetPart.id, { deckPos: 'lower', upperDeck: false, z: zLow, h: 110 }, true);
+    toast(`⬇ Đã đặt "${targetPart.name}" ở DƯỚI (-11cm · mặt băng ${fmtM(zLow + 110)}m)`);
+  } else {
+    const zUp = baseTopZ;
+    store.updatePart(targetPart.id, { deckPos: 'upper', upperDeck: true, z: zUp, h: 110 }, true);
+    toast(`⬆ Đã đặt "${targetPart.name}" ở TRÊN (+11cm · mặt băng ${fmtM(zUp + 110)}m)`);
+  }
+  if (workspaceMode === 'sim') {
+    simEngine.rebuildNetwork();
+    updateSimBarUI(simEngine.getMetrics());
+  }
+  return (store.factory.parts || []).find(x => x.id === targetPart.id) || targetPart;
+}
+
+function spawnOrToggleUpperDeckConveyor(targetPart = null, preferredDeck = null) {
+  const p = targetPart || (store.getSelectedParts().length === 1 ? store.getSelectedParts()[0] : null);
+  if (!p || !isStraightConveyorPart(p)) return null;
+  const curDeck = p.deckPos || (p.upperDeck ? 'upper' : 'floor');
+  if (preferredDeck) {
+    return setConveyorDeckPos(p, preferredDeck);
+  }
+  if (curDeck === 'upper') {
+    return setConveyorDeckPos(p, 'lower');
+  }
+  if (curDeck === 'lower') {
+    return setConveyorDeckPos(p, 'floor');
+  }
+  const catalog = store.getAllCatalog();
+  const baseTpl = catalog.find(t => t.assetId === 'CNV_BELT_1M_01') || catalog.find(t => t.moduleId === 'belt_conveyor_1m') || p;
+  const mainTopZ = (p.z || 0) + (p.h || 800);
+  const useL = p.l || 1000;
+  const created = store.addPart(baseTpl, {
+    name: `Băng tải phụ Trên/Dưới (${fmtM(useL)}m)`,
+    x: p.x,
+    y: p.y,
+    z: mainTopZ,
+    l: useL,
+    w: Math.min(p.w || 600, 480),
+    h: 110,
+    rotDeg: p.rotDeg || 0,
+    deckPos: 'upper',
+    upperDeck: true,
+    supportPartId: p.id,
+    levelId: p.levelId || store.activeLevelId,
+    zoneId: p.zoneId || store.activeZoneId,
+    lineId: p.lineId || lineForZone(p.zoneId || store.activeZoneId)
+  });
+  if (created) {
+    store.selectedIds = new Set([created.id]);
+    store.emit('selection');
+    toast(`⬆ Đã tạo Băng phụ TRÊN (+11cm · ${fmtM(mainTopZ + 110)}m) · Bấm đổi Dưới (-11cm) hoặc R xoay ngang 90°`);
+  }
+  return created;
+}
+
+function spawnConveyorMatchingSelection(kind = 'under_return') {
+  const sel = store.getSelectedParts();
+  const span = computeSelectionSpan(sel);
+  if (!span) {
+    toast('Hãy chọn ít nhất 2 băng tải / lò hàn / máy thẳng hàng để khớp tổng chiều dài', true);
+    return null;
+  }
+  const catalog = store.getAllCatalog();
+  if (kind === 'upper_deck' || kind === 'lower_deck') {
+    const isLower = kind === 'lower_deck';
+    const baseTpl = catalog.find(t => t.assetId === 'CNV_BELT_1M_01') || catalog.find(t => t.moduleId === 'belt_conveyor_1m');
+    if (!baseTpl) return null;
+    const zPos = isLower ? 580 : 800;
+    const created = store.addPart(baseTpl, {
+      name: `Băng phụ ${isLower ? 'Dưới -11cm' : 'Trên +11cm'} (${fmtM(span.l)}m)`,
+      x: span.x,
+      y: span.y,
+      z: zPos,
+      l: span.l,
+      w: Math.min(span.w || 600, 480),
+      h: 110,
+      rotDeg: span.rotDeg,
+      deckPos: isLower ? 'lower' : 'upper',
+      upperDeck: !isLower,
+      levelId: span.levelId || store.activeLevelId,
+      zoneId: span.zoneId || store.activeZoneId,
+      lineId: span.lineId || lineForZone(span.zoneId || store.activeZoneId)
+    });
+    if (created) {
+      store.selectedIds = new Set([created.id]);
+      store.emit('selection');
+      toast(`${isLower ? '⬇' : '⬆'} Đã tạo Băng phụ ${isLower ? 'Dưới (-11cm)' : 'Trên (+11cm)'} khớp chuẩn ${fmtM(span.l)}m (${span.count} cụm)`);
+    }
+    return created;
+  }
+  // Mặc định: Băng tải hồi Jig dưới gầm (CNV_JIG_RETURN_01)
+  const retTpl = catalog.find(t => t.assetId === 'CNV_JIG_RETURN_01') || catalog.find(t => t.moduleId === 'belt_conveyor_1m');
+  if (!retTpl) return null;
+  const created = store.addPart(retTpl, {
+    name: `Băng hồi Jig gầm (${fmtM(span.l)}m)`,
+    moduleId: 'belt_conveyor_1m',
+    x: span.x,
+    y: span.y,
+    z: 0,
+    l: span.l,
+    w: 420,
+    h: 250,
+    rotDeg: (span.rotDeg + 180) % 360,
+    levelId: span.levelId || store.activeLevelId,
+    zoneId: span.zoneId || store.activeZoneId,
+    lineId: span.lineId || lineForZone(span.zoneId || store.activeZoneId),
+    accessories: { endSensor: { on: false } }
+  });
+  if (created) {
+    store.selectedIds = new Set([created.id]);
+    store.emit('selection');
+    toast(`⚡ Đã tạo Băng hồi Jig gầm khớp đúng ${fmtM(span.l)}m (${span.count} thiết bị trên tuyến)`);
+  }
+  return created;
+}
+
+document.getElementById('btnMatchUpperChain')?.addEventListener('click', () => matchSelectedConveyorToUpperChain());
+document.getElementById('btnSpawnUpperDeck')?.addEventListener('click', () => spawnOrToggleUpperDeckConveyor());
+document.getElementById('btnMultiSpawnReturn')?.addEventListener('click', () => spawnConveyorMatchingSelection('under_return'));
+document.getElementById('btnMultiSpawnUpper')?.addEventListener('click', () => spawnConveyorMatchingSelection('upper_deck'));
+document.getElementById('btnMultiSpawnLower')?.addEventListener('click', () => spawnConveyorMatchingSelection('lower_deck'));
+
+document.getElementById('btnApplyBatch').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length < 2) return;
+  const kind = document.getElementById('multiBatchEdit').dataset.batchKind;
+  const val = parseFloat(String(document.getElementById('inpBatchVal').value).replace(',', '.'));
+  if (Number.isNaN(val) || val <= 0) {
+    toast('Giá trị không hợp lệ', true);
+    return;
+  }
+  store.snapshot();
+  if (kind === 'op_ct') {
+    const ct = Math.max(0.2, Math.min(120, Math.round(val * 10) / 10));
+    for (const p of sel) store.updatePart(p.id, { cycleTimeSec: ct }, false);
+    toast(`Đã đặt C.T = ${ct}s cho ${sel.length} OP`);
+  } else if (kind === 'conv_pitch') {
+    const sec = Math.max(0.2, Math.min(120, Math.round(val * 10) / 10));
+    for (const p of sel) {
+      const cur = getConveyorPitchSpec(p, getEffectiveContract(p).traits);
+      store.updatePart(p.id, { pitchSec: sec, pitchCm: cur.pitchCm, speedM_s: cur.pitchM / sec }, false);
+    }
+    toast(`Đã đặt nhịp ${sec} s/ô cho ${sel.length} băng tải`);
+  } else if (kind === 'cnt_cap') {
+    const cap = Math.max(1, Math.min(9999, Math.round(val)));
+    for (const p of sel) store.updatePart(p.id, { capacity: cap }, false);
+    toast(`Đã đặt sức chứa ${cap} sp cho ${sel.length} dụng cụ`);
+  }
+  store.emit('geometry');
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+});
+
+// Kéo ngang trên nhãn (.scrub-lbl) để tăng/giảm thông số nhanh bằng cử chỉ
+selToolbar.addEventListener('pointerdown', (e) => {
+  const lbl = e.target.closest('.scrub-lbl[data-scrub-target]');
+  if (!lbl || e.button !== 0) return;
+  const targetId = lbl.dataset.scrubTarget;
+  const inp = document.getElementById(targetId);
+  if (!inp) return;
+  e.preventDefault();
+
+  const step = Number(lbl.dataset.scrubStep || inp.step || 0.1) || 0.1;
+  const minVal = inp.min !== '' ? Number(inp.min) : 0.1;
+  const maxVal = inp.max !== '' ? Number(inp.max) : 9999;
+  const startVal = parseFloat(String(inp.value).replace(',', '.')) || minVal;
+  const startX = e.clientX;
+  let lastVal = startVal;
+
+  lbl.setPointerCapture?.(e.pointerId);
+  const onMove = (ev) => {
+    const steps = Math.round((ev.clientX - startX) / 6);
+    const raw = Math.max(minVal, Math.min(maxVal, startVal + steps * step));
+    const rounded = step >= 1 ? Math.round(raw) : Math.round(raw * 100) / 100;
+    if (rounded !== lastVal) {
+      lastVal = rounded;
+      inp.value = String(rounded);
+    }
+  };
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    if (lastVal !== startVal) {
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+});
+
+// ==================== QUẢN LÝ TẦNG & CHẾ ĐỘ TÁCH LỚP CHỌN TẦNG 3D TƯƠNG TÁC ====================
+let editingLevelId = null;
+let floorPickerClickStart = null;
+
+function formatLevelShortTag(idx1Based) {
+  const n = Math.max(1, Number(idx1Based) || 1);
+  const lang = getLang();
+  return lang === 'vi' ? `T${n}` : (lang === 'zh' ? `${n}F` : `L${n}`);
+}
+
+function clearCrossFloorSelection() {
+  store.selectedIds.clear();
+  store.selectedSlabId = null;
+  store.selectedMarkingId = null;
+  store.selectedPathId = null;
+  hideSelToolbar();
+}
+
+function hideFloorStackCallout() {
+  document.getElementById('floorStackCallout')?.classList.add('hidden');
+}
+
+function updateFloorStackCallout(hitTarget, clientX = null, clientY = null) {
+  const card = document.getElementById('floorStackCallout');
+  if (!card) return;
+  if (!hitTarget || !store.floorPickerOpen) {
+    card.classList.add('hidden');
+    return;
+  }
+  const fscTag = document.getElementById('fscTag');
+  const fscElev = document.getElementById('fscElev');
+  const fscTitle = document.getElementById('fscTitle');
+  const fscStats = document.getElementById('fscStats');
+  const fscCta = document.getElementById('fscCta');
+
+  let anchorX = clientX ?? window.innerWidth * 0.5;
+  let anchorY = clientY ?? window.innerHeight * 0.4;
+
+  if (hitTarget.kind === 'add_level') {
+    card.classList.add('add-mode');
+    const nextElevM = fmtM(hitTarget.nextElevMm || 4500);
+    const nextIdx = (store.factory.levels?.length || 1) + 1;
+    if (fscTag) fscTag.textContent = `+ ${formatLevelShortTag(nextIdx)}`;
+    if (fscElev) fscElev.textContent = `+${nextElevM}m`;
+    if (fscTitle) fscTitle.textContent = t('lv_add_coaxial_title');
+    if (fscStats) fscStats.innerHTML = `<span class="fsc-stat-chip">${t('lv_story_height')}: +${fmtM(hitTarget.stepMm || 4500)}m</span>`;
+    if (fscCta) fscCta.textContent = t('lv_add_coaxial_sub');
+
+    const bf = scene3d._computeBuildingFootprintMm?.();
+    if (bf && scene3d.projectMmToScreen) {
+      const visMm = (hitTarget.nextElevMm || 4500) + Math.round((store.factory.levels?.length || 1) * 4800 * (store.explodeProgress || 1));
+      const prj = scene3d.projectMmToScreen(bf.maxX, bf.cy, visMm);
+      if (prj.visible) {
+        anchorX = prj.x + 18;
+        anchorY = prj.y - 36;
+      }
+    }
+  } else if (hitTarget.kind === 'level') {
+    card.classList.remove('add-mode');
+    const sum = scene3d.getFloorPickerSummary?.(hitTarget.levelId);
+    if (!sum) {
+      card.classList.add('hidden');
+      return;
+    }
+    const dispName = localizeLevelName(sum.level.name);
+    if (fscTag) fscTag.textContent = formatLevelShortTag(sum.index);
+    if (fscElev) fscElev.textContent = `+${fmtM(sum.elevationMm)}m`;
+    if (fscTitle) fscTitle.textContent = dispName;
+    if (fscStats) {
+      fscStats.innerHTML = [
+        `<span class="fsc-stat-chip">${t('lv_lines_cnt', { n: sum.lineCount })}</span>`,
+        `<span class="fsc-stat-chip">${t('lv_equip_cnt', { n: sum.equipCount })}</span>`,
+        `<span class="fsc-stat-chip">${t('lv_op_cnt', { n: sum.opCount })}</span>`
+      ].join('');
+    }
+    if (fscCta) fscCta.textContent = `↳ ${t('lv_click_to_enter')}`;
+
+    if (sum.boundsMm && scene3d.projectMmToScreen) {
+      const visMm = store.getLevelElevationMm(sum.levelId);
+      const prj = scene3d.projectMmToScreen(sum.boundsMm.maxX, sum.boundsMm.cy, visMm);
+      if (prj.visible) {
+        anchorX = prj.x + 18;
+        anchorY = prj.y - 38;
+      }
+    }
+  }
+
+  card.classList.remove('hidden');
+  const cw = card.offsetWidth || 248;
+  const ch = card.offsetHeight || 108;
+  const clampedX = Math.max(76, Math.min(window.innerWidth - cw - 16, Math.round(anchorX)));
+  const clampedY = Math.max(70, Math.min(window.innerHeight - ch - 20, Math.round(anchorY)));
+  card.style.left = `${clampedX}px`;
+  card.style.top = `${clampedY}px`;
+}
+
+function syncLevelContextPill() {
+  const btnLv = document.getElementById('btnLevelToggle');
+  if (btnLv) {
+    btnLv.classList.toggle('picker-open', Boolean(store.floorPickerOpen));
+    const activeLv = store.getActiveLevel();
+    const actMode = activeLv ? store.getUnexplodedLevelDisplayMode(activeLv.id) : 'full';
+    btnLv.classList.toggle('active-ghost', actMode === 'ghost');
+  }
+}
+
+function openFloorStackPicker3D() {
+  if (workspaceMode === 'present') return;
+  if (st.mode === 'placing' || st.mode === 'trayDrag' || st.mode === 'zoomWin') stopPlacing();
+  if (buildTool) setBuildTool(null);
+  closeTrayContext();
+  accPanel.classList.add('hidden');
+
+  store.floorPickerOpen = true;
+  store._explodedLevels = false;
+  editingLevelId = null;
+  store.emit('visibility');
+  renderLevelsBar();
+  document.getElementById('levelBar')?.classList.remove('hidden');
+  document.getElementById('btnLevelToggle')?.classList.add('active', 'picker-open');
+  syncLevelContextPill();
+
+  scene3d.flyToFloorStackOverview?.(460);
+  scene3d.animateExplodeProgress?.(1.0, 400);
+  hint(t('lv_picker_hint'));
+}
+
+function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null) {
+  const chosenId = targetLevelId || store.activeLevelId || store.factory.levels?.[0]?.id || 'lv-1';
+  const prevId = store.activeLevelId;
+  store.activeLevelId = chosenId;
+  if (chosenId !== prevId) {
+    clearCrossFloorSelection();
+  }
+  const hasMulti = (store.factory.levels?.length || 1) > 1;
+  if (nextViewMode) {
+    store.applyLevelViewPreset(nextViewMode);
+  } else if (hasMulti && store.levelViewMode === 'all' && targetLevelId) {
+    store.levelViewMode = 'cutaway';
+  }
+  if (targetLevelId) {
+    const chosenLv = store.getLevelById(chosenId);
+    if (chosenLv && chosenLv.visible === false) {
+      chosenLv.visible = true;
+    }
+  }
+
+  editingLevelId = null;
+  hideFloorStackCallout();
+  scene3d.setFloorPickerHover?.(null);
+  document.getElementById('levelBar')?.classList.add('hidden');
+  document.getElementById('btnLevelToggle')?.classList.remove('active', 'picker-open');
+  hint(null);
+
+  if (!store.floorPickerOpen && (store.explodeProgress || 0) <= 0.005) {
+    store._explodedLevels = false;
+    syncGroundPlaneToActiveLevel();
+    store.emit('visibility');
+    renderLevelsBar();
+    scene3d.flyToLevelFocus?.(chosenId, 420);
+    return;
+  }
+
+  scene3d.flyToLevelFocus?.(chosenId, 440);
+  scene3d.animateExplodeProgress?.(0.0, 360, () => {
+    store.floorPickerOpen = false;
+    store._explodedLevels = false;
+    syncGroundPlaneToActiveLevel();
+    store.emit('visibility');
+    renderLevelsBar();
+  });
+
+  if (targetLevelId) {
+    const lv = store.getLevelById(chosenId);
+    const dispName = localizeLevelName(lv?.name || 'Tầng 1');
+    const lvElev = Number(lv?.elevation || 0);
+    if (lvElev > 10 && store.levelViewMode === 'cutaway') {
+      toast(t('lv_entered_toast', { name: dispName, elev: fmtM(lvElev) }));
+    } else {
+      toast(`${dispName} (+${fmtM(lvElev)}m)`);
+    }
+  }
+}
+
+function toggleFloorStackPicker3D() {
+  if (store.floorPickerOpen) {
+    closeFloorStackPicker3D(null);
+  } else {
+    closeAllMenus();
+    openFloorStackPicker3D();
+  }
+}
+
+function renderLevelInlineEditor() {
+  const box = document.getElementById('levelInlineEdit');
+  if (!box) return;
+  if (!editingLevelId) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  const lv = (store.factory.levels || []).find(l => l.id === editingLevelId);
+  if (!lv) {
+    editingLevelId = null;
+    box.classList.add('hidden');
+    return;
+  }
+  const canDelete = (store.factory.levels?.length || 1) > 1;
+  const hM = ((Number(lv.height || 4500)) * 0.001).toFixed(1).replace(/\.0$/, '');
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="lie-row">
+      <input type="text" id="inpLvEditName" value="${String(lv.name || '').replace(/"/g, '&quot;')}" placeholder="${t('rename')}" />
+      <input type="number" id="inpLvEditHeight" class="lie-h" step="0.1" min="2.4" max="15" value="${hM}" title="${t('lv_story_height')}" />
+    </div>
+    <div class="lie-actions">
+      ${canDelete ? `<button type="button" class="lie-btn del" id="btnLvEditDel">✕</button>` : ''}
+      <button type="button" class="lie-btn" id="btnLvEditCancel">${t('ie_ff_cancel')}</button>
+      <button type="button" class="lie-btn ok" id="btnLvEditSave">OK</button>
+    </div>
+  `;
+  box.querySelector('#btnLvEditCancel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    editingLevelId = null;
+    renderLevelInlineEditor();
+  });
+  box.querySelector('#btnLvEditSave')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const newName = box.querySelector('#inpLvEditName')?.value?.trim() || lv.name;
+    const rawH = parseFloat((box.querySelector('#inpLvEditHeight')?.value || '4.5').replace(',', '.'));
+    const newHMm = Math.max(2400, Math.round((Number.isFinite(rawH) ? rawH : 4.5) * 1000));
+    store.updateLevel(lv.id, { name: newName, height: newHMm, storyStepChanged: newHMm !== lv.height });
+    editingLevelId = null;
+    syncGroundPlaneToActiveLevel();
+    renderLevelsBar();
+  });
+  box.querySelector('#btnLvEditDel')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    store.removeLevel(lv.id);
+    editingLevelId = null;
+    syncGroundPlaneToActiveLevel();
+    renderLevelsBar();
+    if (store.floorPickerOpen) scene3d.flyToFloorStackOverview?.(360);
+  });
+}
+
+const EYE_OFF_SVG = `<svg viewBox="0 0 16 16" class="ico xs" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l12 12"/><path d="M6.7 6.8a2 2 0 0 0 2.5 2.5"/><path d="M3.6 5.2C2.4 6.2 1.6 7.5 1.4 8c.8 1.9 3.3 4.5 6.6 4.5 1.2 0 2.3-.3 3.3-.9"/><path d="M10.4 5.1A6.6 6.6 0 0 1 14.6 8c-.4.9-1.2 2.1-2.3 3"/></svg>`;
+const GHOST_XRAY_SVG = `<svg viewBox="0 0 16 16" class="ico xs" fill="none" stroke="currentColor" stroke-width="1.55"><circle cx="8" cy="8" r="5.4"/><path d="M8 2.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" stroke="none" opacity="0.72"/></svg>`;
+
+function renderLevelsBar() {
+  const list = document.getElementById('levelList');
+  if (!list) return;
+  list.innerHTML = '';
+  const levelsAsc = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+  const levelsDesc = [...levelsAsc].reverse();
+  const multi = levelsDesc.length > 1;
+  const activeLv = store.getActiveLevel();
+  const lblActive = document.getElementById('lblActiveLevel');
+  if (lblActive) {
+    const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
+    lblActive.textContent = formatLevelShortTag(lvIdx);
+    const btnLv = document.getElementById('btnLevelToggle');
+    if (btnLv) {
+      btnLv.title = `${localizeLevelName(activeLv?.name || 'Tầng 1')} (+${fmtM(activeLv?.elevation || 0)}m · ${levelsDesc.length} ${t('levels')})`;
+      btnLv.classList.toggle('picker-open', Boolean(store.floorPickerOpen));
+    }
+  }
+
+  for (const lv of levelsDesc) {
+    const idx = Math.max(1, levelsAsc.findIndex(x => x.id === lv.id) + 1);
+    const shortTag = formatLevelShortTag(idx);
+    const dispMode = store.getUnexplodedLevelDisplayMode(lv.id);
+    const isAct = store.activeLevelId === lv.id;
+
+    const row = document.createElement('div');
+    row.className = `lv-row-item${isAct ? ' is-active' : ''}${dispMode === 'ghost' ? ' is-ghost' : ''}${dispMode === 'hidden' ? ' is-hidden' : ''}`;
+
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `lv-btn ${isAct ? 'active' : ''}`;
+    const dispLvName = localizeLevelName(lv.name);
+    b.innerHTML = `<span class="lv-tag-badge">${_escRes(shortTag)}</span><span class="lv-name-txt">${_escRes(dispLvName)}</span><small>+${fmtM(lv.elevation)}m</small>`;
+    b.addEventListener('pointerenter', () => {
+      if (store.floorPickerOpen) {
+        scene3d.setFloorPickerHover?.({ kind: 'level', levelId: lv.id });
+        updateFloorStackCallout({ kind: 'level', levelId: lv.id });
+      }
+    });
+    b.addEventListener('pointerleave', () => {
+      if (store.floorPickerOpen) {
+        scene3d.setFloorPickerHover?.(null);
+        hideFloorStackCallout();
+      }
+    });
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeFloorStackPicker3D(lv.id);
+    });
+    row.appendChild(b);
+
+    if (multi) {
+      const ghostBtn = document.createElement('button');
+      ghostBtn.type = 'button';
+      ghostBtn.className = `lv-icon-btn lv-ghost-btn${dispMode === 'ghost' ? ' on' : ''}`;
+      ghostBtn.title = t('lv_blur_btn_tip');
+      ghostBtn.setAttribute('aria-label', `${t('lv_blur_btn_tip')} ${dispLvName}`);
+      ghostBtn.dataset.lvGhost = lv.id;
+      ghostBtn.innerHTML = GHOST_XRAY_SVG;
+      ghostBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        store.toggleLevelGhost(lv.id);
+        syncGroundPlaneToActiveLevel();
+        renderLevelsBar();
+      });
+
+      const visBtn = document.createElement('button');
+      visBtn.type = 'button';
+      visBtn.className = `lv-icon-btn lv-vis-btn${dispMode !== 'hidden' ? ' on' : ''}`;
+      visBtn.title = t('lv_vis_btn_tip');
+      visBtn.setAttribute('aria-label', `${t('lv_vis_btn_tip')} ${dispLvName}`);
+      visBtn.dataset.lvVis = lv.id;
+      visBtn.innerHTML = dispMode === 'hidden' ? EYE_OFF_SVG : iconSvg('eye', 'ico xs');
+      visBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        store.toggleLevelVisible(lv.id);
+        syncGroundPlaneToActiveLevel();
+        renderLevelsBar();
+      });
+
+      row.append(ghostBtn, visBtn);
+    }
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'lv-edit-btn';
+    editBtn.title = t('rename');
+    editBtn.innerHTML = '✎';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      editingLevelId = editingLevelId === lv.id ? null : lv.id;
+      renderLevelInlineEditor();
+    });
+
+    row.appendChild(editBtn);
+    list.appendChild(row);
+  }
+
+  renderLevelInlineEditor();
+  syncLevelContextPill();
+}
+
+document.getElementById('btnAddLevel')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const wasPicker = Boolean(store.floorPickerOpen);
+  if (wasPicker) store.explodeProgress = 1;
+  const lv = store.addCoaxialLevel({ activateNow: !wasPicker });
+  if (wasPicker) {
+    store.explodeProgress = 1;
+    store.emit('visibility');
+    scene3d.flyToFloorStackOverview?.(400);
+  } else {
+    store.applyLevelViewPreset('cutaway');
+    syncGroundPlaneToActiveLevel();
+    scene3d.flyToLevelFocus?.(lv.id, 420);
+  }
+  renderLevelsBar();
+  toast(t('lv_added_toast', { name: localizeLevelName(lv.name), elev: fmtM(lv.elevation) }));
+});
+
+// ==================== BIND THANH CÔNG CỤ XÂY MẶT BẰNG & LOẠI SÀN ====================
+function initBuildToolbar() {
+  const modeSw = document.getElementById('modeSwitch');
+  modeSw.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => setWorkspaceMode(btn.dataset.ws));
+  });
+  let swStartX = null;
+  modeSw.addEventListener('pointerdown', (e) => { swStartX = e.clientX; });
+  modeSw.addEventListener('pointerup', (e) => {
+    if (swStartX === null) return;
+    const dx = e.clientX - swStartX;
+    swStartX = null;
+    if (Math.abs(dx) < 34) return;
+    const order = ['furnish', 'sim', 'present'];
+    const cur = order.indexOf(workspaceMode);
+    const next = Math.max(0, Math.min(order.length - 1, cur + (dx > 0 ? 1 : -1)));
+    if (next !== cur) setWorkspaceMode(order[next]);
+  });
+  requestAnimationFrame(updateModeSliderThumb);
+
+  function populateLayoutDropdowns() {
+    const fillSurf = (id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.value || 'tile';
+      el.innerHTML = FLOOR_SURFACE_TYPES.map(s => `<option value="${s.id}">${getSurfaceName(s.id)}</option>`).join('');
+      el.value = cur;
+    };
+    const fill5s = (id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.value || 'yellow_zone';
+      el.innerHTML = FLOOR_MARKING_TYPES.map(m => `<option value="${m.id}">${getMarkingName(m.id)}</option>`).join('');
+      el.value = cur;
+    };
+    fillSurf('selFloorSurface');
+    fillSurf('selEditFloorSurface');
+    fill5s('sel5sType');
+    fill5s('selEdit5sType');
+  }
+  window.__refreshLayoutDropdowns = populateLayoutDropdowns;
+  populateLayoutDropdowns();
+
+  // Cột trái trong Tab Mặt bằng (#trayLayoutPane): CHỈ CÓ 2 MỤC (Sàn & Vạch 5S)
+  // Chọn mục chỉ đổi phần thiết lập bên phải, KHÔNG tự kích hoạt vẽ khi cửa sổ đang mở!
+  document.querySelectorAll('#layoutNavList .bnav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeLayoutCat = btn.dataset.lcat === 'marking' ? 'marking' : 'floor';
+      syncLayoutPaneUI();
+    });
+  });
+
+  // Nút bật/tắt sáng viền: Vẽ sàn & Vẽ tường (có thể bật 1 hoặc bật CẢ HAI cùng lúc!)
+  document.getElementById('btnOptDrawFloor')?.addEventListener('click', () => {
+    layoutCfg.drawFloor = !layoutCfg.drawFloor;
+    syncLayoutPaneUI();
+  });
+  document.getElementById('btnOptDrawWall')?.addEventListener('click', () => {
+    layoutCfg.drawWall = !layoutCfg.drawWall;
+    syncLayoutPaneUI();
+  });
+
+  // Nút bật sáng viền trong mục Vạch 5S: Ô vạch 5S hoặc Lối đi Vàng
+  document.getElementById('btnOptMarkZone')?.addEventListener('click', () => {
+    layoutCfg.markMode = 'zone_5s';
+    syncLayoutPaneUI();
+  });
+  document.getElementById('btnOptMarkAisle')?.addEventListener('click', () => {
+    layoutCfg.markMode = 'aisle_5s';
+    syncLayoutPaneUI();
+  });
+
+  // Nút VẼ (Draw) cho Sàn / Tường: thu gọn cửa sổ Danh mục ngay và bắt đầu vẽ theo tùy chọn đã chọn!
+  document.getElementById('btnStartLayoutDraw')?.addEventListener('click', () => {
+    if (!layoutCfg.drawFloor && !layoutCfg.drawWall) {
+      toast(t('pick_one_draw_opt'), true);
+      return;
+    }
+    const wantTool = (layoutCfg.drawFloor && layoutCfg.drawWall)
+      ? 'room'
+      : (layoutCfg.drawFloor ? 'slab' : 'wall');
+    setBuildTool(wantTool);
+  });
+
+  // Nút VẼ (Draw) cho Vạch 5S / Lối đi Vàng: thu gọn cửa sổ Danh mục ngay và bắt đầu vẽ!
+  document.getElementById('btnStartMarkingDraw')?.addEventListener('click', () => {
+    setBuildTool(layoutCfg.markMode === 'aisle_5s' ? 'aisle_5s' : 'zone_5s');
+  });
+
+  // Nút Xong (Esc) trên thanh nổi nhẹ khi đang vẽ
+  document.getElementById('btnStopDrawTool')?.addEventListener('click', () => {
+    setBuildTool(null);
+  });
+
+  // Đồng bộ chọn loại bề mặt sàn trong form Vẽ mới
+  const surfSel = document.getElementById('selFloorSurface');
+  surfSel?.addEventListener('change', () => {
+    const def = FLOOR_SURFACE_TYPES.find(x => x.id === surfSel.value);
+    if (def) {
+      const col = document.getElementById('inpFloorColor');
+      if (col) col.value = def.defaultColor;
+    }
+    syncLayoutPaneUI();
+  });
+
+  // Swatches chọn loại vạch 5S (dùng chung helper cho cả Form Vẽ mới & Popup Sửa)
+  const buildSwatches = (containerId, onPick) => {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    el.innerHTML = FLOOR_MARKING_TYPES.map(m => {
+      const bg = m.stripe === 'red_white'
+        ? 'repeating-linear-gradient(45deg,#ef4444 0 5px,#f8fafc 5px 10px)'
+        : m.stripe === 'yellow_black'
+          ? 'repeating-linear-gradient(45deg,#facc15 0 5px,#0f172a 5px 10px)'
+          : m.borderColor;
+      return `<button type="button" class="fives-swatch-btn" data-mtype="${m.id}" title="${getMarkingName(m.id)}" style="background:${bg}"></button>`;
+    }).join('');
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('.fives-swatch-btn');
+      if (btn) onPick(btn.dataset.mtype);
+    });
+  };
+
+  const sel5sType = document.getElementById('sel5sType');
+  buildSwatches('fiveSSwatches', (typeId) => {
+    if (sel5sType) sel5sType.value = typeId;
+    sync5sSwatchesActive(typeId, 'fiveSSwatches');
+  });
+  sel5sType?.addEventListener('change', () => sync5sSwatchesActive(sel5sType.value, 'fiveSSwatches'));
+  sync5sSwatchesActive(sel5sType?.value || 'yellow_zone', 'fiveSSwatches');
+
+  // Nút nhập kích thước trực tiếp (Sàn / Ô 5S)
+  document.getElementById('btnTypeSlabSize')?.addEventListener('click', () => {
+    const ans = prompt('W × D (m), e.g. 18 x 12', '18 x 12');
+    if (!ans) return;
+    const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n >= 0.5);
+    if (nums.length < 2) { toast('18 x 12', true); return; }
+    const prevTool = buildTool;
+    buildTool = (layoutCfg.drawFloor && layoutCfg.drawWall) ? 'room' : 'slab';
+    commitSlabOrRoom({ x: 0, y: 0 }, { x: Math.round(nums[0] * 1000), y: Math.round(nums[1] * 1000) });
+    buildTool = prevTool;
+    collapseTrayForDrawing();
+    scene3d.frameVisibleOrSelected(false, false);
+  });
+
+  document.getElementById('btnType5sSize')?.addEventListener('click', () => {
+    const ans = prompt('W × D (m), e.g. 4 x 2.4', '4 x 2.4');
+    if (!ans) return;
+    const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n >= 0.25);
+    if (nums.length < 2) { toast('4 x 2.4', true); return; }
+    const prevTool = buildTool;
+    buildTool = 'zone_5s';
+    commitSlabOrRoom({ x: 0, y: 0 }, { x: Math.round(nums[0] * 1000), y: Math.round(nums[1] * 1000) });
+    buildTool = prevTool;
+    collapseTrayForDrawing();
+    scene3d.frameVisibleOrSelected(false, false);
+  });
+
+  // ==================== POPUP SỬA MẶT BẰNG KHI NHẤP ĐÚP CHUỘT TRÁI (#archEditPop) ====================
+  document.getElementById('btnCloseArchEdit')?.addEventListener('click', () => setBuildTool(null));
+
+  const editSurfSel = document.getElementById('selEditFloorSurface');
+  const applyEditSlabCfg = () => {
+    document.getElementById('editTileSizeWrap')?.classList.toggle('hidden', editSurfSel?.value !== 'tile');
+    if (store.selectedSlabId) {
+      store.updateSlab(store.selectedSlabId, currentFloorSpecFromUI(true));
+    }
+  };
+  editSurfSel?.addEventListener('change', () => {
+    const def = FLOOR_SURFACE_TYPES.find(x => x.id === editSurfSel.value);
+    if (def) {
+      const c = document.getElementById('inpEditFloorColor');
+      if (c) c.value = def.defaultColor;
+    }
+    applyEditSlabCfg();
+  });
+  ['inpEditTileW', 'inpEditTileL', 'inpEditFloorColor'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', applyEditSlabCfg);
+  });
+  const applyEditSlabSize = () => {
+    if (!store.selectedSlabId) return;
+    const wM = Math.max(0.5, parseFloat(document.getElementById('inpEditSlabWM')?.value) || 6);
+    const dM = Math.max(0.5, parseFloat(document.getElementById('inpEditSlabDM')?.value) || 4);
+    store.updateSlab(store.selectedSlabId, { w: Math.round(wM * 1000), d: Math.round(dM * 1000) });
+    const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+    if (s) syncBuildBarToSlab(s);
+  };
+  document.getElementById('inpEditSlabWM')?.addEventListener('change', applyEditSlabSize);
+  document.getElementById('inpEditSlabDM')?.addEventListener('change', applyEditSlabSize);
+  document.getElementById('inpEditSlabText')?.addEventListener('change', (e) => {
+    if (!store.selectedSlabId) return;
+    store.updateSlab(store.selectedSlabId, { floorLabel: String(e.target.value || '').trim() });
+  });
+  document.getElementById('btnRotEditSlabText')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+    if (!s) return;
+    const nextRot = ((s.floorLabelRot || 0) + 90) % 360;
+    store.updateSlab(store.selectedSlabId, { floorLabelRot: nextRot });
+    toast(`↻ ${nextRot}°`);
+  });
+  document.getElementById('btnMergeEditSlab')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    const n = store.mergeSlabWithNeighbors(store.selectedSlabId, true, true, 260);
+    if (n > 0) {
+      const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+      syncBuildBarToSlab(s);
+      toast(`🧲 ${t('merge')} (${n + 1})`);
+    } else {
+      toast('Không có tấm sàn cùng loại nằm sát cạnh', true);
+    }
+  });
+  document.getElementById('btnDeleteEditSlab')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    store.deleteSlab(store.selectedSlabId);
+    setBuildTool(null);
+    toast(t('delete'));
+  });
+
+  // Popup sửa Ô Vạch 5S
+  const editSel5s = document.getElementById('selEdit5sType');
+  const applyEdit5sType = (typeId) => {
+    if (editSel5s) editSel5s.value = typeId;
+    sync5sSwatchesActive(typeId, 'editFiveSSwatches');
+    if (!store.selectedMarkingId) return;
+    const spec = FLOOR_MARKING_BY_ID[typeId] || FLOOR_MARKING_TYPES[0];
+    const curLbl = String(document.getElementById('inpEdit5sLabel')?.value || '').trim();
+    store.updateFloorMarking(store.selectedMarkingId, {
+      markingType: typeId,
+      name: `${spec.short}${curLbl ? ` [${curLbl}]` : ''}`
+    });
+  };
+  buildSwatches('editFiveSSwatches', applyEdit5sType);
+  editSel5s?.addEventListener('change', () => applyEdit5sType(editSel5s.value));
+  document.getElementById('inpEdit5sLabel')?.addEventListener('change', (e) => {
+    if (!store.selectedMarkingId) return;
+    const fm = (store.factory.floorMarkings || []).find(x => x.id === store.selectedMarkingId);
+    const spec = FLOOR_MARKING_BY_ID[fm?.markingType] || FLOOR_MARKING_TYPES[0];
+    const lbl = String(e.target.value || '').trim();
+    store.updateFloorMarking(store.selectedMarkingId, {
+      label: lbl,
+      name: `${spec.short}${lbl ? ` [${lbl}]` : ''}`
+    });
+  });
+  document.getElementById('inpEdit5sText')?.addEventListener('change', (e) => {
+    if (!store.selectedMarkingId) return;
+    store.updateFloorMarking(store.selectedMarkingId, { floorLabel: String(e.target.value || '').trim() });
+  });
+  const syncTaktBadge = (inpId, lblId) => {
+    const uph = Math.max(0, Math.round(Number(document.getElementById(inpId)?.value) || 0));
+    const lbl = document.getElementById(lblId);
+    if (lbl) {
+      const tk = computeTaktSecFromUph(uph);
+      lbl.textContent = tk ? `Takt: ${tk}s` : 'Takt: —';
+    }
+    return uph;
+  };
+  document.getElementById('inp5sTargetUph')?.addEventListener('input', () => syncTaktBadge('inp5sTargetUph', 'lbl5sTakt'));
+  document.getElementById('inpEdit5sTargetUph')?.addEventListener('input', () => syncTaktBadge('inpEdit5sTargetUph', 'lblEdit5sTakt'));
+  document.getElementById('inpEdit5sTargetUph')?.addEventListener('change', () => {
+    if (!store.selectedMarkingId) return;
+    const uph = syncTaktBadge('inpEdit5sTargetUph', 'lblEdit5sTakt');
+    const fm = (store.factory.floorMarkings || []).find(x => x.id === store.selectedMarkingId);
+    if (!fm) return;
+    store.updateFloorMarking(fm.id, { targetUph: uph });
+    const lIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+    const hit = lIdx.resolvePointLine(fm.x + fm.w * 0.5, fm.y + fm.d * 0.5, fm.levelId || 'lv-1', 100);
+    if (hit?.lineKey && uph > 0) {
+      const updatedN = store.setLineTargetUph(hit.lineKey, uph, false, false);
+      toast(`⚡ UPH ${hit.lineCode}: ${uph} sp/h → Takt ${computeTaktSecFromUph(uph)}s (đồng bộ ${updatedN} trạm)`);
+    } else if (uph === 0) {
+      toast('Đã bỏ giới hạn UPH mục tiêu cho ô vạch này');
+    }
+  });
+  document.getElementById('btnRotEdit5sText')?.addEventListener('click', () => {
+    if (!store.selectedMarkingId) return;
+    const fm = (store.factory.floorMarkings || []).find(x => x.id === store.selectedMarkingId);
+    if (!fm) return;
+    const nextRot = ((fm.floorLabelRot || 0) + 90) % 360;
+    store.updateFloorMarking(store.selectedMarkingId, { floorLabelRot: nextRot });
+    toast(`↻ ${nextRot}°`);
+  });
+  const applyEdit5sSize = () => {
+    if (!store.selectedMarkingId) return;
+    const wM = Math.max(0.25, parseFloat(document.getElementById('inpEdit5sWM')?.value) || 2.4);
+    const dM = Math.max(0.25, parseFloat(document.getElementById('inpEdit5sDM')?.value) || 1.8);
+    store.updateFloorMarking(store.selectedMarkingId, { w: Math.round(wM * 1000), d: Math.round(dM * 1000) });
+    const fm = (store.factory.floorMarkings || []).find(x => x.id === store.selectedMarkingId);
+    if (fm) syncBuildBarTo5s(fm, null);
+  };
+  document.getElementById('inpEdit5sWM')?.addEventListener('change', applyEdit5sSize);
+  document.getElementById('inpEdit5sDM')?.addEventListener('change', applyEdit5sSize);
+  document.getElementById('btnMergeEdit5s')?.addEventListener('click', () => {
+    if (!store.selectedMarkingId) return;
+    const n = store.mergeFloorMarkingWithNeighbors(store.selectedMarkingId, true, true, 260);
+    if (n > 0) {
+      const fm = (store.factory.floorMarkings || []).find(x => x.id === store.selectedMarkingId);
+      syncBuildBarTo5s(fm, null);
+      toast(`🧲 ${t('merge')} (${n + 1})`);
+    } else {
+      toast('Không có ô vạch 5S cùng loại nằm sát cạnh', true);
+    }
+  });
+  document.getElementById('btnDeleteEdit5s')?.addEventListener('click', () => {
+    deleteSelected();
+    setBuildTool(null);
+  });
+
+  // Popup sửa Lối đi Vàng
+  document.getElementById('selEditAisleDir')?.addEventListener('change', (e) => {
+    const pt = store.selectedPathId ? (store.factory.paths || []).find(x => x.id === store.selectedPathId) : null;
+    if (!pt) return;
+    store.snapshot();
+    pt.flowDir = e.target.value;
+    store.emit('geometry');
+  });
+  document.getElementById('inpEditAisleWidthM')?.addEventListener('change', (e) => {
+    const pt = store.selectedPathId ? (store.factory.paths || []).find(x => x.id === store.selectedPathId) : null;
+    if (!pt) return;
+    const wM = Math.max(0.6, Math.min(8, parseFloat(e.target.value) || 1.5));
+    store.snapshot();
+    pt.width = Math.round(wM * 1000);
+    store.emit('geometry');
+  });
+  document.getElementById('inpEditAisleText')?.addEventListener('change', (e) => {
+    const pt = store.selectedPathId ? (store.factory.paths || []).find(x => x.id === store.selectedPathId) : null;
+    if (!pt || pt.kind === 'wall') return;
+    store.snapshot();
+    pt.floorLabel = String(e.target.value || '').trim();
+    store.emit('geometry');
+  });
+  document.getElementById('btnRotEditAisleText')?.addEventListener('click', () => {
+    const pt = store.selectedPathId ? (store.factory.paths || []).find(x => x.id === store.selectedPathId) : null;
+    if (!pt || pt.kind === 'wall') return;
+    store.snapshot();
+    pt.floorLabelRot = ((pt.floorLabelRot || 0) + 90) % 360;
+    store.emit('geometry');
+    toast(`↻ ${pt.floorLabelRot}°`);
+  });
+  const mergeSelectedPath = () => {
+    if (!store.selectedPathId) return;
+    const n = store.mergePathWithNeighbors(store.selectedPathId, 320, true);
+    if (n > 0) toast(`🧲 ${t('merge')} (${n + 1})`);
+    else toast('Không có đoạn chạm đầu mút để gộp', true);
+  };
+  document.getElementById('btnMergeEditAisle')?.addEventListener('click', mergeSelectedPath);
+  document.getElementById('btnDeleteEditAisle')?.addEventListener('click', () => { deleteSelected(); setBuildTool(null); });
+
+  // Popup sửa Tường
+  document.getElementById('inpEditWallHeightM')?.addEventListener('change', (e) => {
+    const pt = store.selectedPathId ? (store.factory.paths || []).find(x => x.id === store.selectedPathId) : null;
+    if (!pt || pt.kind !== 'wall') return;
+    const hM = Math.max(0.5, Math.min(15, parseFloat(e.target.value) || 3.6));
+    store.snapshot();
+    pt.height = Math.round(hM * 1000);
+    store.syncUpperLevelsToWallHeight?.(pt.levelId || 'lv-1');
+    syncGroundPlaneToActiveLevel();
+    renderLevelsBar();
+    store.emit('geometry');
+  });
+  document.getElementById('btnMergeEditWall')?.addEventListener('click', mergeSelectedPath);
+  document.getElementById('btnDeleteEditWall')?.addEventListener('click', () => { deleteSelected(); setBuildTool(null); });
+}
+initBuildToolbar();
+
+// ==================== KHAY ĐỒ CHUỘT PHẢI: 2 TAB RÕ RÀNG (THIẾT BỊ & MẶT BẰNG) ====================
+function getTrayTabs() {
+  return [
+    { id: 'all', name: t('tab_equipment'), ico: 'grid' },
+    { id: 'floor', name: t('tab_layout'), ico: 'partRoom' }
+  ];
+}
+
+function matchesSearch(tpl, q) {
+  if (!q) return true;
+  const locFull = getLocalizedAssetName(tpl, false);
+  const locShort = getLocalizedAssetName(tpl, true);
+  const hay = [tpl.name, locFull, locShort, tpl.assetId, tpl.libCategory, ...(tpl.tags || [])].filter(Boolean).join(' ').toLowerCase();
+  return hay.includes(q);
+}
+
+const GROUP_ICON_KEYS = {
+  1: 'partTote', 2: 'partForklift', 3: 'cube', 4: 'partLifter', 5: 'partConveyor',
+  6: 'partBench', 7: 'partOperator', 8: 'partRack', 9: 'partStopper', 10: 'partWall'
+};
+
+function isCrossListedInVehicleGroup(tpl) {
+  const aid = String(tpl?.assetId || '');
+  return aid === 'OPR_MULTI_LOGISTICS_01' || aid === 'FAC_FREIGHT_ELEVATOR_01';
+}
+
+function renderGroupFilterRow() {
+  const row = document.getElementById('groupFilterRow');
+  const isCtx = document.getElementById('tray')?.classList.contains('tray-context-mode');
+  const show = !trayCollapsed && activeTab !== 'floor' && (activeTab === 'all' || isCtx);
+  row.classList.toggle('hidden', !show);
+  if (!show) return;
+
+  const contractTemplates = store.assetTemplates || [];
+  const counts = new Map();
+  for (const tItem of contractTemplates) {
+    const gid = Number(tItem.groupId || 0);
+    counts.set(gid, (counts.get(gid) || 0) + 1);
+    if (gid !== 2 && isCrossListedInVehicleGroup(tItem)) {
+      counts.set(2, (counts.get(2) || 0) + 1);
+    }
+  }
+
+  row.innerHTML = '';
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = `group-chip ${activeGroupFilter === 0 ? 'active' : ''}`;
+  allBtn.textContent = `${t('all_items')} (${contractTemplates.length})`;
+  allBtn.addEventListener('click', () => { activeGroupFilter = 0; renderTray(); });
+  row.appendChild(allBtn);
+
+  for (const g of ASSET_GROUPS) {
+    const cnt = counts.get(g.id) || 0;
+    const gLabel = getGroupLabel(g.id);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `group-chip ${activeGroupFilter === g.id ? 'active' : ''}`;
+    b.innerHTML = `${iconSvg(GROUP_ICON_KEYS[g.id] || 'cube', 'ico sm')} ${gLabel} <span style="opacity:.7">(${cnt})</span>`;
+    b.title = `${gLabel} (${cnt})`;
+    b.addEventListener('click', () => { activeGroupFilter = g.id; renderTray(); });
+    row.appendChild(b);
+  }
+}
+
+function renderTray() {
+  if (activeTab !== 'all' && activeTab !== 'floor') activeTab = 'all';
+
+  const tabs = document.getElementById('trayTabs');
+  tabs.innerHTML = '';
+  for (const tb of getTrayTabs()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `tray-tab ${activeTab === tb.id ? 'active' : ''}`;
+    b.dataset.trayTab = tb.id;
+    b.innerHTML = `${iconSvg(tb.ico, 'ico sm')} ${tb.name}`;
+    b.addEventListener('click', () => {
+      activeTab = tb.id;
+      renderTray();
+    });
+    tabs.appendChild(b);
+  }
+
+  const isLayoutTab = activeTab === 'floor';
+  document.getElementById('trayEquipSplit')?.classList.toggle('hidden', isLayoutTab);
+  document.getElementById('trayLayoutPane')?.classList.toggle('hidden', !isLayoutTab);
+  document.getElementById('traySearchWrap')?.classList.toggle('hidden', isLayoutTab);
+
+  renderGroupFilterRow();
+  syncLayoutPaneUI();
+
+  if (isLayoutTab) return;
+
+  const box = document.getElementById('trayItems');
+  box.innerHTML = '';
+  box.classList.remove('floor-tab-grid');
+  const q = searchQuery.trim().toLowerCase();
+
+  const list = store.getAllCatalog().filter(tpl => {
+    if (tpl.assetId && HIDDEN_CATALOG_ASSET_IDS.has(tpl.assetId)) return false;
+    if (!matchesSearch(tpl, q)) return false;
+    if (q) return true;
+    return (
+      activeGroupFilter === 0 ||
+      Number(tpl.groupId) === activeGroupFilter ||
+      (activeGroupFilter === 2 && isCrossListedInVehicleGroup(tpl))
+    );
+  });
+
+  if (!list.length) {
+    box.innerHTML = `
+      <div class="tray-empty">
+        <span>${t('no_parts_here')}</span>
+        <button class="import-btn" type="button" id="btnEmptyImport">${iconSvg('plus', 'ico sm')} ${t('import_cad')}</button>
+      </div>
+    `;
+    document.getElementById('btnEmptyImport')?.addEventListener('click', () => importer.openPicker());
+    return;
+  }
+
+  for (const tpl of list) {
+    const card = document.createElement('div');
+    card.className = 'item-card part-card';
+    card.dataset.tpl = tpl.tplId;
+    if (tpl.assetId) card.dataset.assetId = tpl.assetId;
+    const isBatch = Boolean(tpl.isBatchOp || tpl.assetId === BATCH_OP_ASSET_ID);
+    const shortTitle = isBatch ? getLocalizedAssetName(tpl, true) : compactCatalogTitle(tpl);
+    const fullName = getLocalizedAssetName(tpl, false) || tpl.name;
+    card.title = isBatch
+      ? `${t('batch_op_name')} — ${t('toast_batch_op_hint')}`
+      : `${fullName} (${fmtM(tpl.l)}×${fmtM(tpl.w)}×${fmtM(tpl.h)} m)${tpl.stackable ? ` • ${t('toast_stackable_hint')}` : ''}`;
+
+    const cachedThumb = studioThumbRenderer.getCached(tpl);
+    const delBtn = tpl.libId
+      ? `<button class="item-del" data-del-lib="${tpl.libId}" title="Xóa khỏi thư viện">✕</button>`
+      : '';
+    const batchTag = isBatch ? `<span class="part-batch-tag">×N</span>` : '';
+
+    card.innerHTML = `
+      ${delBtn}
+      <div class="part-thumb-box">
+        ${batchTag}
+        <img class="part-thumb-img" alt="" draggable="false" style="display:${cachedThumb ? 'block' : 'none'}" ${cachedThumb ? `src="${cachedThumb}"` : ''} />
+        <div class="item-icon part-thumb-fallback" style="background:${tpl.color || '#38bdf8'}26; color:${tpl.color || '#38bdf8'}; display:${cachedThumb ? 'none' : 'flex'}">${iconSvg(partIconKey(tpl), 'ico ico-2d')}</div>
+      </div>
+      <div class="part-short-name">${_escRes(shortTitle)}</div>
+    `;
+
+    if (!cachedThumb) {
+      const imgEl = card.querySelector('.part-thumb-img');
+      const fbEl = card.querySelector('.part-thumb-fallback');
+      studioThumbRenderer.requestThumbnail(tpl, imgEl, fbEl, scene3d.THREE, scene3d.modelCache);
+    }
+
+    card.addEventListener('pointerdown', (e) => {
+      const delId = e.target.closest('[data-del-lib]')?.dataset.delLib;
+      if (delId) {
+        e.stopPropagation();
+        if (confirm(`Xóa "${tpl.name}" khỏi thư viện parts/?`)) {
+          deleteLibraryPart(store, delId).then(() => toast(`Đã xóa "${tpl.name}" khỏi thư viện`));
+        }
+        return;
+      }
+      onCardPointerDown(e, tpl);
+    });
+    box.appendChild(card);
+  }
+}
+
+const trayEl = document.getElementById('tray');
+let pinnedTray = localStorage.getItem('fc_pinned_tray') === '1';
+
+function syncTrayModeUI() {
+  const pinBtn = document.getElementById('btnTogglePinnedTray');
+  if (pinBtn) pinBtn.classList.toggle('active', pinnedTray);
+  if (pinnedTray) {
+    trayEl.classList.remove('hidden', 'tray-context-mode');
+    trayEl.style.left = '';
+    trayEl.style.top = '';
+    document.getElementById('btnCloseTrayContext')?.classList.add('hidden');
+  } else if (!trayEl.classList.contains('tray-context-mode')) {
+    trayEl.classList.add('hidden');
+  }
+  renderGroupFilterRow();
+  syncBuildBarVisibility();
+}
+
+function openTrayContextAt(clientX, clientY) {
+  if (pinnedTray) {
+    trayEl.classList.remove('hidden', 'collapsed');
+    trayCollapsed = false;
+    return;
+  }
+  trayCollapsed = false;
+  trayEl.classList.remove('collapsed', 'hidden');
+  trayEl.classList.add('tray-context-mode');
+  document.getElementById('btnCloseTrayContext')?.classList.remove('hidden');
+  if (activeTab !== 'floor') renderGroupFilterRow();
+  renderTray();
+
+  const w = Math.min(600, window.innerWidth - 96);
+  const h = Math.min(470, window.innerHeight - 96);
+  const left = Math.max(76, Math.min(window.innerWidth - w - 16, clientX + 10));
+  const top = Math.max(76, Math.min(window.innerHeight - h - 16, clientY - 24));
+  trayEl.style.left = `${Math.round(left)}px`;
+  trayEl.style.top = `${Math.round(top)}px`;
+}
+
+function closeTrayContext() {
+  if (pinnedTray) return;
+  trayEl.classList.remove('tray-context-mode');
+  trayEl.classList.add('hidden');
+  trayEl.style.left = '';
+  trayEl.style.top = '';
+  document.getElementById('btnCloseTrayContext')?.classList.add('hidden');
+}
+
+function setTrayCollapsed(collapsed) {
+  trayCollapsed = collapsed;
+  trayEl.classList.toggle('collapsed', trayCollapsed);
+  document.getElementById('btnToggleTray').innerHTML = trayCollapsed
+    ? `${iconSvg('chevronUp', 'ico sm')} <span>${_escRes(t('expand'))}</span>`
+    : `${iconSvg('chevronDown', 'ico sm')} <span>${_escRes(t('collapse'))}</span>`;
+  renderGroupFilterRow();
+}
+
+document.getElementById('btnToggleTray').addEventListener('click', () => setTrayCollapsed(!trayCollapsed));
+document.getElementById('btnCloseTrayContext')?.addEventListener('click', () => closeTrayContext());
+
+document.getElementById('btnTrayImport').addEventListener('click', () => importer.openPicker());
+
+document.getElementById('traySearch').addEventListener('input', (e) => {
+  searchQuery = e.target.value;
+  renderTray();
+});
+
+function onCardPointerDown(e, tpl) {
+  if (!ready || e.button !== 0) return;
+  e.preventDefault();
+  const startX = e.clientX, startY = e.clientY;
+  let dragging = false;
+
+  const onMove = (ev) => {
+    if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) > DRAG_THRESHOLD_PX) {
+      dragging = true;
+      closeTrayContext();
+      startPlacing(tpl, false);
+      st.avatar = document.createElement('div');
+      st.avatar.className = 'drag-avatar';
+      st.avatar.style.background = `${tpl.color}`;
+      st.avatar.innerHTML = iconSvg(partIconKey(tpl), 'ico ico-2d');
+      document.body.appendChild(st.avatar);
+    }
+    if (!dragging) return;
+
+    if (isOverCanvas(ev.clientX, ev.clientY)) {
+      st.avatar.style.display = 'none';
+      updateCandidate(ev.clientX, ev.clientY, tpl, new Set(), ev.altKey);
+    } else {
+      st.avatar.style.display = 'grid';
+      st.avatar.style.left = `${ev.clientX}px`;
+      st.avatar.style.top = `${ev.clientY}px`;
+      if (st.ghost) { st.ghost.visible = false; scene3d.requestRender(); }
+      st.candidate = null;
+      hint('Kéo vào mặt bằng rồi thả ra');
+    }
+  };
+
+  const onUp = (ev) => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    if (!dragging) {
+      closeTrayContext();
+      if (st.mode === 'placing' && st.tpl?.tplId === tpl.tplId) { stopPlacing(); return; }
+      startPlacing(tpl, true);
+      hint('Di chuột vào mặt bằng rồi click để đặt • Esc để dừng');
+      return;
+    }
+    if (isOverCanvas(ev.clientX, ev.clientY)) {
+      updateCandidate(ev.clientX, ev.clientY, tpl, new Set(), ev.altKey);
+      commitPlacement();
+    }
+    stopPlacing();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+}
+
+// ==================== KÉO THẢ FILE CAD VÀO MÀN HÌNH ====================
+const dropOverlay = document.getElementById('fileDropOverlay');
+let dragDepth = 0;
+
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  dropOverlay.classList.remove('hidden');
+});
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+});
+window.addEventListener('dragleave', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.classList.add('hidden');
+});
+window.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.classList.add('hidden');
+  importer.importFile(e.dataTransfer.files[0]);
+});
+
+// ==================== CHUỘT TRÊN KHUNG 3D ====================
+let lastMidClickTime = 0;
+let _last3DRouteClick = null;
+let _last3DRouteDeletedAt = 0;
+let _idleHoverRaf = null;
+let _idleHoverEvt = null;
+
+function beginStructResize(sh) {
+  if (!sh) return false;
+  clearTimeout(st.holdTimer);
+  if (sh.kind === 'slab') {
+    const slab = (store.factory.slabs || []).find(s => s.id === sh.id);
+    if (!slab) return false;
+    scene3d.controls.enabled = false;
+    scene3d.setDeferRebuild?.(true);
+    store.snapshot();
+    st.mode = 'resizeStruct';
+    st.structResize = { kind: 'slab', id: slab.id, handle: sh.handle, orig: { x: slab.x, y: slab.y, w: slab.w, d: slab.d } };
+    canvas.style.cursor = cursorForStructHandle(sh);
+    return true;
+  }
+  if (sh.kind === 'marking') {
+    const fm = (store.factory.floorMarkings || []).find(m => m.id === sh.id);
+    if (!fm) return false;
+    scene3d.controls.enabled = false;
+    scene3d.setDeferRebuild?.(true);
+    store.snapshot();
+    st.mode = 'resizeStruct';
+    st.structResize = { kind: 'marking', id: fm.id, handle: sh.handle, orig: { x: fm.x, y: fm.y, w: fm.w, d: fm.d } };
+    canvas.style.cursor = cursorForStructHandle(sh);
+    return true;
+  }
+  if (sh.kind === 'path' || sh.kind === 'path_mid') {
+    const pathObj = (store.factory.paths || []).find(p => p.id === sh.id);
+    if (!pathObj || !Array.isArray(pathObj.points)) return false;
+    scene3d.controls.enabled = false;
+    scene3d.setDeferRebuild?.(true);
+    store.snapshot();
+    let vIdx = sh.vertexIndex ?? 0;
+    if (sh.kind === 'path_mid') {
+      const a = pathObj.points[sh.segIndex];
+      const b = pathObj.points[sh.segIndex + 1];
+      if (a && b) {
+        const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
+        pathObj.points.splice(sh.segIndex + 1, 0, mid);
+        vIdx = sh.segIndex + 1;
+        store.emit('geometry');
+      }
+    }
+    st.mode = 'resizeStruct';
+    st.structResize = { kind: 'path', id: pathObj.id, vertexIndex: vIdx };
+    canvas.style.cursor = 'pointer';
+    return true;
+  }
+  return false;
+}
+
+function resizeRectByHandle(orig, handle, gp, minSizeMm, stepMm, neighbors = [], altKey = false) {
+  let x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.d;
+  let px = altKey ? Math.round(gp.x / 50) * 50 : snapToGrid(gp.x, stepMm);
+  let py = altKey ? Math.round(gp.y / 50) * 50 : snapToGrid(gp.y, stepMm);
+  const guides = [];
+  const tol = 240;
+
+  if (!altKey && neighbors.length) {
+    if (handle.includes('w') || handle.includes('e')) {
+      let bestX = null, bestDX = tol;
+      for (const nb of neighbors) {
+        for (const ex of [nb.x, nb.x + nb.w]) {
+          const d = Math.abs(px - ex);
+          if (d <= bestDX) { bestDX = d; bestX = { val: ex, nb }; }
+        }
+      }
+      if (bestX) {
+        px = bestX.val;
+        guides.push({
+          x1: px,
+          y1: Math.min(y0, bestX.nb.y) - 300,
+          x2: px,
+          y2: Math.max(y1, bestX.nb.y + bestX.nb.d) + 300,
+          kind: 'align'
+        });
+      }
+    }
+    if (handle.includes('n') || handle.includes('s')) {
+      let bestY = null, bestDY = tol;
+      for (const nb of neighbors) {
+        for (const ey of [nb.y, nb.y + nb.d]) {
+          const d = Math.abs(py - ey);
+          if (d <= bestDY) { bestDY = d; bestY = { val: ey, nb }; }
+        }
+      }
+      if (bestY) {
+        py = bestY.val;
+        guides.push({
+          x1: Math.min(x0, bestY.nb.x) - 300,
+          y1: py,
+          x2: Math.max(x1, bestY.nb.x + bestY.nb.w) + 300,
+          y2: py,
+          kind: 'align'
+        });
+      }
+    }
+  }
+
+  if (handle.includes('w')) x0 = Math.min(x1 - minSizeMm, px);
+  if (handle.includes('e')) x1 = Math.max(x0 + minSizeMm, px);
+  if (handle.includes('n')) y0 = Math.min(y1 - minSizeMm, py);
+  if (handle.includes('s')) y1 = Math.max(y0 + minSizeMm, py);
+
+  return {
+    x: Math.round(x0),
+    y: Math.round(y0),
+    w: Math.round(x1 - x0),
+    d: Math.round(y1 - y0),
+    guides
+  };
+}
+
+stage.addEventListener('pointerdown', (e) => {
+  if (!ready || e.target !== canvas) return;
+
+  // Nhấp đúp con lăn chuột giữa = Zoom Extents giống hệt AutoCAD!
+  if (e.button === 1) {
+    const now = performance.now();
+    if (now - lastMidClickTime < 340) {
+      scene3d.frameVisibleOrSelected(false, false);
+      toast('🔍 Zoom toàn cảnh (Zoom Extents)');
+    }
+    lastMidClickTime = now;
+    return;
+  }
+
+  // Chế độ Trình chiếu (Read-Only): khóa hoàn toàn kéo sửa/chuột phải mở khay, chỉ cho xoay camera & click xem thông số!
+  if (workspaceMode === 'present') {
+    presState.userGrabbing = true;
+    if (e.button === 0) {
+      presState.clickStart = { x: e.clientX, y: e.clientY };
+    }
+    if (presState.camMode === 'walk' && (e.button === 0 || e.button === 2)) {
+      presState.walkLookDrag = { lx: e.clientX, ly: e.clientY };
+    }
+    if (presState.camMode === 'tour') {
+      presState.pausedAutoCamUntil = performance.now() + 2600;
+    }
+    bumpPresentationActivity();
+    return;
+  }
+
+  // Chế độ Tách lớp & Chọn tầng 3D tương tác trực tiếp: cho phép xoay/zoom camera tự do & nhấp trực tiếp lên mặt sàn 3D để chọn tầng!
+  if (store.floorPickerOpen) {
+    if (e.button === 0) {
+      floorPickerClickStart = { x: e.clientX, y: e.clientY };
+    }
+    return;
+  }
+
+  // Ghi nhận điểm đầu của Chuột phải (nếu kéo >= 5px -> Orbit xoay 3D bình thường; nếu nhấp ngắn < 5px -> mở bảng)
+  if (e.button === 2 && st.mode === 'idle' && st.mode !== 'drawVehPath' && !isBuildToolActive()) {
+    st.rclick = { x: e.clientX, y: e.clientY, t: performance.now() };
+  }
+
+  if (e.button === 0 && st.mode === 'idle') {
+    closeTrayContext();
+    accPanel.classList.add('hidden');
+  }
+
+  // 0. Đang vẽ đường dẫn hướng cho Xe nâng / AGV ('drawVehPath')
+  if (st.mode === 'drawVehPath') {
+    scene3d.controls.enabled = false;
+    if (e.button === 2) {
+      finishVehRouteDraft(true);
+      return;
+    }
+    if (e.button === 0) {
+      const gp = groundPointAt(e.clientX, e.clientY);
+      if (gp) {
+        const sp = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+        const last = st.vehRoutePts[st.vehRoutePts.length - 1];
+        const nextPt = (!last || e.altKey) ? sp : applyOrthoPoint(last, sp);
+        st.vehRoutePts.push(nextPt);
+        const veh = store.factory.parts.find(x => x.id === st.vehRouteId);
+        scene3d.setRouteDraftOverlay(st.vehRoutePts, store.getLevelElevationMm(veh?.levelId || store.activeLevelId));
+        hint(`Đã chọn ${st.vehRoutePts.length} điểm dẫn hướng • Click tiếp hoặc Chuột phải / Enter để lưu`);
+      }
+      return;
+    }
+  }
+
+  // 1. Đang ở chế độ Quét khung Zoom (Phím Z)
+  if (st.mode === 'zoomWin' && e.button === 0) {
+    scene3d.controls.enabled = false;
+    st.zoomStart = { sx: e.clientX, sy: e.clientY };
+    zoomMarquee.style.left = `${e.clientX}px`;
+    zoomMarquee.style.top = `${e.clientY}px`;
+    zoomMarquee.style.width = '0px';
+    zoomMarquee.style.height = '0px';
+    zoomMarquee.classList.remove('hidden');
+    return;
+  }
+
+  // 2. Đang bật công cụ Xây Mặt Bằng & Vạch Kẻ Sàn 5S ('slab' | 'room' | 'wall' | 'aisle_5s' | 'zone_5s' | 'edit_slab')
+  if (isBuildToolActive()) {
+    if (e.button === 2) {
+      if ((buildTool === 'wall' || buildTool === 'aisle_5s') && st.wallPts.length) {
+        scene3d.controls.enabled = false;
+        finishWallDraft();
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+
+    // Khi đang ở trong bất kỳ chế độ Cài đặt Mặt bằng / Vạch nào, ưu tiên cho phép nắm 8 điểm góc Excel để kéo mở rộng ngay!
+    const shActive = structHandleAtPointer(e.clientX, e.clientY);
+    if (shActive && beginStructResize(shActive)) return;
+
+    if (buildTool === 'edit_slab') {
+      const gp0 = groundPointAt(e.clientX, e.clientY);
+      const fm = markingAtPointer(e.clientX, e.clientY);
+      if (fm) {
+        store.selectedIds.clear();
+        store.selectedMarkingId = fm.id;
+        store.selectedPathId = null;
+        store.selectedSlabId = null;
+        syncBuildBarTo5s(fm, null);
+        store.emit('selection');
+        if (gp0) {
+          scene3d.controls.enabled = false;
+          st.mode = 'pressStruct';
+          st.structDrag = { kind: 'marking', id: fm.id, sx: e.clientX, sy: e.clientY, gpStart: gp0, origX: fm.x, origY: fm.y, moved: false };
+        }
+        return;
+      }
+      const aisle = aisleAtPointer(e.clientX, e.clientY);
+      const wall = !aisle ? wallAtPointer(e.clientX, e.clientY) : null;
+      const hitPath = aisle || wall;
+      if (hitPath) {
+        store.selectedIds.clear();
+        store.selectedPathId = hitPath.id;
+        store.selectedMarkingId = null;
+        store.selectedSlabId = null;
+        syncBuildBarTo5s(null, hitPath);
+        store.emit('selection');
+        if (gp0) {
+          scene3d.controls.enabled = false;
+          st.mode = 'pressStruct';
+          st.structDrag = {
+            kind: 'path',
+            id: hitPath.id,
+            sx: e.clientX,
+            sy: e.clientY,
+            gpStart: gp0,
+            origPts: (hitPath.points || []).map(pt => ({ x: pt.x, y: pt.y })),
+            moved: false
+          };
+        }
+        return;
+      }
+      const slab = slabAtPointer(e.clientX, e.clientY);
+      if (slab) {
+        store.selectedIds.clear();
+        store.selectedSlabId = slab.id;
+        store.selectedMarkingId = null;
+        store.selectedPathId = null;
+        syncBuildBarToSlab(slab);
+        store.emit('selection');
+        if (gp0) {
+          scene3d.controls.enabled = false;
+          st.mode = 'pressStruct';
+          st.structDrag = { kind: 'slab', id: slab.id, sx: e.clientX, sy: e.clientY, gpStart: gp0, origX: slab.x, origY: slab.y, moved: false };
+        }
+      } else {
+        // Bấm ra vùng trống bên ngoài Sàn/Vạch/Tường -> thoát chế độ sửa mặt bằng gọn gàng!
+        setBuildTool(null);
+      }
+      return;
+    }
+
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (!gp) return;
+    const snapStep = (buildTool === 'aisle_5s' || buildTool === 'zone_5s') ? 250 : 500;
+    const useStructAnchor = (buildTool === 'slab' || buildTool === 'room' || buildTool === 'wall');
+    const anch = useStructAnchor ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
+    const sp = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) };
+
+    if (buildTool === 'slab' || buildTool === 'room' || buildTool === 'zone_5s') {
+      scene3d.controls.enabled = false;
+      st.mode = 'drawRect';
+      st.rectStart = sp;
+      updateRectPreview3D(sp, sp, e.altKey);
+      return;
+    }
+
+    if (buildTool === 'wall' || buildTool === 'aisle_5s') {
+      scene3d.controls.enabled = false;
+      st.mode = 'drawWall';
+      const kind = buildTool === 'aisle_5s' ? 'aisle_5s' : 'wall';
+      if (!st.wallPts.length) {
+        st.wallPts = [e.altKey ? sp : snapPathEndpointToExisting(sp, kind, null, 260)];
+      } else {
+        const last = st.wallPts[st.wallPts.length - 1];
+        const ortho = e.altKey ? sp : applyOrthoPoint(last, sp);
+        st.wallPts.push(e.altKey ? ortho : snapPathEndpointToExisting(ortho, kind, null, 260));
+      }
+      st.wallLengthTyped = '';
+      return;
+    }
+  }
+
+  // 3. Đang đặt đồ liên tục ('placing')
+  if (st.mode === 'placing') {
+    scene3d.controls.enabled = false;
+    if (e.button === 2) { stopPlacing(); return; }
+    if (e.button === 0) {
+      updateCandidate(e.clientX, e.clientY, st.tpl, new Set(), e.altKey);
+      commitPlacement();
+      setTimeout(() => {
+        if (st.mode === 'placing' && st.tpl) {
+          buildGhost(st.tpl);
+          updateCandidate(e.clientX, e.clientY, st.tpl, new Set(), e.altKey);
+        }
+      }, 0);
+    }
+    return;
+  }
+
+  // 4. Chọn / Kéo dời / Chạm-Giữ chọn nhiều đối tượng ('furnish' & 'sim')
+  // LƯU Ý: Ngoài chế độ Cài đặt Sửa Sàn / Vạch (buildTool === null), KHÓA hoàn toàn Sàn & Vạch 5S để kéo thả thiết bị không bị dính nhầm!
+  if (st.mode === 'idle' && e.button === 0) {
+    clearTimeout(st.holdTimer);
+    // Ưu tiên 1: Kéo tay nắm 2 đầu băng tải thẳng để co giãn trực tiếp + HÍT TỪ TÍNH vào mép băng tải / lò hàn / máy!
+    const convEndHit = scene3d.pickConvEndHandleAt?.(e.clientX, e.clientY);
+    if (convEndHit) {
+      const hostConv = store.factory.parts.find(p => p.id === convEndHit.partId);
+      if (hostConv) {
+        scene3d.controls.enabled = false;
+        scene3d.setDeferRebuild?.(true);
+        store.snapshot();
+        st.mode = 'dragConvEnd';
+        st.convEndDrag = {
+          partId: hostConv.id,
+          endSign: convEndHit.endSign,
+          orig: { x: hostConv.x, y: hostConv.y, l: hostConv.l || 1000, w: hostConv.w || 600, z: hostConv.z || 0, h: hostConv.h || 800, rotDeg: hostConv.rotDeg || 0, levelId: hostConv.levelId || 'lv-1' }
+        };
+        hideSelToolbar();
+        hint(`↔ Đang kéo đầu băng tải "${hostConv.name}" — tự hít mép băng tải / lò hàn / máy gần đó (Giữ Alt: kéo tự do)`);
+        return;
+      }
+    }
+    // Ưu tiên 2: Kéo trượt trực tiếp Cảm biến / Nút ấn START / Phụ kiện gắn chuyền (Máy vít, Hộp ESD, Khay, Quạt Ion) dọc theo băng tải trong 3D!
+    const railHit = scene3d.pickRailDeviceAt?.(e.clientX, e.clientY);
+    if (railHit) {
+      const hostConv = store.factory.parts.find(p => p.id === railHit.partId);
+      if (hostConv) {
+        scene3d.controls.enabled = false;
+        scene3d.setDeferRebuild?.(true);
+        store.snapshot();
+        st.hoverRailActive = false;
+        st.mode = 'dragRailDevice';
+        const isRetHost = hostConv.assetId === 'CNV_JIG_RETURN_01' || Boolean(hostConv.traits?.is_return_conveyor);
+        const curAcc = normalizeAccessories(hostConv.accessories, isRetHost);
+        const curEntry = railHit.isMountedAcc
+          ? (curAcc.mountedItems || []).find(m => m.id === railHit.deviceId)
+          : (curAcc.railDevices || []).find(d => d.id === railHit.deviceId);
+        const curFrac = Number(curEntry?.posFrac ?? 0.5);
+        const elevOffM = Number(railHit.elevOffsetM) || 0.05;
+        let fracOffset = 0;
+        const gp0 = groundPointAt(e.clientX, e.clientY);
+        if (gp0) {
+          const visElev = store.getLevelElevationMm(hostConv.levelId || store.activeLevelId);
+          const dragElevMm = visElev + (hostConv.z || 0) + (hostConv.h || 800) + Math.round(elevOffM * 1000);
+          const ep0 = scene3d.raycaster?.ray ? intersectRayAtElevMm(scene3d.raycaster.ray, dragElevMm) : null;
+          const loc0 = worldToPartLocal2D(hostConv, (ep0 || gp0).x, (ep0 || gp0).y);
+          const spanMm0 = Math.max(200, (hostConv.l || 1000) - 120);
+          const ptrFrac0 = (loc0.lx + spanMm0 * 0.5) / spanMm0;
+          if (Math.abs(curFrac - ptrFrac0) <= 0.16) fracOffset = curFrac - ptrFrac0;
+        }
+        const devLabel = railHit.isMountedAcc
+          ? (MOUNTED_ACC_BY_ID[railHit.kind]?.shortName || 'Phụ kiện')
+          : (RAIL_DEVICE_BY_ID[railHit.kind]?.shortName || 'Cảm biến');
+        const initPosM = ((curFrac * (hostConv.l || 1000)) * 0.001).toFixed(2);
+        const initPct = Math.round(curFrac * 100);
+        st.railDrag = {
+          partId: railHit.partId,
+          deviceId: railHit.deviceId,
+          kind: railHit.kind,
+          isMountedAcc: Boolean(railHit.isMountedAcc),
+          sided: railHit.sided !== false,
+          elevOffsetM: elevOffM,
+          fracOffset,
+          label: devLabel,
+          lastPosM: initPosM,
+          lastPct: initPct
+        };
+        scene3d.setHoveredRailDevice?.(railHit);
+        hint(`↔ "${devLabel}" · vị trí ${initPosM}m (${initPct}%) — kéo dọc theo băng tải "${hostConv.name}"`);
+        return;
+      }
+    }
+
+    // Ưu tiên 3: Nhấn đúp (2 lần click liên tiếp) trực tiếp lên đường lộ trình vẽ tay 3D (Tuyến xe / Dây OP / Dây Đoàn người) để xóa!
+    const routeHit = !isBuildToolActive() ? scene3d.pickRouteAt?.(e.clientX, e.clientY) : null;
+    if (routeHit) {
+      const nowRt = performance.now();
+      const rtKey = `${routeHit.kind}:${routeHit.partId}`;
+      if (
+        _last3DRouteClick &&
+        _last3DRouteClick.key === rtKey &&
+        (nowRt - _last3DRouteClick.time) <= 460 &&
+        Math.hypot(e.clientX - _last3DRouteClick.x, e.clientY - _last3DRouteClick.y) <= 18
+      ) {
+        _last3DRouteClick = null;
+        _last3DRouteDeletedAt = nowRt;
+        st.press = null;
+        delete3DRouteHit(routeHit);
+        return;
+      }
+      _last3DRouteClick = { key: rtKey, time: nowRt, x: e.clientX, y: e.clientY };
+    } else {
+      _last3DRouteClick = null;
+    }
+
+    const part = partAtPointer(e.clientX, e.clientY);
+    const isMultiMod = Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
+    if (part) {
+      lastPickAnchor = { x: e.clientX, y: e.clientY };
+      scene3d.controls.enabled = false;
+      st.mode = 'pressPart';
+      st.press = { x: e.clientX, y: e.clientY, partId: part.id, multiClick: isMultiMod };
+      if (isMultiMod) {
+        const nextSet = new Set(store.selectedIds);
+        if (nextSet.has(part.id)) nextSet.delete(part.id);
+        else nextSet.add(part.id);
+        store.selectedIds = nextSet;
+        store.emit('selection');
+      } else {
+        if (!store.selectedIds.has(part.id)) {
+          store.selectedIds = new Set([part.id]);
+          store.emit('selection');
+        }
+        st.holdTimer = setTimeout(() => {
+          if (st.mode === 'pressPart') {
+            showHoldRipple(e.clientX, e.clientY);
+            toast('Chế độ chọn cụm: Giữ Shift + Click từng đối tượng hoặc kéo khung chọn');
+          }
+        }, 380);
+      }
+    } else if (e.shiftKey) {
+      scene3d.controls.enabled = false;
+      st.mode = 'marqueeSelect';
+      st.marqueeStart = { sx: e.clientX, sy: e.clientY };
+      updateSelMarqueeBox(e.clientX, e.clientY);
+    } else {
+      st.press = { x: e.clientX, y: e.clientY, partId: null, onRoute: Boolean(routeHit) };
+      if (!routeHit) {
+        st.holdTimer = setTimeout(() => {
+          if (st.mode === 'idle' && st.press && !st.press.partId) {
+            showHoldRipple(st.press.x, st.press.y);
+            scene3d.controls.enabled = false;
+            st.mode = 'marqueeSelect';
+            st.marqueeStart = { sx: st.press.x, sy: st.press.y };
+            updateSelMarqueeBox(st.press.x, st.press.y);
+            hint('Kéo khung để chọn nhiều thiết bị cùng lúc');
+          }
+        }, 350);
+      }
+    }
+  }
+}, true);
+
+const selMarquee = document.getElementById('selMarquee');
+const holdRipple = document.getElementById('holdRipple');
+
+function showHoldRipple(x, y) {
+  if (!holdRipple) return;
+  holdRipple.style.left = `${x}px`;
+  holdRipple.style.top = `${y}px`;
+  holdRipple.classList.remove('hidden');
+  setTimeout(() => holdRipple.classList.add('hidden'), 380);
+}
+
+function updateSelMarqueeBox(curX, curY) {
+  if (!selMarquee || !st.marqueeStart) return;
+  const x = Math.min(st.marqueeStart.sx, curX);
+  const y = Math.min(st.marqueeStart.sy, curY);
+  const w = Math.abs(curX - st.marqueeStart.sx);
+  const h = Math.abs(curY - st.marqueeStart.sy);
+  selMarquee.style.left = `${x}px`;
+  selMarquee.style.top = `${y}px`;
+  selMarquee.style.width = `${w}px`;
+  selMarquee.style.height = `${h}px`;
+  selMarquee.classList.remove('hidden');
+}
+
+function commitMarqueeSelection(sx1, sy1, sx2, sy2, additive = false) {
+  const minX = Math.min(sx1, sx2);
+  const maxX = Math.max(sx1, sx2);
+  const minY = Math.min(sy1, sy2);
+  const maxY = Math.max(sy1, sy2);
+  const rect = canvas.getBoundingClientRect();
+  const nextSet = additive ? new Set(store.selectedIds) : new Set();
+
+  for (const p of store.factory.parts || []) {
+    if (p.lineId === 'line-struct') continue;
+    if (store.getPartDisplayState(p) !== 'full' || !store.isLevelInteractive(p.levelId || 'lv-1')) continue;
+    const lv = store.getLevelElevationMm(p.levelId || 'lv-1');
+    const v = new THREE.Vector3(p.x * MM, (lv + (p.z || 0) + p.h * 0.5) * MM, p.y * MM);
+    v.project(scene3d.camera);
+    if (v.z > 1) continue;
+    const px = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+    const py = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
+      nextSet.add(p.id);
+    }
+  }
+  store.selectedIds = nextSet;
+  store.emit('selection');
+  if (nextSet.size > 1) toast(`Đã chọn ${nextSet.size} thiết bị`);
+}
+
+window.addEventListener('pointermove', (e) => {
+  if (!ready) return;
+
+  if (store.floorPickerOpen) {
+    if (e.target === canvas && !e.buttons) {
+      const fpHit = scene3d.floorPickerAtPointer?.(e.clientX, e.clientY);
+      scene3d.setFloorPickerHover?.(fpHit);
+      canvas.style.cursor = fpHit ? 'pointer' : 'grab';
+      updateFloorStackCallout(fpHit, e.clientX, e.clientY);
+    } else if (e.buttons) {
+      hideFloorStackCallout();
+    }
+    return;
+  }
+
+  if (st.mode === 'drawVehPath') {
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (gp && st.vehRoutePts.length) {
+      const sp = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      const last = st.vehRoutePts[st.vehRoutePts.length - 1];
+      const nextPt = e.altKey ? sp : applyOrthoPoint(last, sp);
+      const veh = store.factory.parts.find(x => x.id === st.vehRouteId);
+      scene3d.setRouteDraftOverlay([...st.vehRoutePts, nextPt], store.getLevelElevationMm(veh?.levelId || store.activeLevelId));
+    }
+    return;
+  }
+
+  if (st.mode === 'drawVehPath') {
+    return;
+  }
+
+  if (st.mode === 'zoomWin' && st.zoomStart) {
+    const x = Math.min(st.zoomStart.sx, e.clientX);
+    const y = Math.min(st.zoomStart.sy, e.clientY);
+    const w = Math.abs(e.clientX - st.zoomStart.sx);
+    const h = Math.abs(e.clientY - st.zoomStart.sy);
+    zoomMarquee.style.left = `${x}px`;
+    zoomMarquee.style.top = `${y}px`;
+    zoomMarquee.style.width = `${w}px`;
+    zoomMarquee.style.height = `${h}px`;
+    return;
+  }
+
+  if (st.mode === 'drawRect' && st.rectStart) {
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (gp) {
+      const snapStep = buildTool === 'zone_5s' ? 250 : 500;
+      const useAnch = (buildTool === 'slab' || buildTool === 'room');
+      const anch = useAnch ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
+      const p2 = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) };
+      updateRectPreview3D(st.rectStart, p2, e.altKey);
+      if (anch?.fromLower) {
+        hint(`🧲 ${t('snap_lower_wall_anchor')}`);
+      }
+    }
+    return;
+  }
+
+  if (st.mode === 'dragConvEnd' && st.convEndDrag) {
+    const cd = st.convEndDrag;
+    const hostConv = store.factory.parts.find(p => p.id === cd.partId);
+    if (!hostConv) return;
+    const visElev = store.getLevelElevationMm(cd.orig.levelId || 'lv-1');
+    const gp = groundPointAt(e.clientX, e.clientY);
+    const liveRay = scene3d.raycaster?.ray || null;
+    const elevHit = intersectRayAtElevMm(liveRay, visElev + (cd.orig.z || 0) + (cd.orig.h || 800));
+    const pt = elevHit || gp;
+    if (!pt) return;
+
+    const rad = degToRad(cd.orig.rotDeg || 0);
+    const ux = Math.cos(rad);
+    const uy = Math.sin(rad);
+    const origHalfL = (cd.orig.l || 1000) * 0.5;
+    const fixedEndU = -cd.endSign * origHalfL; // Đầu đối diện giữ cố định!
+
+    let newEndU = (pt.x - cd.orig.x) * ux + (pt.y - cd.orig.y) * uy;
+    let snapGuide = [];
+    let snapLabel = '';
+    if (!e.altKey) {
+      const snapHit = findConveyorEndSnap(cd.orig, cd.endSign, pt, store.factory.parts || [], new Set([hostConv.id]), 340);
+      if (snapHit) {
+        newEndU = snapHit.u;
+        snapGuide = [snapHit.guide];
+        snapLabel = `🧲 Hít mép "${snapHit.targetName}"`;
+      } else {
+        // Bắt bước lưới 50mm cho gọn
+        const rawSpan = Math.abs(newEndU - fixedEndU);
+        const snappedSpan = Math.max(450, Math.min(40000, snapToGrid(rawSpan, 50)));
+        newEndU = fixedEndU + cd.endSign * snappedSpan;
+      }
+    }
+
+    const signedSpan = (newEndU - fixedEndU) * cd.endSign;
+    const clampedLen = Math.max(450, Math.min(40000, Math.round(signedSpan)));
+    const finalEndU = fixedEndU + cd.endSign * clampedLen;
+    const midU = (fixedEndU + finalEndU) * 0.5;
+    const newX = Math.round(cd.orig.x + midU * ux);
+    const newY = Math.round(cd.orig.y + midU * uy);
+
+    scene3d.setAlignmentGuides(snapGuide, visElev + (cd.orig.z || 0) + (cd.orig.h || 800));
+    store.updatePart(hostConv.id, { x: newX, y: newY, l: clampedLen }, false);
+    const dimElev = visElev + (cd.orig.z || 0) + (cd.orig.h || 800);
+    const aX = cd.orig.x + fixedEndU * ux, aY = cd.orig.y + fixedEndU * uy;
+    const bX = cd.orig.x + finalEndU * ux, bY = cd.orig.y + finalEndU * uy;
+    renderCadDimensions({
+      lines: [{
+        ax: aX, ay: aY, bx: bX, by: bY,
+        elevMm: dimElev, offsetMm: (cd.orig.w || 600) * 0.5 + 240,
+        color: 0x0ea5e9, text: `${t('dim_l')}: ${fmtM(clampedLen)} m`
+      }],
+      cursorHud: { x: e.clientX, y: e.clientY, text: `${t('dim_l')}: ${fmtM(clampedLen)} m`, sub: `${t('dim_w')}: ${fmtM(cd.orig.w || 600)} m` }
+    });
+    hint(snapLabel
+      ? `${snapLabel} · Dài ${fmtM(clampedLen)}m`
+      : `↔ Kéo giãn "${hostConv.name}": ${fmtM(clampedLen)}m (Giữ Alt: kéo tự do)`);
+    return;
+  }
+
+  if (st.mode === 'dragRailDevice' && st.railDrag) {
+    const gpGround = groundPointAt(e.clientX, e.clientY);
+    const hostConv = store.factory.parts.find(p => p.id === st.railDrag.partId);
+    if (!gpGround || !hostConv) return;
+    const visElev = store.getLevelElevationMm(hostConv.levelId || store.activeLevelId);
+    const dragElevMm = visElev + (hostConv.z || 0) + (hostConv.h || 800) + Math.round((st.railDrag.elevOffsetM || 0) * 1000);
+    const elevPt = scene3d.raycaster?.ray ? intersectRayAtElevMm(scene3d.raycaster.ray, dragElevMm) : null;
+    const gp = elevPt || gpGround;
+    const local = worldToPartLocal2D(hostConv, gp.x, gp.y);
+    const spanMm = Math.max(200, (hostConv.l || 1000) - 120);
+    const rawFrac = (local.lx + spanMm * 0.5) / spanMm + (st.railDrag.fracOffset || 0);
+    const clampedFrac = Math.max(0.05, Math.min(0.95, Math.round(rawFrac * 200) / 200));
+    const isRet = hostConv.assetId === 'CNV_JIG_RETURN_01' || Boolean(hostConv.traits?.is_return_conveyor);
+    const nextAcc = normalizeAccessories(hostConv.accessories, isRet);
+
+    if (st.railDrag.isMountedAcc) {
+      const targetItem = (nextAcc.mountedItems || []).find(m => m.id === st.railDrag.deviceId);
+      if (targetItem) {
+        targetItem.posFrac = clampedFrac;
+        const meta = MOUNTED_ACC_BY_ID[targetItem.kind];
+        if (meta?.sided && Math.abs(local.lz) > 130) {
+          targetItem.side = local.lz < 0 ? 'left' : 'right';
+        }
+        store.updatePart(hostConv.id, { accessories: nextAcc }, false);
+        scene3d.setHoveredRailDevice?.(st.railDrag);
+        const posM = ((clampedFrac * (hostConv.l || 1000)) * 0.001).toFixed(2);
+        const pct = Math.round(clampedFrac * 100);
+        st.railDrag.lastPosM = posM;
+        st.railDrag.lastPct = pct;
+        const sideTxt = meta?.sided ? ` · Mặt ${targetItem.side === 'left' ? 'Trái' : 'Phải'}` : '';
+        hint(`↔ "${meta?.shortName || 'Phụ kiện'}" · vị trí ${posM}m (${pct}%)${sideTxt}`);
+      }
+    } else {
+      const targetDev = (nextAcc.railDevices || []).find(d => d.id === st.railDrag.deviceId);
+      if (targetDev) {
+        targetDev.posFrac = clampedFrac;
+        if (Math.abs(local.lz) > 80) targetDev.side = local.lz < 0 ? 'left' : 'right';
+        store.updatePart(hostConv.id, { accessories: nextAcc }, false);
+        scene3d.setHoveredRailDevice?.(st.railDrag);
+        const posM = ((clampedFrac * (hostConv.l || 1000)) * 0.001).toFixed(2);
+        const pct = Math.round(clampedFrac * 100);
+        st.railDrag.lastPosM = posM;
+        st.railDrag.lastPct = pct;
+        const devLabel = RAIL_DEVICE_BY_ID[targetDev.kind]?.shortName || 'Cảm biến';
+        hint(`↔ "${devLabel}" · vị trí ${posM}m (${pct}%) · Mặt ${targetDev.side === 'left' ? 'Trái' : 'Phải'}`);
+      }
+    }
+    return;
+  }
+
+  if (st.mode === 'resizeStruct' && st.structResize) {
+    const r = st.structResize;
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (!gp) return;
+    const visElev = store.getLevelElevationMm(store.activeLevelId);
+    const lvId = store.activeLevelId || 'lv-1';
+
+    if (r.kind === 'slab') {
+      const slab = (store.factory.slabs || []).find(s => s.id === r.id);
+      if (!slab) return;
+      const sibs = (store.factory.slabs || []).filter(s => s.id !== slab.id && (s.levelId || 'lv-1') === lvId);
+      const lowerAnchorRects = (store.getStructuralAnchorsForLevel?.(lvId)?.rects || []).filter(nb => nb.fromLower);
+      const res = resizeRectByHandle(r.orig, r.handle, gp, 500, 500, [...sibs, ...lowerAnchorRects], e.altKey);
+      scene3d.setAlignmentGuides(res.guides, visElev);
+      store.updateSlab(slab.id, { x: res.x, y: res.y, w: res.w, d: res.d }, false);
+      showRectCadDimensions(res.x, res.y, res.w, res.d, visElev, 0x0ea5e9, '');
+      hint(`↔ Kéo mở rộng sàn "${slab.name}": ${fmtM(res.w)} × ${fmtM(res.d)} m (Giữ Alt: bước 5cm)`);
+    } else if (r.kind === 'marking') {
+      const fm = (store.factory.floorMarkings || []).find(m => m.id === r.id);
+      if (!fm) return;
+      const sibs = (store.factory.floorMarkings || []).filter(m => m.id !== fm.id && (m.levelId || 'lv-1') === lvId);
+      const res = resizeRectByHandle(r.orig, r.handle, gp, 250, 250, sibs, e.altKey);
+      scene3d.setAlignmentGuides(res.guides, visElev);
+      store.updateFloorMarking(fm.id, { x: res.x, y: res.y, w: res.w, d: res.d }, false);
+      showRectCadDimensions(res.x, res.y, res.w, res.d, visElev, 0xf59e0b, 'accent');
+      hint(`↔ Kéo mở rộng vạch "${fm.name}": ${fmtM(res.w)} × ${fmtM(res.d)} m (Giữ Alt: bước 5cm)`);
+    } else if (r.kind === 'path') {
+      const pathObj = (store.factory.paths || []).find(p => p.id === r.id);
+      if (!pathObj || !Array.isArray(pathObj.points) || !pathObj.points[r.vertexIndex]) return;
+      let pt;
+      if (e.altKey) {
+        scene3d.setActiveSnapAnchorHighlight?.(null);
+        pt = { x: Math.round(gp.x / 50) * 50, y: Math.round(gp.y / 50) * 50 };
+      } else if (pathObj.kind === 'wall') {
+        const anch = snapBuildPointToAnchors(gp, 250, false);
+        pt = { x: anch.x, y: anch.y };
+      } else {
+        pt = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      }
+      const guides = [];
+      if (!e.altKey) {
+        for (const adjIdx of [r.vertexIndex - 1, r.vertexIndex + 1]) {
+          const adj = pathObj.points[adjIdx];
+          if (!adj) continue;
+          if (Math.abs(pt.x - adj.x) <= 200) {
+            pt.x = adj.x;
+            guides.push({ x1: adj.x, y1: adj.y, x2: pt.x, y2: pt.y, kind: 'align' });
+          }
+          if (Math.abs(pt.y - adj.y) <= 200) {
+            pt.y = adj.y;
+            guides.push({ x1: adj.x, y1: adj.y, x2: pt.x, y2: pt.y, kind: 'align' });
+          }
+        }
+        if (r.vertexIndex === 0 || r.vertexIndex === pathObj.points.length - 1) {
+          pt = snapPathEndpointToExisting(pt, pathObj.kind, pathObj.id, 260);
+        }
+      }
+      scene3d.setAlignmentGuides(guides, visElev);
+      pathObj.points[r.vertexIndex] = pt;
+      store.emit('geometry');
+      hint(`↔ Kéo chỉnh đỉnh ${pathObj.kind === 'wall' ? 'tường' : 'lối đi vạch vàng'} (Giữ Alt: tự do)`);
+    }
+    return;
+  }
+
+  if ((st.mode === 'pressStruct' || st.mode === 'moveStruct') && st.structDrag) {
+    const d = st.structDrag;
+    if (st.mode === 'pressStruct') {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) <= DRAG_THRESHOLD_PX) return;
+      scene3d.setDeferRebuild?.(true);
+      store.snapshot();
+      st.mode = 'moveStruct';
+      d.moved = true;
+    }
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (!gp) return;
+    const step = d.kind === 'slab' ? 500 : 250;
+    const dx = snapToGrid(gp.x - d.gpStart.x, step);
+    const dy = snapToGrid(gp.y - d.gpStart.y, step);
+    const visElev = store.getLevelElevationMm(store.activeLevelId);
+
+    if (d.kind === 'marking') {
+      const fm = (store.factory.floorMarkings || []).find(m => m.id === d.id);
+      if (!fm) return;
+      let nx = d.origX + dx;
+      let ny = d.origY + dy;
+      if (!e.altKey) {
+        const snapped = store.snapRectToNeighbors({ ...fm, x: nx, y: ny }, 'marking', fm.id, 240);
+        nx = snapped.x;
+        ny = snapped.y;
+        scene3d.setAlignmentGuides(snapped.guides, visElev);
+        hint(snapped.willMerge
+          ? '🧲 Sát mép ô vạch cùng loại — Thả chuột để tự GỘP chung! (Giữ Alt để không gộp)'
+          : `Kéo dời "${fm.name}" (${fmtM(fm.w)}×${fmtM(fm.d)}m)`);
+      } else {
+        scene3d.setAlignmentGuides([]);
+      }
+      store.updateFloorMarking(fm.id, { x: nx, y: ny }, false);
+      showRectCadDimensions(nx, ny, fm.w, fm.d, visElev, 0xf59e0b, 'accent');
+    } else if (d.kind === 'slab') {
+      const slab = (store.factory.slabs || []).find(s => s.id === d.id);
+      if (!slab) return;
+      let nx = d.origX + dx;
+      let ny = d.origY + dy;
+      if (!e.altKey) {
+        const snapped = store.snapRectToNeighbors({ ...slab, x: nx, y: ny }, 'slab', slab.id, 260);
+        nx = snapped.x;
+        ny = snapped.y;
+        scene3d.setAlignmentGuides(snapped.guides, visElev);
+        hint(snapped.willMerge
+          ? '🧲 Sát mép tấm sàn cùng loại — Thả chuột để tự GỘP chung! (Giữ Alt để không gộp)'
+          : `Kéo dời "${slab.name}" (${fmtM(slab.w)}×${fmtM(slab.d)}m)`);
+      } else {
+        scene3d.setAlignmentGuides([]);
+      }
+      store.updateSlab(slab.id, { x: nx, y: ny }, false);
+      showRectCadDimensions(nx, ny, slab.w, slab.d, visElev, 0x0ea5e9, '');
+    } else if (d.kind === 'path') {
+      const pathObj = (store.factory.paths || []).find(p => p.id === d.id);
+      if (!pathObj || !d.origPts?.length) return;
+      let nextPts = d.origPts.map(pt => ({ x: pt.x + dx, y: pt.y + dy }));
+      if (!e.altKey && nextPts.length >= 2) {
+        const s0 = snapPathEndpointToExisting(nextPts[0], pathObj.kind, pathObj.id, 260);
+        const sEnd = snapPathEndpointToExisting(nextPts[nextPts.length - 1], pathObj.kind, pathObj.id, 260);
+        let shiftX = 0, shiftY = 0, snappedEp = null;
+        if (s0.x !== nextPts[0].x || s0.y !== nextPts[0].y) {
+          shiftX = s0.x - nextPts[0].x;
+          shiftY = s0.y - nextPts[0].y;
+          snappedEp = s0;
+        } else if (sEnd.x !== nextPts[nextPts.length - 1].x || sEnd.y !== nextPts[nextPts.length - 1].y) {
+          shiftX = sEnd.x - nextPts[nextPts.length - 1].x;
+          shiftY = sEnd.y - nextPts[nextPts.length - 1].y;
+          snappedEp = sEnd;
+        }
+        if (snappedEp) {
+          nextPts = nextPts.map(pt => ({ x: pt.x + shiftX, y: pt.y + shiftY }));
+          hint('🧲 Đã hít đầu mút — Thả chuột để tự nối gộp!');
+        } else {
+          hint(pathObj.kind === 'wall' ? 'Đang kéo dời đoạn tường' : 'Đang kéo dời lối đi vạch vàng');
+        }
+      }
+      pathObj.points = nextPts;
+      store.emit('geometry');
+    }
+    return;
+  }
+
+  if (isBuildToolActive() && (buildTool === 'wall' || buildTool === 'aisle_5s') && st.wallPts.length) {
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (gp) {
+      const last = st.wallPts[st.wallPts.length - 1];
+      const anch = buildTool === 'wall' ? snapBuildPointToAnchors(gp, 250, e.altKey) : null;
+      const raw = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      const curr = (e.altKey || anch?.snapped) ? raw : applyOrthoPoint(last, raw);
+      st._wallHoverPt = curr;
+      const lenMm = Math.round(Math.hypot(curr.x - last.x, curr.y - last.y));
+      const guides = [];
+      for (let i = 0; i < st.wallPts.length - 1; i++) {
+        guides.push({ x1: st.wallPts[i].x, y1: st.wallPts[i].y, x2: st.wallPts[i + 1].x, y2: st.wallPts[i + 1].y, kind: 'spacing' });
+      }
+      guides.push({ x1: last.x, y1: last.y, x2: curr.x, y2: curr.y, kind: 'align' });
+      const visWallElev = store.getLevelElevationMm(store.activeLevelId);
+      scene3d.setAlignmentGuides(guides, visWallElev);
+      const deg = Math.round(((Math.atan2(curr.y - last.y, curr.x - last.x) * 180 / Math.PI) + 360) % 180);
+      const dimValTxt = st.wallLengthTyped ? `${st.wallLengthTyped} m ↵` : `${fmtM(lenMm)} m`;
+      renderCadDimensions({
+        lines: [{
+          ax: last.x, ay: last.y, bx: curr.x, by: curr.y,
+          elevMm: visWallElev, offsetMm: 280,
+          color: buildTool === 'aisle_5s' ? 0xf59e0b : 0x0ea5e9,
+          badgeClass: st.wallLengthTyped || buildTool === 'aisle_5s' ? 'accent' : '',
+          text: `${t('dim_l')}: ${dimValTxt} · ${deg}°`
+        }],
+        cursorHud: { x: e.clientX, y: e.clientY, text: `${t('dim_l')}: ${dimValTxt}`, sub: `${deg}°` }
+      });
+      const kindLbl = buildTool === 'aisle_5s' ? 'Đoạn lối đi vàng' : 'Đoạn tường';
+      const anchStr = anch?.fromLower ? ` · 🧲 ${t('snap_lower_wall_anchor')}` : '';
+      const typedStr = st.wallLengthTyped ? ` [Đang gõ: ${st.wallLengthTyped}m + Enter]` : ' (Có thể gõ số mét + Enter)';
+      hint(`╱ ${kindLbl}: ${fmtM(lenMm)} m${anchStr}${typedStr} • Chuột phải để kết thúc`);
+    }
+    return;
+  }
+
+  if (st.mode === 'marqueeSelect' && st.marqueeStart) {
+    updateSelMarqueeBox(e.clientX, e.clientY);
+    return;
+  }
+
+  if (st.press && !st.press.partId && Math.hypot(e.clientX - st.press.x, e.clientY - st.press.y) > DRAG_THRESHOLD_PX) {
+    clearTimeout(st.holdTimer);
+  }
+
+  if (st.mode === 'pressPart' && st.press) {
+    // Khi giữ Shift/Ctrl click chọn gom từng đối tượng, không lỡ kích hoạt kéo dời khi tay hơi rung!
+    if (st.press.multiClick) return;
+    if (Math.hypot(e.clientX - st.press.x, e.clientY - st.press.y) > DRAG_THRESHOLD_PX) {
+      clearTimeout(st.holdTimer);
+      const part = store.factory.parts.find(p => p.id === st.press.partId);
+      if (part && part.lineId === 'line-struct') {
+        toast('Cột kết cấu mẫu được khóa cố định', true);
+        st.mode = 'idle';
+        st.press = null;
+        return;
+      }
+      if (part) beginMove(part, st.press.x, st.press.y);
+    }
+    return;
+  }
+
+  if (st.mode === 'movePart' && st.tpl) {
+    const exclude = new Set([st.movingId, ...st.stackedFollowers.map(f => f.id)]);
+    updateCandidate(e.clientX, e.clientY, st.tpl, exclude, e.altKey);
+    return;
+  }
+
+  if (st.mode === 'placing' && st.tpl) {
+    if (e.target === canvas) updateCandidate(e.clientX, e.clientY, st.tpl, new Set(), e.altKey);
+    return;
+  }
+
+  if (st.mode === 'idle' && e.target === canvas && !e.buttons && (workspaceMode === 'furnish' || workspaceMode === 'sim')) {
+    _idleHoverEvt = { clientX: e.clientX, clientY: e.clientY, altKey: Boolean(e.altKey) };
+    if (_idleHoverRaf) return;
+    _idleHoverRaf = requestAnimationFrame(() => {
+      _idleHoverRaf = null;
+      const ev = _idleHoverEvt;
+      if (!ev || st.mode !== 'idle' || store.floorPickerOpen) return;
+      const hx = ev.clientX, hy = ev.clientY;
+      const isFurnish = workspaceMode === 'furnish';
+      const sh = (isFurnish && isBuildToolActive()) ? structHandleAtPointer(hx, hy) : null;
+      const hoverConvEnd = (isFurnish && !sh && !isBuildToolActive()) ? scene3d.pickConvEndHandleAt?.(hx, hy) : null;
+      const hoverRail = (isFurnish && !sh && !hoverConvEnd && !isBuildToolActive()) ? scene3d.pickRailDeviceAt?.(hx, hy) : null;
+      const hoverRoute = (!sh && !hoverConvEnd && !hoverRail && !isBuildToolActive()) ? scene3d.pickRouteAt?.(hx, hy) : null;
+
+      if (isFurnish && isBuildToolActive() && (buildTool === 'slab' || buildTool === 'room' || buildTool === 'wall') && !sh) {
+        const gpPreview = groundPointAt(hx, hy);
+        if (gpPreview) {
+          const anchPrev = snapBuildPointToAnchors(gpPreview, buildTool === 'wall' ? 250 : 500, ev.altKey);
+          if (anchPrev?.fromLower) {
+            hint(`🧲 ${t('snap_lower_wall_anchor')}`);
+          }
+        }
+      }
+
+      if (sh) {
+        canvas.style.cursor = cursorForStructHandle(sh);
+      } else if (hoverConvEnd) {
+        canvas.style.cursor = 'ew-resize';
+      } else if (hoverRail) {
+        canvas.style.cursor = 'ew-resize';
+        scene3d.setHoveredRailDevice?.(hoverRail);
+        const hostConv = store.factory.parts.find(p => p.id === hoverRail.partId);
+        const devLabel = hoverRail.isMountedAcc
+          ? (MOUNTED_ACC_BY_ID[hoverRail.kind]?.shortName || 'Phụ kiện')
+          : (RAIL_DEVICE_BY_ID[hoverRail.kind]?.shortName || 'Cảm biến');
+        if (hostConv) {
+          const isRetHost = hostConv.assetId === 'CNV_JIG_RETURN_01' || Boolean(hostConv.traits?.is_return_conveyor);
+          const curAcc = normalizeAccessories(hostConv.accessories, isRetHost);
+          const curItem = hoverRail.isMountedAcc
+            ? (curAcc.mountedItems || []).find(m => m.id === hoverRail.deviceId)
+            : (curAcc.railDevices || []).find(d => d.id === hoverRail.deviceId);
+          const frac = Number(curItem?.posFrac ?? 0.5);
+          const posM = ((frac * (hostConv.l || 1000)) * 0.001).toFixed(2);
+          const sideTxt = hoverRail.sided !== false && curItem?.side
+            ? ` · Mặt ${curItem.side === 'left' ? 'Trái' : 'Phải'}`
+            : '';
+          hint(`↔ Kéo trượt "${devLabel}" dọc băng tải · ${posM}m (${Math.round(frac * 100)}%)${sideTxt}`);
+        } else {
+          hint(`↔ Kéo trượt "${devLabel}" dọc băng tải`);
+        }
+        st.hoverRailActive = true;
+      } else if (hoverRoute) {
+        canvas.style.cursor = 'pointer';
+        scene3d.setHoveredRoute?.(hoverRoute);
+        hint(`✕ ${t('route_dblclick_del_hint')}`);
+        st.hoverRouteActive = true;
+      } else if (!isBuildToolActive() && partAtPointer(hx, hy)) {
+        canvas.style.cursor = 'grab';
+      } else if (
+        isFurnish && buildTool === 'edit_slab' && (
+          markingAtPointer(hx, hy) ||
+          aisleAtPointer(hx, hy) ||
+          wallAtPointer(hx, hy) ||
+          slabAtPointer(hx, hy)
+        )
+      ) {
+        canvas.style.cursor = 'move';
+      } else {
+        canvas.style.cursor = (isFurnish && isBuildToolActive()) ? 'crosshair' : 'default';
+      }
+
+      if (!hoverRail && st.hoverRailActive) {
+        st.hoverRailActive = false;
+        scene3d.setHoveredRailDevice?.(null);
+        if (!hoverRoute) hint(null);
+      }
+      if (!hoverRoute && st.hoverRouteActive) {
+        st.hoverRouteActive = false;
+        scene3d.setHoveredRoute?.(null);
+        if (!hoverRail) hint(null);
+      }
+    });
+  } else {
+    if (st.hoverRailActive && st.mode === 'idle') {
+      st.hoverRailActive = false;
+      scene3d.setHoveredRailDevice?.(null);
+      hint(null);
+    }
+    if (st.hoverRouteActive && st.mode === 'idle') {
+      st.hoverRouteActive = false;
+      scene3d.setHoveredRoute?.(null);
+      hint(null);
+    }
+  }
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (!ready) return;
+  clearTimeout(st.holdTimer);
+  scene3d.controls.enabled = true;
+  scene3d.setDeferRebuild?.(false);
+
+  if (store.floorPickerOpen) {
+    const fpStart = floorPickerClickStart;
+    floorPickerClickStart = null;
+    if (fpStart && e.button === 0 && e.target === canvas && Math.hypot(e.clientX - fpStart.x, e.clientY - fpStart.y) <= 6) {
+      const fpHit = scene3d.floorPickerAtPointer?.(e.clientX, e.clientY);
+      if (fpHit?.kind === 'add_level') {
+        store.explodeProgress = 1;
+        const lv = store.addCoaxialLevel({ activateNow: false });
+        store.explodeProgress = 1;
+        store.emit('visibility');
+        renderLevelsBar();
+        scene3d.flyToFloorStackOverview?.(400);
+        toast(t('lv_added_toast', { name: localizeLevelName(lv.name), elev: fmtM(lv.elevation) }));
+      } else if (fpHit?.kind === 'level') {
+        closeFloorStackPicker3D(fpHit.levelId);
+      }
+    }
+    return;
+  }
+
+  if (e.button === 2 && st.rclick) {
+    const rc = st.rclick;
+    st.rclick = null;
+    if (Math.hypot(e.clientX - rc.x, e.clientY - rc.y) < 5 && e.target === canvas && st.mode === 'idle') {
+      const hitPart = partAtPointer(e.clientX, e.clientY);
+      if (hitPart) {
+        closeTrayContext();
+        lastPickAnchor = { x: e.clientX, y: e.clientY };
+        suppressSelToolbarOnce = true;
+        store.selectedIds = new Set([hitPart.id]);
+        store.emit('selection');
+        openAccPanelAt(hitPart, e.clientX, e.clientY);
+      } else {
+        accPanel.classList.add('hidden');
+        openTrayContextAt(e.clientX, e.clientY);
+      }
+      return;
+    }
+  }
+
+  if (st.mode === 'marqueeSelect' && st.marqueeStart) {
+    const ms = st.marqueeStart;
+    st.marqueeStart = null;
+    st.mode = 'idle';
+    if (selMarquee) selMarquee.classList.add('hidden');
+    hint(null);
+    if (Math.hypot(e.clientX - ms.sx, e.clientY - ms.sy) > 10) {
+      lastPickAnchor = { x: e.clientX, y: e.clientY };
+      commitMarqueeSelection(ms.sx, ms.sy, e.clientX, e.clientY, e.shiftKey);
+    }
+    st.press = null;
+    return;
+  }
+
+  if (st.mode === 'drawVehPath') {
+    const gp = groundPointAt(e.clientX, e.clientY);
+    if (gp && st.vehRoutePts.length) {
+      const sp = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      const last = st.vehRoutePts[st.vehRoutePts.length - 1];
+      const nextPt = e.altKey ? sp : applyOrthoPoint(last, sp);
+      const veh = store.factory.parts.find(x => x.id === st.vehRouteId);
+      scene3d.setRouteDraftOverlay([...st.vehRoutePts, nextPt], store.getLevelElevationMm(veh?.levelId || store.activeLevelId));
+    }
+    return;
+  }
+
+  if (st.mode === 'drawVehPath') {
+    return;
+  }
+
+  if (st.mode === 'zoomWin' && st.zoomStart) {
+    zoomMarquee.classList.add('hidden');
+    const s = st.zoomStart;
+    st.zoomStart = null;
+    st.mode = 'idle';
+    hint(null);
+    if (Math.hypot(e.clientX - s.sx, e.clientY - s.sy) > 16) {
+      applyZoomWindow(s.sx, s.sy, e.clientX, e.clientY);
+    } else {
+      scene3d.frameVisibleOrSelected(false, false);
+    }
+    return;
+  }
+
+  if (st.mode === 'drawRect' && st.rectStart) {
+    const gp = groundPointAt(e.clientX, e.clientY);
+    const start = st.rectStart;
+    const snapStep = buildTool === 'zone_5s' ? 250 : 500;
+    const useAnch = (buildTool === 'slab' || buildTool === 'room');
+    const anch = (gp && useAnch) ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
+    const endPt = gp
+      ? (anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) })
+      : null;
+    clearBuildDrafts();
+    st.mode = 'idle';
+    if (endPt) {
+      commitSlabOrRoom(start, endPt, e.altKey);
+    }
+    setBuildTool(buildTool);
+    return;
+  }
+
+  if (st.mode === 'dragConvEnd' && st.convEndDrag) {
+    const hostConv = store.factory.parts.find(p => p.id === st.convEndDrag.partId);
+    st.convEndDrag = null;
+    st.mode = 'idle';
+    scene3d.controls.enabled = true;
+    scene3d.setAlignmentGuides([]);
+    clearCadDimensions();
+    hint(null);
+    if (workspaceMode === 'sim') {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics());
+    }
+    if (hostConv) {
+      updateSelToolbar();
+      toast(`✓ Đã chỉnh chiều dài "${hostConv.name}": ${fmtM(hostConv.l)}m`);
+    }
+    return;
+  }
+
+  if (st.mode === 'dragRailDevice' && st.railDrag) {
+    const rd = st.railDrag;
+    const hostConv = store.factory.parts.find(p => p.id === rd.partId);
+    st.railDrag = null;
+    st.mode = 'idle';
+    scene3d.controls.enabled = true;
+    scene3d.setHoveredRailDevice?.(null);
+    hint(null);
+    if (hostConv && !accPanel.classList.contains('hidden')) {
+      renderAccPanel(hostConv);
+    }
+    toast(`✓ Đã trượt "${rd.label || 'Phụ kiện'}" tới vị trí ${rd.lastPosM || '0.00'}m (${rd.lastPct ?? 50}%)`);
+    return;
+  }
+
+  if (st.mode === 'resizeStruct' && st.structResize) {
+    const r = st.structResize;
+    st.structResize = null;
+    st.mode = 'idle';
+    scene3d.setAlignmentGuides([]);
+    scene3d.setActiveSnapAnchorHighlight?.(null);
+    clearCadDimensions();
+    hint(null);
+    if (r.kind === 'marking') {
+      if (!e.altKey) {
+        const n = store.mergeFloorMarkingWithNeighbors(r.id, false, false);
+        const fm = (store.factory.floorMarkings || []).find(m => m.id === r.id);
+        syncBuildBarTo5s(fm, null);
+        if (n > 0 && fm) toast(`🧲 Đã gộp chung vào ${fm.name} (${fmtM(fm.w)}×${fmtM(fm.d)}m)`);
+      } else {
+        const fm = (store.factory.floorMarkings || []).find(m => m.id === r.id);
+        syncBuildBarTo5s(fm, null);
+      }
+    } else if (r.kind === 'slab') {
+      if (!e.altKey) {
+        const n = store.mergeSlabWithNeighbors(r.id, false, false);
+        const slab = (store.factory.slabs || []).find(s => s.id === r.id);
+        syncBuildBarToSlab(slab);
+        if (n > 0 && slab) toast(`🧲 Đã gộp sàn thành ${slab.name}`);
+      } else {
+        const slab = (store.factory.slabs || []).find(s => s.id === r.id);
+        syncBuildBarToSlab(slab);
+      }
+    } else if (r.kind === 'path') {
+      if (!e.altKey) {
+        const n = store.mergePathWithNeighbors(r.id, 260, false);
+        const pt = (store.factory.paths || []).find(p => p.id === r.id);
+        syncBuildBarTo5s(null, pt);
+        if (n > 0) toast('🧲 Đã nối gộp thành 1 tuyến liền mạch');
+      } else {
+        const pt = (store.factory.paths || []).find(p => p.id === r.id);
+        syncBuildBarTo5s(null, pt);
+      }
+    }
+    return;
+  }
+
+  if (st.mode === 'pressStruct' || st.mode === 'moveStruct') {
+    const d = st.structDrag;
+    st.structDrag = null;
+    st.mode = 'idle';
+    scene3d.setAlignmentGuides([]);
+    scene3d.setActiveSnapAnchorHighlight?.(null);
+    clearCadDimensions();
+    hint(null);
+    if (d && d.moved && !e.altKey) {
+      if (d.kind === 'marking') {
+        const n = store.mergeFloorMarkingWithNeighbors(d.id, false, false);
+        const fm = (store.factory.floorMarkings || []).find(m => m.id === d.id);
+        syncBuildBarTo5s(fm, null);
+        if (n > 0 && fm) toast(`🧲 Đã gộp chung vào ${fm.name} (${fmtM(fm.w)}×${fmtM(fm.d)}m)`);
+      } else if (d.kind === 'slab') {
+        const n = store.mergeSlabWithNeighbors(d.id, false, false);
+        const slab = (store.factory.slabs || []).find(s => s.id === d.id);
+        syncBuildBarToSlab(slab);
+        if (n > 0 && slab) toast(`🧲 Đã gộp sàn thành ${slab.name}`);
+      } else if (d.kind === 'path') {
+        const n = store.mergePathWithNeighbors(d.id, 260, false);
+        const pt = (store.factory.paths || []).find(p => p.id === d.id);
+        syncBuildBarTo5s(null, pt);
+        if (n > 0) toast('🧲 Đã nối gộp thành 1 tuyến liền mạch');
+      }
+    }
+    return;
+  }
+
+  if (st.mode === 'drawWall') {
+    st.mode = 'idle';
+    return;
+  }
+
+  if (st.mode === 'movePart') {
+    endMove(true);
+    return;
+  }
+  if (st.mode === 'pressPart') {
+    st.mode = 'idle';
+    st.press = null;
+    updateSelToolbar();
+    return;
+  }
+  if (st.mode === 'idle' && st.press && !st.press.partId && !st.press.onRoute && e.target === canvas &&
+      Math.hypot(e.clientX - st.press.x, e.clientY - st.press.y) <= DRAG_THRESHOLD_PX) {
+    if (store.selectedIds.size) {
+      store.selectedIds.clear();
+      store.emit('selection');
+    }
+  }
+  st.press = null;
+});
+
+function openArchEditAtPointer(clientX, clientY) {
+  const fm = markingAtPointer(clientX, clientY);
+  if (fm) {
+    lastArchEditAnchor = { x: clientX, y: clientY };
+    store.selectedIds.clear();
+    store.selectedMarkingId = fm.id;
+    store.selectedPathId = null;
+    store.selectedSlabId = null;
+    buildTool = 'edit_slab';
+    syncBuildBarTo5s(fm, null);
+    store.emit('selection');
+    updateSelToolbar();
+    hint(t('editing_arch'));
+    return true;
+  }
+  const aisle = aisleAtPointer(clientX, clientY);
+  const wall = !aisle ? wallAtPointer(clientX, clientY) : null;
+  const hitPath = aisle || wall;
+  if (hitPath) {
+    lastArchEditAnchor = { x: clientX, y: clientY };
+    store.selectedIds.clear();
+    store.selectedPathId = hitPath.id;
+    store.selectedMarkingId = null;
+    store.selectedSlabId = null;
+    buildTool = 'edit_slab';
+    syncBuildBarTo5s(null, hitPath);
+    store.emit('selection');
+    updateSelToolbar();
+    hint(t('editing_arch'));
+    return true;
+  }
+  const slab = slabAtPointer(clientX, clientY);
+  if (slab) {
+    lastArchEditAnchor = { x: clientX, y: clientY };
+    store.selectedIds.clear();
+    store.selectedSlabId = slab.id;
+    store.selectedMarkingId = null;
+    store.selectedPathId = null;
+    buildTool = 'edit_slab';
+    syncBuildBarToSlab(slab);
+    store.emit('selection');
+    updateSelToolbar();
+    hint(t('editing_arch'));
+    return true;
+  }
+  return false;
+}
+
+canvas.addEventListener('dblclick', (e) => {
+  if (!ready) return;
+  if (workspaceMode === 'present') {
+    const part = partAtPointer(e.clientX, e.clientY);
+    if (part) {
+      const span = Math.max(2400, (part.l || 1000) * 2.2, (part.w || 1000) * 2.2);
+      scene3d.flyToStandardView('iso', {
+        minX: part.x - span * 0.5, maxX: part.x + span * 0.5,
+        minY: part.y - span * 0.5, maxY: part.y + span * 0.5,
+        cx: part.x, cy: part.y, cz: (part.z || 0) + (part.h || 900) * 0.45,
+        span, spanX: span, spanY: span
+      }, 420);
+    }
+    return;
+  }
+  if (performance.now() - _last3DRouteDeletedAt < 300) return;
+  if (isBuildToolActive() && (buildTool === 'wall' || buildTool === 'aisle_5s') && st.wallPts.length) {
+    finishWallDraft();
+    return;
+  }
+  if (!isBuildToolActive()) {
+    const rtHit = scene3d.pickRouteAt?.(e.clientX, e.clientY);
+    if (rtHit && delete3DRouteHit(rtHit)) {
+      _last3DRouteDeletedAt = performance.now();
+      return;
+    }
+  }
+  const part = partAtPointer(e.clientX, e.clientY);
+  if (part) {
+    store.selectedIds = new Set([part.id]);
+    store.emit('selection');
+    scene3d.frameVisibleOrSelected(true, false);
+    return;
+  }
+  // Nhấp đúp chuột trái trực tiếp vào Sàn / Tường / Vạch 5S / Lối đi Vàng -> tự động vào chế độ Sửa!
+  if (workspaceMode === 'furnish' && (!buildTool || buildTool === 'edit_slab')) {
+    clearTimeout(st.holdTimer);
+    if (st.mode === 'marqueeSelect') {
+      selMarquee?.classList.add('hidden');
+      st.mode = 'idle';
+      scene3d.controls.enabled = true;
+    }
+    openArchEditAtPointer(e.clientX, e.clientY);
+  }
+});
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ==================== PHÍM TẮT (BAO GỒM PHÍM Z ZOOM CAD & GÕ SỐ ĐO TƯỜNG) ====================
+window.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, textarea, select, [contenteditable]')) return;
+  const k = e.key.toLowerCase();
+
+  if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (workspaceMode !== 'sim' && workspaceMode !== 'present') setWorkspaceMode('sim');
+    if (simEngine.running) {
+      simEngine.pause();
+      toast(t('pause'));
+    } else {
+      simEngine.play();
+      toast(t('play'));
+    }
+    return;
+  }
+
+  // Phím tắt riêng cho Chế độ Trình chiếu: ← / → chuyển chuyền như phát nhạc, W A S D đi bộ 1.65m, Esc thoát!
+  if (workspaceMode === 'present') {
+    if (k === 'escape') {
+      e.preventDefault();
+      if (!document.getElementById('presentInspectCard')?.classList.contains('hidden')) {
+        document.getElementById('presentInspectCard').classList.add('hidden');
+        return;
+      }
+      setWorkspaceMode('furnish');
+      return;
+    }
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      e.preventDefault();
+      stepPresentationTrack(1);
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      stepPresentationTrack(-1);
+      return;
+    }
+    if (presState.camMode === 'walk' && ['w', 'a', 's', 'd', 'shift'].includes(k)) {
+      presState.walkKeys.add(k);
+      return;
+    }
+    // Cho phép dùng phím tắt ViewCube (1/3/7/9/0) trong Trình chiếu nhưng khóa toàn bộ phím sửa thiết kế (Ctrl+Z/R/Delete/Z/I)!
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const viewKeyMap = { '1': 'front', '3': 'right', '7': 'top', '9': 'bottom', '0': 'iso' };
+      if (viewKeyMap[k]) {
+        e.preventDefault();
+        flyViewCubeStandard(viewKeyMap[k]);
+        return;
+      }
+    }
+    return;
+  }
+
+  if (st.mode === 'drawVehPath') {
+    if (e.key === 'Enter') { e.preventDefault(); finishVehRouteDraft(true); return; }
+    if (k === 'escape') { e.preventDefault(); finishVehRouteDraft(false); return; }
+  }
+
+  // Gõ số chiều dài trực tiếp khi đang vẽ tường hoặc lối đi vạch vàng (VD: gõ 8.5 + Enter -> dài đúng 8.5m!)
+  if (isBuildToolActive() && (buildTool === 'wall' || buildTool === 'aisle_5s') && st.wallPts.length > 0) {
+    if (/^[0-9.,]$/.test(e.key)) {
+      st.wallLengthTyped += e.key === ',' ? '.' : e.key;
+      hint(`╱ Nhập chiều dài tường: ${st.wallLengthTyped} m — Bấm Enter để chốt`);
+      return;
+    }
+    if (e.key === 'Backspace' && st.wallLengthTyped) {
+      st.wallLengthTyped = st.wallLengthTyped.slice(0, -1);
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (st.wallLengthTyped && st._wallHoverPt) {
+        const lenMm = Math.round((parseFloat(st.wallLengthTyped) || 0) * 1000);
+        const last = st.wallPts[st.wallPts.length - 1];
+        const dx = st._wallHoverPt.x - last.x;
+        const dy = st._wallHoverPt.y - last.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (lenMm >= 200) {
+          st.wallPts.push({
+            x: Math.round(last.x + (dx / d) * lenMm),
+            y: Math.round(last.y + (dy / d) * lenMm)
+          });
+        }
+        st.wallLengthTyped = '';
+        return;
+      }
+      finishWallDraft();
+      return;
+    }
+  }
+
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); store.undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); store.redo(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); copySelected(); return; }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && k === 'i') {
+    e.preventDefault();
+    toggleLineResourceBoard();
+    return;
+  }
+
+  // Phím Z kiểu AutoCAD: Z -> quét vùng; trong lúc Z bấm E -> Toàn cảnh, bấm S -> Vật chọn!
+  if (k === 'z' && !e.ctrlKey && !e.metaKey) {
+    enterCadZoomMode();
+    return;
+  }
+  if (st.mode === 'zoomWin' && (k === 'e' || k === 'a')) {
+    stopPlacing();
+    scene3d.frameVisibleOrSelected(false, false);
+    toast('🔍 Zoom toàn cảnh (Z → E)');
+    return;
+  }
+  if (st.mode === 'zoomWin' && (k === 's' || k === 'o')) {
+    stopPlacing();
+    if (store.selectedIds.size) {
+      scene3d.frameVisibleOrSelected(true, false);
+      toast('🔍 Zoom vào vật đang chọn (Z → S)');
+    } else {
+      scene3d.frameVisibleOrSelected(false, false);
+    }
+    return;
+  }
+
+  if (k === 'escape') {
+    if (store.floorPickerOpen) {
+      closeFloorStackPicker3D(null);
+      return;
+    }
+    if (!levelBarPop.classList.contains('hidden')) {
+      closeAllMenus();
+      return;
+    }
+    if (popups.closeTopmost()) return;
+    if (st.wallPts.length) { clearBuildDrafts(); setBuildTool(buildTool); return; }
+    if (st.mode === 'zoomWin') { zoomMarquee.classList.add('hidden'); stopPlacing(); return; }
+    if (st.mode === 'movePart') endMove(false);
+    else if (st.mode === 'placing' || st.mode === 'trayDrag') stopPlacing();
+    else if (buildTool) { setBuildTool(null); return; }
+    else if (store.selectedIds.size || store.selectedSlabId || store.selectedMarkingId || store.selectedPathId) {
+      store.selectedIds.clear();
+      store.selectedSlabId = null;
+      store.selectedMarkingId = null;
+      store.selectedPathId = null;
+      syncBuildBarToSlab(null);
+      syncBuildBarVisibility();
+      store.emit('selection');
+    }
+    return;
+  }
+
+  if (k === 't' && !e.ctrlKey && !e.metaKey) {
+    if (st.ghost && st.tpl && (st.mode === 'placing' || st.mode === 'trayDrag' || st.mode === 'movePart')) {
+      e.preventDefault();
+      // Nếu đang trỏ trên xe đẩy/kệ nhiều tầng, lấy số tầng thực tế để cuộn tuần hoàn Tầng 1 -> 2 -> 3
+      let tierCount = 3;
+      const curSup = st.candidate?.supportPartId
+        ? store.factory.parts.find(x => x.id === st.candidate.supportPartId)
+        : null;
+      const curSupSfs = curSup ? getPartSupportSurfaces(curSup) : [];
+      const auxDecksOnCur = curSupSfs.filter(s => s.kind === 'aux_conveyor_deck' && canRestOnWorkSurface(st.tpl, 'aux_conveyor_deck', s, curSup));
+      const hostSup = curSup
+        ? (curSupSfs.some(s => s.kind === 'rack_tier') ? curSup : getMultiTierHostInfo(curSup)?.host)
+        : null;
+      if (auxDecksOnCur.length >= 2) {
+        tierCount = auxDecksOnCur.length;
+        const curIdx = st.candidate?.deckPos === 'lower' ? 1 : 0;
+        st.preferredTierIndex = (curIdx + 1) % tierCount;
+      } else if (hostSup) {
+        const tiers = getPartSupportSurfaces(hostSup).filter(s => s.kind === 'rack_tier' && canRestOnWorkSurface(st.tpl, 'rack_tier', s, hostSup));
+        if (tiers.length >= 2) {
+          tierCount = tiers.length;
+          if (st.preferredTierIndex === null) {
+            const curIdx = tiers.findIndex(s => Math.abs(s.topZ - (st.candidate?.z || 0)) <= 25);
+            st.preferredTierIndex = curIdx >= 0 ? (curIdx + 1) % tierCount : 0;
+          } else {
+            st.preferredTierIndex = (st.preferredTierIndex + 1) % tierCount;
+          }
+        } else {
+          st.preferredTierIndex = ((st.preferredTierIndex ?? -1) + 1);
+        }
+      } else {
+        st.preferredTierIndex = ((st.preferredTierIndex ?? -1) + 1);
+      }
+
+      if (st.lastPointer) {
+        const excl = st.movingId ? new Set([st.movingId, ...st.stackedFollowers.map(f => f.id)]) : new Set();
+        updateCandidate(st.lastPointer.x, st.lastPointer.y, st.tpl, excl, st.lastPointer.altKey);
+      }
+      if (st.candidate?.supportPartId) {
+        const sup = store.factory.parts.find(x => x.id === st.candidate.supportPartId);
+        const matchedTier = sup ? getPartSupportSurfaces(sup).find(s => Math.abs(s.topZ - st.candidate.z) <= 20) : null;
+        if (matchedTier) {
+          toast(`⇅ Đang chọn ${matchedTier.tierLabel} (+${fmtM(st.candidate.z)}m)`);
+        }
+      }
+      return;
+    }
+    if (st.mode === 'idle' && store.selectedIds.size === 1) {
+      if (cycleSelectedPartTier()) {
+        e.preventDefault();
+        return;
+      }
+    }
+  }
+
+  if (k === 'r') {
+    if (st.ghost && (st.mode === 'placing' || st.mode === 'trayDrag' || st.mode === 'movePart')) {
+      st.ghostRot = (st.ghostRot + 90) % 360;
+      if (st.lastPointer && st.tpl) {
+        const excl = st.movingId ? new Set([st.movingId, ...st.stackedFollowers.map(f => f.id)]) : new Set();
+        updateCandidate(st.lastPointer.x, st.lastPointer.y, st.tpl, excl, st.lastPointer.altKey);
+      } else if (st.candidate) {
+        st.candidate.rotDeg = st.ghostRot;
+        st.ghost.rotation.y = -degToRad(st.ghostRot);
+        const cand = { ...st.tpl, ...st.candidate, levelId: store.activeLevelId };
+        const excl = st.movingId ? new Set([st.movingId, ...st.stackedFollowers.map(f => f.id)]) : new Set();
+        st.blockedBy = findBlocker(cand, excl);
+        setGhostValid(!st.blockedBy);
+        scene3d.requestRender();
+      }
+    } else {
+      rotateSelected();
+    }
+    return;
+  }
+
+  if (k === 'delete' || k === 'backspace') {
+    if (workspaceMode !== 'present') deleteSelected();
+    return;
+  }
+
+  // Phím tắt nhanh ViewCube (khi không đang gõ chiều dài tường): 1 Front · 3 Right · 7 Top · 9 Bot · 0 Home
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !isBuildToolActive() && !st.wallPts.length) {
+    const viewKeyMap = { '1': 'front', '3': 'right', '7': 'top', '9': 'bottom', '0': 'iso' };
+    if (viewKeyMap[k]) {
+      e.preventDefault();
+      flyViewCubeStandard(viewKeyMap[k]);
+      return;
+    }
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  const k = e.key.toLowerCase();
+  if (presState.walkKeys.has(k)) presState.walkKeys.delete(k);
+});
+
+// ==================== THANH TRÊN, POPOVER MENU, VÙNG AN TOÀN & MÔ PHỎNG ====================
+const projectMenuPop = document.getElementById('projectMenuPop');
+const optionsMenuPop = document.getElementById('optionsMenuPop');
+const levelBarPop = document.getElementById('levelBar');
+const simLineFilterPop = document.getElementById('simLineFilterPop');
+const langMenuPop = document.getElementById('langMenuPop');
+
+function closeAllMenus() {
+  projectMenuPop.classList.add('hidden');
+  optionsMenuPop.classList.add('hidden');
+  if (!store.floorPickerOpen) {
+    levelBarPop.classList.add('hidden');
+    document.getElementById('btnLevelToggle')?.classList.remove('active');
+  }
+  simLineFilterPop?.classList.add('hidden');
+  langMenuPop?.classList.add('hidden');
+  document.getElementById('cpLineSelectPop')?.classList.add('hidden');
+  document.getElementById('presLinePop')?.classList.add('hidden');
+  document.getElementById('btnLangToggle')?.classList.remove('active');
+  document.getElementById('btnSimLineFilter')?.classList.remove('open');
+}
+
+document.getElementById('btnLangToggle')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!langMenuPop) return;
+  const willOpen = langMenuPop.classList.contains('hidden');
+  closeAllMenus();
+  langMenuPop.classList.toggle('hidden', !willOpen);
+  e.currentTarget.classList.toggle('active', willOpen);
+});
+
+// Chuyển đổi nhanh Giao diện Sáng Kem Sữa (cream) ⇄ Tối Obsidian (dark) + Đồng bộ Ánh sáng 3D
+const THEME_STORAGE_KEY = 'fc_theme';
+function getAppTheme() {
+  const cur = document.documentElement.getAttribute('data-theme');
+  return cur === 'dark' ? 'dark' : 'cream';
+}
+function applyAppTheme(theme, persist = true, showToastMsg = false) {
+  const next = theme === 'dark' ? 'dark' : 'cream';
+  document.documentElement.setAttribute('data-theme', next);
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (_) {}
+  }
+  const btn = document.getElementById('btnThemeToggle');
+  if (btn) {
+    btn.innerHTML = iconSvg(next === 'cream' ? 'moon' : 'sun');
+    btn.title = t('theme_toggle');
+  }
+  document.querySelectorAll('[data-theme-pick]').forEach(el => {
+    el.classList.toggle('active', el.dataset.themePick === next);
+  });
+  if (typeof scene3d !== 'undefined' && scene3d) {
+    scene3d.applyVisualTheme?.(next);
+    if (scene3d.mode === 'three') scene3d.rebuildScene?.();
+  }
+  if (showToastMsg) {
+    toast(next === 'cream' ? `☀️ ${t('theme_cream')}` : `🌙 ${t('theme_dark')}`);
+  }
+}
+
+document.getElementById('btnThemeToggle')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const next = getAppTheme() === 'cream' ? 'dark' : 'cream';
+  applyAppTheme(next, true, true);
+});
+document.querySelectorAll('[data-theme-pick]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyAppTheme(btn.dataset.themePick, true, true);
+  });
+});
+
+document.querySelectorAll('[data-lang-pick]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const code = btn.dataset.langPick;
+    if (!code) return;
+    setLang(code);
+    closeAllMenus();
+    toast(t('toast_lang_changed'));
+  });
+});
+
+document.getElementById('btnProjectMenu').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = projectMenuPop.classList.contains('hidden');
+  closeAllMenus();
+  projectMenuPop.classList.toggle('hidden', !willOpen);
+});
+
+document.getElementById('btnLevelToggle').addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleFloorStackPicker3D();
+});
+
+document.getElementById('btnOptionsMenu').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = optionsMenuPop.classList.contains('hidden');
+  closeAllMenus();
+  optionsMenuPop.classList.toggle('hidden', !willOpen);
+});
+
+const trayDrag = {
+  resetPosition: () => popups.resetPosition('tray'),
+  clampToViewport: () => popups.clampAll()
+};
+
+document.getElementById('btnSimMoreKpi').addEventListener('click', (e) => {
+  const bar = document.getElementById('simBar');
+  const open = bar.classList.toggle('expanded');
+  e.currentTarget.classList.toggle('active', open);
+  const span = e.currentTarget.querySelector('span');
+  if (span) span.textContent = open ? t('less') : t('more');
+});
+
+window.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.menu-anchor')) closeAllMenus();
+});
+
+function syncGraphicsQualityUI() {
+  const btn = document.getElementById('btnGraphicsQuality');
+  if (!btn) return;
+  const tier = store.graphicsQuality || (store.ecoMode ? 'eco' : 'studio');
+  btn.classList.toggle('active', tier !== 'eco');
+  const lbl = tier === 'ultra'
+    ? t('graphics_ultra')
+    : tier === 'eco'
+      ? t('graphics_perf')
+      : t('graphics_studio');
+  btn.innerHTML = `${iconSvg('spark')} <span>${lbl}</span>`;
+}
+
+function syncProductVisualStyleUI() {
+  const btn = document.getElementById('btnProductVisualStyle');
+  if (!btn) return;
+  const stProd = store.productVisualStyle || 'pcb_psu';
+  const lbl = stProd === 'pcb_smt'
+    ? t('prod_visual_smt')
+    : stProd === 'box_finished'
+      ? t('prod_visual_box')
+      : t('prod_visual_psu');
+  btn.classList.toggle('active', stProd !== 'box_finished');
+  btn.innerHTML = `${iconSvg('cpu')} <span>${lbl}</span>`;
+}
+
+document.getElementById('btnGraphicsQuality')?.addEventListener('click', () => {
+  const cur = store.graphicsQuality || (store.ecoMode ? 'eco' : 'studio');
+  const next = cur === 'studio' ? 'ultra' : cur === 'ultra' ? 'eco' : 'studio';
+  store.graphicsQuality = next;
+  store.ecoMode = next === 'eco';
+  try { localStorage.setItem('fc_gfx_quality', next); } catch (_) {}
+  syncGraphicsQualityUI();
+  scene3d.applyGraphicsQuality?.();
+  simEngine?._syncVisuals?.();
+  const msg = next === 'ultra'
+    ? '🎬 Ultra Cinema: Shadow 4K bám vùng · Trần LED phòng sạch tự ẩn · Phản chiếu Studio tối đa'
+    : next === 'studio'
+      ? '✨ Studio: Vật liệu PBR · Bóng đổ bám vùng ×4 · Đèn LED & Andon sống · Bo mạch PCB 3D'
+      : '⚡ Nhẹ (i5): Tắt bóng đổ & linh kiện vi mô để tối ưu mượt cho xưởng 100+ chuyền';
+  toast(msg);
+});
+
+document.getElementById('btnProductVisualStyle')?.addEventListener('click', () => {
+  const cur = store.productVisualStyle || 'pcb_psu';
+  const next = cur === 'pcb_psu' ? 'pcb_smt' : cur === 'pcb_smt' ? 'box_finished' : 'pcb_psu';
+  store.productVisualStyle = next;
+  try { localStorage.setItem('fc_prod_visual', next); } catch (_) {}
+  syncProductVisualStyleUI();
+  simEngine?.setProductVisualStyle?.(next);
+  toast(next === 'pcb_psu' ? '🟢 Hiển thị: Bo mạch nguồn PCB 3D (Biến áp + Tản nhiệt + Tụ)' : next === 'pcb_smt' ? '🟩 Hiển thị: Bo mạch SMT mảnh' : '📦 Hiển thị: Hộp thành phẩm đóng gói');
+});
+
+document.getElementById('btnStudioSnapshot2K')?.addEventListener('click', () => {
+  closeAllMenus();
+  const dataUrl = scene3d.captureHighResStudioPng?.(2560, 1440) || scene3d.captureScreenshotDataUrl?.();
+  if (!dataUrl) return;
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  const slug = String(store.factory.meta?.name || 'factory').toLowerCase().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'factory';
+  a.download = `${slug}-studio-2k.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast('📸 Đã xuất ảnh Studio 2K (2560×1440 PNG) siêu nét!');
+});
+
+syncGraphicsQualityUI();
+syncProductVisualStyleUI();
+
+document.getElementById('btnTogglePorts').addEventListener('click', (e) => {
+  store.showPorts = !store.showPorts;
+  e.currentTarget.classList.toggle('active', store.showPorts);
+  store.emit('visibility');
+  toast(store.showPorts ? '🔌 Đang hiện cổng nối snap_ports 3D' : 'Đã ẩn cổng nối 3D');
+});
+
+document.getElementById('btnTogglePinnedTray')?.addEventListener('click', () => {
+  pinnedTray = !pinnedTray;
+  localStorage.setItem('fc_pinned_tray', pinnedTray ? '1' : '0');
+  syncTrayModeUI();
+  toast(`${t('pin_catalog')}: ${pinnedTray ? 'ON' : 'OFF'}`);
+});
+syncTrayModeUI();
+
+document.getElementById('btnSmartAlign').addEventListener('click', (e) => {
+  store.smartAlign = !store.smartAlign;
+  e.currentTarget.classList.toggle('active', store.smartAlign);
+  toast(store.smartAlign
+    ? 'Đã BẬT Tự động căn thẳng hàng & khoảng cách kiểu Excel/PPTX'
+    : 'Đã TẮT Tự động căn hàng');
+});
+
+function syncWallVisibilityUI() {
+  document.getElementById('btnCutaway')?.classList.toggle('active', Boolean(store.cutawayWalls) && !store.hideWalls);
+  document.getElementById('btnToggleHideWalls')?.classList.toggle('active', Boolean(store.hideWalls));
+  document.getElementById('btnPresWalls')?.classList.toggle('active', Boolean(store.hideWalls));
+}
+
+document.getElementById('btnCutaway').addEventListener('click', () => {
+  if (store.hideWalls) store.hideWalls = false;
+  store.cutawayWalls = !store.cutawayWalls;
+  syncWallVisibilityUI();
+  store.emit('visibility');
+  toast(store.cutawayWalls ? t('toast_walls_low') : t('toast_walls_full'));
+});
+
+document.getElementById('btnToggleHideWalls')?.addEventListener('click', () => {
+  store.hideWalls = !store.hideWalls;
+  syncWallVisibilityUI();
+  store.emit('visibility');
+  toast(store.hideWalls ? t('toast_walls_hidden') : t('toast_walls_shown'));
+});
+
+// ==================== CONTROL PANEL TRUNG TÂM (LINE BALANCE · CHUYỀN · OP · MÁY · XE & KHO) ====================
+const lineResBoardEl = document.getElementById('lineResourceBoard');
+let activeLineResourceScope = 'ALL';
+let activeControlPanelTab = 'balance'; // 'balance' | 'conveyor' | 'op' | 'machine' | 'logistics'
+let cpRailCollapsed = (() => {
+  try { return localStorage.getItem('fc_cp_rail_collapsed') === '1'; } catch (_) { return false; }
+})();
+let _lastCpLiveRenderTs = 0;
+
+function _escRes(s) {
+  return String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+}
+
+function syncCpRailState() {
+  const rail = document.getElementById('cpTabRail');
+  if (rail) rail.classList.toggle('collapsed', cpRailCollapsed);
+  document.querySelectorAll('#cpTabRail .cp-rail-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.cpTab === activeControlPanelTab);
+  });
+}
+
+function buildLineResourceRowsForExport(summary, balance = null) {
+  const rows = [];
+  if (balance && balance.stationCount > 0) {
+    rows.push({
+      group: 'Line Balance',
+      name: `LBE ${balance.lbePct}% · Takt ${balance.taktSec ? balance.taktSec + 's' : '—'}`,
+      qty: `${balance.theoreticalUph} UPH`,
+      detail: balance.bottleneck ? `${t('cp_bottleneck_title')}: ${balance.bottleneck.code} (${balance.bottleneck.ctSec}s)` : ''
+    });
+  }
+  for (const cv of summary.conveyors) {
+    const accParts = [];
+    if (cv.accessories.shelf) accParts.push(`${cv.accessories.shelf} ${getLocalizedAccRow('shelf', true)}`);
+    if (cv.accessories.trough) accParts.push(`${cv.accessories.trough} ${getLocalizedAccRow('trough', true)}`);
+    if (cv.accessories.lamp) accParts.push(`${cv.accessories.lamp} ${getLocalizedAccRow('lamp', true)}`);
+    if (cv.accessories.sop) accParts.push(`${cv.accessories.sop} ${getLocalizedAccRow('sop', true)}`);
+    rows.push({
+      group: t('pres_conveyors'),
+      name: cv.name,
+      qty: cv.isUnitOnly ? t('cp_export_unit_set', { n: cv.count }) : `${cv.totalMeters.toFixed(1)} m`,
+      detail: `${t('cp_export_seg', { n: cv.count })}${accParts.length ? ' · ' + accParts.join(', ') : ''}`
+    });
+  }
+  if (summary.operators.total > 0) {
+    const r = summary.operators.byRole;
+    const roleDesc = [
+      r.input ? `${t('role_input')}: ${r.input}` : null,
+      r.station ? `${t('role_station')}: ${r.station}` : null,
+      r.test ? `${t('role_test')}: ${r.test}` : null,
+      r.output ? `${t('role_output')}: ${r.output}` : null,
+      r.packing ? `${t('role_packing')}: ${r.packing}` : null
+    ].filter(Boolean).join(' · ');
+    rows.push({
+      group: `${t('operators')} (OP)`,
+      name: t('cp_export_total_op'),
+      qty: `${summary.operators.total} OP`,
+      detail: roleDesc
+    });
+  }
+  for (const m of summary.machines) {
+    rows.push({
+      group: t('cp_export_mch_group'),
+      name: m.name,
+      qty: `×${m.count}`,
+      detail: m.roofLabels.length ? `${t('roof_label')}: ${m.roofLabels.join(', ')}` : ''
+    });
+  }
+  for (const w of summary.workstations) {
+    rows.push({ group: t('cp_export_ws_group'), name: w.name, qty: `×${w.count}`, detail: '' });
+  }
+  for (const v of summary.vehicles) {
+    rows.push({ group: t('cp_export_veh_group'), name: v.name, qty: `×${v.count}`, detail: '' });
+  }
+  for (const c of summary.containers) {
+    rows.push({
+      group: t('cp_export_cnt_group'),
+      name: c.name,
+      qty: `×${c.count}`,
+      detail: c.totalCapacity > 0 ? t('cp_export_total_cap', { n: c.totalCapacity }) : ''
+    });
+  }
+  return rows;
+}
+
+function renderCpLineDropdownList(lineTabs) {
+  const tabsEl = document.getElementById('lineResTabs');
+  if (!tabsEl) return;
+  const q = String(document.getElementById('inpCpLineSearch')?.value || '').trim().toLowerCase();
+  const filtered = q
+    ? lineTabs.filter(tb => String(tb.label || '').toLowerCase().includes(q) || String(tb.code || '').toLowerCase().includes(q))
+    : lineTabs;
+  if (!filtered.length) {
+    tabsEl.innerHTML = `<div class="lr-empty" style="padding:10px">${_escRes(t('no_matching_line'))}</div>`;
+    return;
+  }
+  tabsEl.innerHTML = filtered.map(tb => {
+    const uphTag = tb.targetUph > 0 ? ` · ${tb.targetUph}/h` : '';
+    return `
+      <button type="button" class="cp-line-opt${tb.key === activeLineResourceScope ? ' active' : ''}" data-res-scope="${_escRes(tb.key)}">
+        <span>${_escRes(tb.label)}</span>
+        <small>${tb.count}${uphTag}</small>
+      </button>
+    `;
+  }).join('');
+}
+
+function renderLineResourceBoard(simMetrics = null, isLiveTick = false) {
+  if (!lineResBoardEl || lineResBoardEl.classList.contains('hidden')) return;
+  if (isLiveTick) {
+    const activeEl = document.activeElement;
+    if (activeEl && lineResBoardEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName)) {
+      return;
+    }
+    const now = performance.now();
+    if (now - _lastCpLiveRenderTs < 240) return;
+    _lastCpLiveRenderTs = now;
+  }
+
+  const parts = store.factory.parts || [];
+  const markings = store.factory.floorMarkings || [];
+  const summary = computeLineResourceSummary(parts, markings, activeLineResourceScope);
+  if (!summary.lineTabs.some(tb => tb.key === activeLineResourceScope)) {
+    activeLineResourceScope = 'ALL';
+  }
+  const balance = computeLineBalanceData(parts, markings, activeLineResourceScope, summary);
+  const activeTabInfo = summary.lineTabs.find(tb => tb.key === activeLineResourceScope) || summary.lineTabs[0];
+  const metrics = simMetrics || (typeof simEngine !== 'undefined' ? simEngine.getMetrics() : null);
+  const report = metrics?.report || null;
+
+  const isSingleLine = activeLineResourceScope !== 'ALL' && activeLineResourceScope !== '__OUTSIDE__';
+  const titleEl = document.getElementById('lblLineResTitle');
+  if (titleEl) titleEl.textContent = t('control_panel');
+  const subEl = document.getElementById('lblLineResSub');
+  if (subEl) {
+    const uphSub = balance.targetUph > 0 ? ` · UPH ${balance.targetUph} (Takt ${balance.taktSec}s)` : '';
+    subEl.textContent = `${activeTabInfo?.label || t('all_factory')}${uphSub}`;
+  }
+  const selLblEl = document.getElementById('lblCpLineSelect');
+  if (selLblEl) selLblEl.textContent = activeTabInfo?.label || t('all_factory');
+
+  renderCpLineDropdownList(summary.lineTabs);
+  syncCpRailState();
+
+  const setBadge = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setBadge('cpBadgeBalance', balance.stationCount > 0 ? `${Math.round(balance.lbePct)}%` : '—');
+  setBadge('cpBadgeConveyor', `${summary.totals.totalConveyorMeters.toFixed(1)}m`);
+  setBadge('cpBadgeOp', String(summary.totals.totalOperators));
+  setBadge('cpBadgeMachine', String(summary.totals.totalMachines));
+  setBadge('cpBadgeLogistics', String(summary.totals.totalVehicles + summary.totals.totalContainers));
+
+  const heroEl = document.getElementById('lineResHero');
+  if (heroEl) {
+    const lbeClass = balance.stationCount === 0 ? '' : (balance.lbePct >= 85 ? 'ok' : (balance.lbePct >= 70 ? 'accent' : 'warn'));
+    const bnTxt = balance.bottleneck ? `${balance.bottleneck.code} (${balance.bottleneck.ctSec}s)` : '—';
+    const liveUph = metrics?.running || (metrics?.completed > 0) ? `${metrics.throughputPerHour || 0}` : null;
+    const uphDisplay = liveUph !== null ? `${liveUph} / ${balance.theoreticalUph}` : `${balance.theoreticalUph || 0}`;
+    const uphCtrlHtml = isSingleLine
+      ? `<div class="cp-uph-edit-row">
+           <input type="number" id="inpCpTargetUph" class="cp-uph-inp" min="0" max="7200" step="10" value="${balance.targetUph || ''}" placeholder="UPH" title="${_escRes(t('cp_uph_inp_title'))}" />
+           <button type="button" id="btnCpSyncUph" class="cp-sync-uph-btn" title="${_escRes(t('cp_sync_uph_title'))}">↻ Takt</button>
+         </div>
+         <div class="cp-takt-sub">${balance.taktSec ? `Takt: ${balance.taktSec}s/${t('pcs')}` : _escRes(t('cp_no_uph_set'))}</div>`
+      : `<b>${balance.targetUph > 0 ? `${balance.targetUph} /h` : _escRes(t('cp_per_line'))}</b>
+         <div class="cp-takt-sub">${balance.taktSec ? `Takt: ${balance.taktSec}s/${t('pcs')}` : _escRes(t('cp_pick_line_uph'))}</div>`;
+
+    heroEl.innerHTML = `
+      <div class="cp-kpi accent">
+        <small>${_escRes(t('target_uph'))}</small>
+        ${uphCtrlHtml}
+      </div>
+      <div class="cp-kpi ${lbeClass}">
+        <small>${_escRes(t('cp_lbe_title'))}</small>
+        <b>${balance.stationCount > 0 ? `${balance.lbePct.toFixed(1)}%` : '—'}</b>
+        <div class="cp-takt-sub">${_escRes(t('cp_stations_avg', { n: balance.stationCount, avg: balance.avgCtSec }))}</div>
+      </div>
+      <div class="cp-kpi">
+        <small>${_escRes(liveUph !== null ? t('cp_uph_live_theo') : t('cp_uph_theo'))}</small>
+        <b>${_escRes(uphDisplay)} /h</b>
+        <div class="cp-takt-sub">${summary.totals.totalConveyorMeters.toFixed(1)}m · ${summary.totals.totalOperators} OP</div>
+      </div>
+      <div class="cp-kpi ${balance.bottleneck?.overTakt ? 'warn' : ''}">
+        <small>${_escRes(t('cp_bottleneck_title'))}</small>
+        <b>${_escRes(bnTxt)}</b>
+        <div class="cp-takt-sub">${_escRes(balance.bottleneck?.overTakt ? t('cp_over_takt') : (balance.bottleneck ? t('cp_within_takt') : t('cp_no_station_yet')))}</div>
+      </div>
+    `;
+  }
+
+  const bodyEl = document.getElementById('lineResBody');
+  if (!bodyEl) return;
+
+  const scopedSim = (() => {
+    if (!report) return null;
+    if (isSingleLine && report.byLine) {
+      const exactKey = Object.keys(report.byLine).find(k => normalizeLabelKey(k) === normalizeLabelKey(activeLineResourceScope));
+      if (exactKey) return report.byLine[exactKey];
+    }
+    return { summary: report.summary, stations: report.stations, containers: report.containers };
+  })();
+
+  if (activeControlPanelTab === 'balance') {
+    const maxScale = Math.max(balance.maxCtSec || 1, balance.taktSec || 0, 1) * 1.15;
+    const taktPct = balance.taktSec ? Math.min(96, Math.max(6, (balance.taktSec / maxScale) * 100)) : null;
+    const yzBars = balance.stations.length
+      ? balance.stations.map(st => {
+          const hPct = Math.max(6, Math.min(100, Math.round((st.ctSec / maxScale) * 100)));
+          const cls = `cp-yz-col${st.kind === 'machine' ? ' is-machine' : ''}${st.isBottleneck ? ' bottleneck' : ''}`;
+          const tip = `${st.code} · ${st.name} · C.T ${st.ctSec}s (${st.rawCtSec}s · ${st.effPct}%) [${st.manualCycleTime ? t('cp_src_manual') : t('cp_src_uph')}]`;
+          return `
+            <div class="${cls}" data-cp-focus-id="${_escRes(st.partId)}" title="${_escRes(tip)}" style="cursor:pointer">
+              <span class="cp-yz-val">${st.ctSec}s</span>
+              <div class="cp-yz-bar" style="height:${hPct}%"></div>
+              <span class="cp-yz-lbl">${_escRes(st.code)}</span>
+            </div>
+          `;
+        }).join('')
+      : `<div class="lr-empty" style="width:100%">${_escRes(t('cp_yamazumi_empty'))}</div>`;
+
+    const taktLineHtml = taktPct !== null
+      ? `<div class="cp-yz-takt-line" style="bottom:calc(24px + ${(taktPct * 0.72).toFixed(1)}%)"><span class="cp-yz-takt-tag">Takt ${balance.taktSec}s</span></div>`
+      : '';
+
+    const sSum = scopedSim?.summary || { inputTotal: 0, testTotal: 0, ngTotal: 0, outputTotal: 0, jigsReleased: 0 };
+    const sOee = sSum.oee || metrics?.oee || { availabilityPct: 100, performancePct: 0, qualityPct: 100, oeePct: 0 };
+    const simCfg = metrics?.simConfig || simEngine.getSimConfig?.() || { stochasticMode: false, ctCvPct: 0, seed: 42, warmupSec: 0, breakEnabled: false };
+    const wInfo = metrics?.warmup || { enabled: false, active: false, completed: false, warmupSec: 0 };
+    const ff = metrics?.fastForward || { active: false, progressPct: 0 };
+    const simStateTxt = ff.active
+      ? t('ie_ff_running', { pct: ff.progressPct || 0 })
+      : (metrics?.running
+          ? t('cp_sim_running', { t: metrics.simTime.toFixed(1) })
+          : (metrics?.simTime > 0 ? t('cp_sim_paused', { t: metrics.simTime.toFixed(1) }) : t('cp_sim_ready')));
+    const warmupPill = wInfo.enabled
+      ? `<span class="cp-ie-pill ${wInfo.active ? 'warn' : 'ok'}">${_escRes(wInfo.active ? t('ie_warmup_active') : t('ie_warmup_steady'))}</span>`
+      : '';
+
+    const ieControlsHtml = `
+      <div class="cp-yamazumi-card cp-ie-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('ie_sim_engine_title'))} ${warmupPill}</span>
+          <div class="cp-ff-group">
+            ${ff.active
+              ? `<span class="cp-ff-prog">${_escRes(t('ie_ff_running', { pct: ff.progressPct || 0 }))}</span>
+                 <button type="button" class="cp-ff-btn cancel" data-cp-ff-cancel="1">${_escRes(t('ie_ff_cancel'))}</button>`
+              : `<button type="button" class="cp-ff-btn" data-cp-ff="600">⏩ ${_escRes(t('ie_ff_10m'))}</button>
+                 <button type="button" class="cp-ff-btn" data-cp-ff="3600">⏩ ${_escRes(t('ie_ff_1h'))}</button>
+                 <button type="button" class="cp-ff-btn primary" data-cp-ff="28800">⏩ ${_escRes(t('ie_ff_8h'))}</button>`}
+          </div>
+        </div>
+        <div class="cp-ie-cfg-row">
+          <label class="cp-ie-field">
+            <span>${_escRes(t('ie_warmup_lbl'))}</span>
+            <select class="cp-edit-sel" data-cp-simcfg="warmupSec">
+              <option value="0"${simCfg.warmupSec === 0 ? ' selected' : ''}>0s</option>
+              <option value="60"${simCfg.warmupSec === 60 ? ' selected' : ''}>60s</option>
+              <option value="120"${simCfg.warmupSec === 120 ? ' selected' : ''}>120s</option>
+              <option value="300"${simCfg.warmupSec === 300 ? ' selected' : ''}>300s</option>
+            </select>
+          </label>
+          <label class="cp-ie-check">
+            <input type="checkbox" data-cp-simcfg="stochasticMode"${simCfg.stochasticMode ? ' checked' : ''} />
+            <span>${_escRes(t('ie_stoch_lbl'))}</span>
+          </label>
+          <label class="cp-ie-field">
+            <span>${_escRes(t('ie_cv_lbl'))}</span>
+            <input type="number" class="cp-edit-inp xs" data-cp-simcfg="ctCvPct" min="0" max="45" step="1" value="${simCfg.ctCvPct || (simCfg.stochasticMode ? 12 : 0)}" />
+          </label>
+          <label class="cp-ie-field">
+            <span>${_escRes(t('ie_seed_lbl'))}</span>
+            <input type="number" class="cp-edit-inp xs" data-cp-simcfg="seed" min="1" max="99999" step="1" value="${simCfg.seed || 42}" />
+          </label>
+          <label class="cp-ie-check">
+            <input type="checkbox" data-cp-simcfg="breakEnabled"${simCfg.breakEnabled ? ' checked' : ''} />
+            <span>${_escRes(t('ie_break_lbl'))}</span>
+          </label>
+        </div>
+      </div>
+    `;
+
+    const prodHtml = `
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_sim_output_title', { scope: activeTabInfo?.label || t('all_factory') }))}</span>
+          <small>${_escRes(simStateTxt)}</small>
+        </div>
+        <div class="cp-prod-mini-grid">
+          <div class="cp-prod-cell"><small>Input</small><b>${sSum.inputTotal || 0}</b></div>
+          <div class="cp-prod-cell"><small>Test</small><b>${sSum.testTotal || 0}</b></div>
+          <div class="cp-prod-cell ng"><small>NG</small><b>${sSum.ngTotal || 0}</b></div>
+          <div class="cp-prod-cell ok"><small>Output OK</small><b>${sSum.outputTotal || 0}</b></div>
+          <div class="cp-prod-cell"><small>Jig</small><b>${sSum.jigsReleased || 0}</b></div>
+        </div>
+        <div class="cp-oee-strip">
+          <div class="cp-oee-main"><small>OEE</small><b>${sOee.oeePct.toFixed(1)}%</b></div>
+          <div class="cp-oee-part"><small>${_escRes(t('ie_oee_avail'))}</small><b>${sOee.availabilityPct.toFixed(1)}%</b></div>
+          <div class="cp-oee-part"><small>${_escRes(t('ie_oee_perf'))}</small><b>${sOee.performancePct.toFixed(1)}%</b></div>
+          <div class="cp-oee-part"><small>${_escRes(t('ie_oee_qual'))}</small><b>${sOee.qualityPct.toFixed(1)}%</b></div>
+        </div>
+      </div>
+    `;
+
+    const trackedStations = (scopedSim?.stations || []).filter(s => s.statePct);
+    const rcLabelMap = {
+      busy: t('ie_rc_busy'),
+      starved: t('ie_rc_starved'),
+      blocked: t('ie_rc_blocked'),
+      down: t('ie_rc_down')
+    };
+    const stateRowsHtml = trackedStations.length
+      ? trackedStations.map(st => {
+          const sp = st.statePct;
+          const rc = st.rootCause || 'busy';
+          const tip = `${st.code}: ${t('ie_st_work')} ${sp.work}% · ${t('ie_st_walk')} ${sp.walk}% · ${t('ie_st_starved')} ${sp.starved}% · ${t('ie_st_blocked')} ${sp.blocked}% · ${t('ie_st_down')} ${sp.down}%`;
+          return `
+            <div class="cp-state-row" data-cp-focus-id="${_escRes(st.id)}" title="${_escRes(tip)}">
+              <span class="cp-state-code">${_escRes(st.code)}</span>
+              <div class="cp-state-bar">
+                ${sp.work > 0 ? `<i class="seg work" style="width:${sp.work}%"></i>` : ''}
+                ${sp.walk > 0 ? `<i class="seg walk" style="width:${sp.walk}%"></i>` : ''}
+                ${sp.starved > 0 ? `<i class="seg starved" style="width:${sp.starved}%"></i>` : ''}
+                ${sp.blocked > 0 ? `<i class="seg blocked" style="width:${sp.blocked}%"></i>` : ''}
+                ${sp.down > 0 ? `<i class="seg down" style="width:${sp.down}%"></i>` : ''}
+              </div>
+              <span class="cp-state-num">${st.count || 0}</span>
+              <span class="cp-state-rc ${rc}">${_escRes(rcLabelMap[rc] || rc)}</span>
+            </div>
+          `;
+        }).join('')
+      : `<div class="lr-empty">${_escRes(t('cp_sim_ready'))}</div>`;
+
+    const stateBreakdownHtml = `
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('ie_state_title'))}</span>
+          <small>${_escRes(t('ie_state_sub'))}</small>
+        </div>
+        <div class="cp-state-legend">
+          <span><i class="dot work"></i>${_escRes(t('ie_st_work'))}</span>
+          <span><i class="dot walk"></i>${_escRes(t('ie_st_walk'))}</span>
+          <span><i class="dot starved"></i>${_escRes(t('ie_st_starved'))}</span>
+          <span><i class="dot blocked"></i>${_escRes(t('ie_st_blocked'))}</span>
+          <span><i class="dot down"></i>${_escRes(t('ie_st_down'))}</span>
+        </div>
+        <div class="cp-state-list">${stateRowsHtml}</div>
+      </div>
+    `;
+
+    const resOverview = `
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_res_overview'))}</span>
+          <small>${_escRes(t('cp_items_count', { n: summary.totals.totalParts }))}</small>
+        </div>
+        <div class="lr-op-pills">
+          <span class="lr-op-pill">${_escRes(t('pres_conveyors'))}: ${summary.totals.totalConveyorMeters.toFixed(1)} m</span>
+          <span class="lr-op-pill">OP: ${summary.totals.totalOperators}</span>
+          <span class="lr-op-pill">${_escRes(t('tab_machine'))}: ${summary.totals.totalMachines}</span>
+          <span class="lr-op-pill">${_escRes(t('cp_benches_chairs'))}: ${summary.totals.totalWorkstations}</span>
+          <span class="lr-op-pill">${_escRes(t('cp_vehicles_short'))}: ${summary.totals.totalVehicles}</span>
+          <span class="lr-op-pill">${_escRes(t('cp_pallets_bins'))}: ${summary.totals.totalContainers}</span>
+        </div>
+      </div>
+    `;
+
+    bodyEl.innerHTML = `
+      ${ieControlsHtml}
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_yamazumi_title'))}</span>
+          <small>${_escRes(t('cp_yamazumi_sub'))}</small>
+        </div>
+        <div class="cp-yz-chart">${taktLineHtml}${yzBars}</div>
+      </div>
+      ${prodHtml}
+      ${stateBreakdownHtml}
+      ${resOverview}
+    `;
+    return;
+  }
+
+  if (activeControlPanelTab === 'conveyor') {
+    const groupChips = summary.conveyors.map(cv =>
+      `<span class="lr-op-pill">${_escRes(cv.name)}: <b>${cv.isUnitOnly ? `×${cv.count}` : `${cv.totalMeters.toFixed(1)}m`}</b> (${cv.count})</span>`
+    ).join('');
+    const rowsHtml = balance.conveyorParts.length
+      ? balance.conveyorParts.map(p => {
+          const isFixed = isFixedNonStretchConveyor(p) || isCurvedConveyorPart(p);
+          const lenM = (Number(p.l || 1000) * 0.001).toFixed(2).replace(/\.?0+$/, '');
+          const effSpec = getConveyorPitchSpec(p, getEffectiveContract(p)?.traits);
+          const spd = Number(effSpec.speedM_s ?? p.speedM_s ?? 0.35).toFixed(2).replace(/\.?0+$/, '');
+          const isManual = isManualPushConveyor(p);
+          const acc = p.accessories || {};
+          const accList = [
+            acc.shelf?.left || acc.shelf?.right ? getLocalizedAccRow('shelf', true) : '',
+            acc.trough?.left || acc.trough?.right ? getLocalizedAccRow('trough', true) : '',
+            acc.lamp?.on ? getLocalizedAccRow('lamp', true) : '',
+            acc.endSensor?.on ? getLocalizedAccRow('endSensor', true) : ''
+          ].filter(Boolean).join(', ') || '—';
+          const dispName = p.roofLabel || getLocalizedAssetName(p, false) || p.name || t('pres_conveyors');
+          return `
+            <tr>
+              <td><button type="button" class="cp-mode-pill" data-cp-focus-id="${_escRes(p.id)}" title="${_escRes(t('cp_focus_3d'))}">${_escRes(dispName)}</button></td>
+              <td><input type="number" class="cp-edit-inp" data-cp-part="${_escRes(p.id)}" data-cp-field="l_m" min="0.4" max="30" step="0.1" value="${lenM}" ${isFixed ? `disabled title="${_escRes(t('cp_conv_fixed_tip'))}"` : ''} /></td>
+              <td>${isManual ? `<span class="cp-takt-sub">${_escRes(t('cp_manual_push'))}</span>` : `<input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="speedM_s" min="0.05" max="3" step="0.05" value="${spd}" />`}</td>
+              <td><span class="cp-takt-sub">${_escRes(accList)}</span></td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="4" class="lr-empty">${_escRes(t('cp_conv_empty'))}</td></tr>`;
+
+    bodyEl.innerHTML = `
+      ${groupChips ? `<div class="lr-op-pills">${groupChips}</div>` : ''}
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_conv_edit_title'))}</span>
+          <small>${_escRes(t('cp_conv_total', { m: summary.totals.totalConveyorMeters.toFixed(1), n: balance.conveyorParts.length }))}</small>
+        </div>
+        <table class="cp-table">
+          <thead><tr><th>${_escRes(t('cp_col_conv'))}</th><th>${_escRes(t('cp_col_len_m'))}</th><th>${_escRes(t('cp_col_speed'))}</th><th>${_escRes(t('cp_col_acc'))}</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  if (activeControlPanelTab === 'op') {
+    const r = summary.operators.byRole;
+    const rolePills = [
+      r.input ? `<span class="lr-op-pill">${_escRes(t('role_input'))} ×${r.input}</span>` : '',
+      r.station ? `<span class="lr-op-pill">${_escRes(t('role_station'))} ×${r.station}</span>` : '',
+      r.test ? `<span class="lr-op-pill">${_escRes(t('role_test'))} ×${r.test}</span>` : '',
+      r.output ? `<span class="lr-op-pill">${_escRes(t('role_output'))} ×${r.output}</span>` : '',
+      r.packing ? `<span class="lr-op-pill">${_escRes(t('role_packing'))} ×${r.packing}</span>` : ''
+    ].filter(Boolean).join('');
+
+    const simOpById = new Map();
+    if (typeof simEngine !== 'undefined' && Array.isArray(simEngine.operators)) {
+      for (const o of simEngine.operators) simOpById.set(o.part.id, o);
+    }
+
+    const rowsHtml = balance.operatorParts.length
+      ? balance.operatorParts.map(p => {
+          const role = p.opRole || 'station';
+          const code = String(p.stationCode || '').trim();
+          const ct = Number(p.cycleTimeSec || 5);
+          const eff = Number(p.efficiencyPct ?? 100);
+          const isMan = Boolean(p.manualCycleTime);
+          const liveDone = simOpById.get(p.id)?.opDone || 0;
+          return `
+            <tr>
+              <td>
+                <input type="text" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="stationCode" value="${_escRes(code)}" placeholder="A1" />
+              </td>
+              <td>
+                <select class="cp-edit-sel" data-cp-part="${_escRes(p.id)}" data-cp-field="opRole">
+                  <option value="input"${role === 'input' ? ' selected' : ''}>${_escRes(t('role_input'))}</option>
+                  <option value="station"${role === 'station' ? ' selected' : ''}>${_escRes(t('role_station'))}</option>
+                  <option value="test"${role === 'test' ? ' selected' : ''}>${_escRes(t('role_test'))}</option>
+                  <option value="output"${role === 'output' ? ' selected' : ''}>${_escRes(t('role_output'))}</option>
+                  <option value="packing"${role === 'packing' ? ' selected' : ''}>${_escRes(t('role_packing'))}</option>
+                </select>
+              </td>
+              <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="cycleTimeSec" min="0.2" max="600" step="0.5" value="${ct}" /></td>
+              <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="efficiencyPct" min="20" max="150" step="5" value="${eff}" /></td>
+              <td>
+                <button type="button" class="cp-mode-pill${isMan ? ' manual' : ''}" data-cp-toggle-manual="${_escRes(p.id)}" title="${_escRes(t('cp_src_toggle_tip'))}">${_escRes(isMan ? t('cp_src_manual') : t('cp_src_uph'))}</button>
+              </td>
+              <td><button type="button" class="cp-mode-pill" data-cp-focus-id="${_escRes(p.id)}">${liveDone} ${_escRes(t('pcs'))}</button></td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="6" class="lr-empty">${_escRes(t('cp_op_empty'))}</td></tr>`;
+
+    bodyEl.innerHTML = `
+      ${rolePills ? `<div class="lr-op-pills">${rolePills}</div>` : ''}
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_op_table_title'))}</span>
+          <small>${_escRes(t('cp_op_table_sub', { n: balance.operatorParts.length }))}</small>
+        </div>
+        <table class="cp-table">
+          <thead><tr><th>${_escRes(t('cp_col_code'))}</th><th>${_escRes(t('cp_col_role'))}</th><th>${_escRes(t('cp_col_ct'))}</th><th>${_escRes(t('cp_col_eff'))}</th><th>${_escRes(t('cp_col_ct_src'))}</th><th>${_escRes(t('cp_col_qty'))}</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  if (activeControlPanelTab === 'machine') {
+    const rowsHtml = balance.machineParts.length
+      ? balance.machineParts.map(p => {
+          const testLike = /TEST|AOI|ICT|FCT|XRAY|INSPECT|CHECKWEIGH|BURNIN|QC_MICROSCOPE/i.test(`${p.assetId || ''} ${p.name || ''}`);
+          const ctVal = testLike ? Number(p.testTimeSec ?? p.cycleTimeSec ?? 3) : Number(p.cycleTimeSec ?? 4);
+          const mode = p.machineMode || 'auto';
+          const fail = Number(p.failRatePct ?? 0);
+          const eff = Number(p.efficiencyPct ?? 100);
+          const mtbf = Number(p.mtbfMin ?? 0);
+          const mttr = Number(p.mttrSec ?? 0);
+          const isMan = Boolean(p.manualCycleTime);
+          const dispName = p.roofLabel || p.testCode || getLocalizedAssetName(p, false) || p.name || t('tab_machine');
+          return `
+            <tr>
+              <td><button type="button" class="cp-mode-pill" data-cp-focus-id="${_escRes(p.id)}">${_escRes(dispName)}</button></td>
+              <td>
+                <select class="cp-edit-sel" data-cp-part="${_escRes(p.id)}" data-cp-field="machineMode">
+                  <option value="auto"${mode === 'auto' ? ' selected' : ''}>${_escRes(t('mch_mode_auto'))}</option>
+                  <option value="inline"${mode === 'inline' ? ' selected' : ''}>Inline</option>
+                  <option value="offline"${mode === 'offline' ? ' selected' : ''}>Offline</option>
+                </select>
+              </td>
+              <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="${testLike ? 'testTimeSec' : 'cycleTimeSec'}" min="0.2" max="600" step="0.5" value="${ctVal}" /></td>
+              <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="failRatePct" min="0" max="100" step="1" value="${fail}" /></td>
+              <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(p.id)}" data-cp-field="efficiencyPct" min="20" max="150" step="5" value="${eff}" /></td>
+              <td><input type="number" class="cp-edit-inp xs" data-cp-part="${_escRes(p.id)}" data-cp-field="mtbfMin" min="0" max="9999" step="5" value="${mtbf}" /></td>
+              <td><input type="number" class="cp-edit-inp xs" data-cp-part="${_escRes(p.id)}" data-cp-field="mttrSec" min="0" max="3600" step="5" value="${mttr}" /></td>
+              <td>
+                <button type="button" class="cp-mode-pill${isMan ? ' manual' : ''}" data-cp-toggle-manual="${_escRes(p.id)}">${_escRes(isMan ? t('cp_src_manual') : t('cp_src_uph'))}</button>
+              </td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="8" class="lr-empty">${_escRes(t('cp_mch_empty'))}</td></tr>`;
+
+    bodyEl.innerHTML = `
+      <div class="cp-yamazumi-card">
+        <div class="cp-card-head">
+          <span>${_escRes(t('cp_mch_table_title'))}</span>
+          <small>${_escRes(t('cp_mch_count', { n: balance.machineParts.length }))}</small>
+        </div>
+        <table class="cp-table">
+          <thead><tr><th>${_escRes(t('cp_col_mch'))}</th><th>${_escRes(t('cp_col_mode'))}</th><th>${_escRes(t('cp_col_ct'))}</th><th>${_escRes(t('cp_col_fail'))}</th><th>${_escRes(t('cp_col_eff'))}</th><th>${_escRes(t('cp_col_mtbf'))}</th><th>${_escRes(t('cp_col_mttr'))}</th><th>${_escRes(t('cp_col_src'))}</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  // Tab: logistics
+  const fl = report?.fleet || { vehicleCount: balance.vehicleParts.length, recommendedVehicles: balance.vehicleParts.length, avgFleetUtilPct: 0, maxWaitSec: 0, avgWaitSec: 0, demandTripsPerHour: 0, vehicles: [] };
+  const shortage = fl.recommendedVehicles > fl.vehicleCount;
+  const partById = new Map((store.factory?.parts || []).map(pt => [pt.id, pt]));
+  const vehRows = fl.vehicles?.length
+    ? fl.vehicles.map(v => {
+      const vp = partById.get(v.id);
+      const dispName = (vp ? getLocalizedAssetName(vp, false) : '') || v.name || t('cp_export_veh_group');
+      return `
+      <tr>
+        <td><b>${_escRes(v.label)}</b></td>
+        <td>${_escRes(dispName)}</td>
+        <td>${v.speedM_s} m/s</td>
+        <td>${v.trips} ${_escRes(t('prod_trips'))} · ${v.distanceM}m</td>
+        <td>${v.utilizationPct}% · ${_escRes(localizeSimStatus(v.status))}</td>
+      </tr>
+    `;
+    }).join('')
+    : (balance.vehicleParts.length
+      ? balance.vehicleParts.map(vp => `
+        <tr>
+          <td><button type="button" class="cp-mode-pill" data-cp-focus-id="${_escRes(vp.id)}">${_escRes(vp.flowLabel || vp.stationCode || 'V')}</button></td>
+          <td>${_escRes(getLocalizedAssetName(vp, false) || vp.name || t('cp_export_veh_group'))}</td>
+          <td><input type="number" class="cp-edit-inp sm" data-cp-part="${_escRes(vp.id)}" data-cp-field="vehSpeedM_s" min="0.2" max="8" step="0.1" value="${Number(vp.vehSpeedM_s ?? 1.2)}" /></td>
+          <td colspan="2" class="cp-takt-sub">${_escRes(t('cp_veh_ready_sim'))}</td>
+        </tr>
+      `).join('')
+      : `<tr><td colspan="5" class="lr-empty">${_escRes(t('prod_no_vehicle'))}</td></tr>`);
+
+  const liveContainers = scopedSim?.containers || [];
+  const cntRows = liveContainers.length
+    ? liveContainers.map(c => {
+      const cp = partById.get(c.id);
+      const dispName = (cp ? getLocalizedAssetName(cp, false) : '') || c.name || t('cp_pallets_bins');
+      return `
+      <tr>
+        <td><span class="pb-tag ${c.role === 'jig' ? 'jig' : ''}">${c.role === 'input' ? 'IN' : c.role === 'output' ? 'OUT' : c.role === 'jig' ? 'JIG' : _escRes(t('cp_storage_tag'))}</span></td>
+        <td>${_escRes(dispName)}</td>
+        <td><b>${_escRes(localizeSimStatus(c.status))}</b>${c.batches ? ` (${c.batches} ${_escRes(t('prod_batches'))})` : ''}</td>
+      </tr>
+    `;
+    }).join('')
+    : (balance.containerParts.length
+      ? balance.containerParts.map(cp => `
+        <tr>
+          <td><button type="button" class="cp-mode-pill" data-cp-focus-id="${_escRes(cp.id)}">${_escRes(cp.flowLabel || t('cp_storage_tag'))}</button></td>
+          <td>${_escRes(getLocalizedAssetName(cp, false) || cp.name || t('cp_pallets_bins'))}</td>
+          <td>${_escRes(t('capacity'))}: ${Number(cp.capacity || getDefaultContainerCapacity(cp) || 0)} ${_escRes(t('pcs'))}</td>
+        </tr>
+      `).join('')
+      : `<tr><td colspan="3" class="lr-empty">${_escRes(t('prod_no_container'))}</td></tr>`);
+
+  bodyEl.innerHTML = `
+    <div class="cp-yamazumi-card">
+      <div class="cp-card-head">
+        <span>${_escRes(t('cp_fleet_title'))}</span>
+        <small>${fl.vehicleCount} / ${fl.recommendedVehicles} ${_escRes(t('prod_veh_unit'))}${shortage ? ` · ${_escRes(t('cp_fleet_shortage'))}` : ''}</small>
+      </div>
+      <div class="cp-prod-mini-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px">
+        <div class="cp-prod-cell ${shortage ? 'ng' : 'ok'}"><small>${_escRes(t('prod_fleet_have_need'))}</small><b>${fl.vehicleCount} / ${fl.recommendedVehicles}</b></div>
+        <div class="cp-prod-cell"><small>${_escRes(t('prod_fleet_util'))}</small><b>${fl.avgFleetUtilPct}% · ${fl.demandTripsPerHour || 0}/h</b></div>
+        <div class="cp-prod-cell ${fl.maxWaitSec > 15 ? 'ng' : ''}"><small>${_escRes(t('prod_fleet_wait'))}</small><b>${fl.maxWaitSec}s</b></div>
+      </div>
+      <table class="cp-table">
+        <thead><tr><th>${_escRes(t('cp_col_code'))}</th><th>${_escRes(t('cp_col_veh_type'))}</th><th>${_escRes(t('speed'))}</th><th>${_escRes(t('cp_col_veh_ops'))}</th><th>${_escRes(t('cp_col_status'))}</th></tr></thead>
+        <tbody>${vehRows}</tbody>
+      </table>
+    </div>
+    <div class="cp-yamazumi-card">
+      <div class="cp-card-head">
+        <span>${_escRes(t('cp_cnt_title'))}</span>
+        <small>${_escRes(t('cp_cnt_count', { n: liveContainers.length || balance.containerParts.length }))}</small>
+      </div>
+      <table class="cp-table">
+        <thead><tr><th>${_escRes(t('cp_col_kind'))}</th><th>${_escRes(t('cp_col_name'))}</th><th>${_escRes(t('cp_col_fill_status'))}</th></tr></thead>
+        <tbody>${cntRows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function toggleLineResourceBoard(forceOpen = null, scopeKey = null) {
+  if (!lineResBoardEl) return;
+  const willOpen = forceOpen !== null ? forceOpen : lineResBoardEl.classList.contains('hidden');
+  if (scopeKey) activeLineResourceScope = scopeKey;
+  else if (willOpen && simEngine?.activeLineKeys instanceof Set && simEngine.activeLineKeys.size === 1) {
+    activeLineResourceScope = Array.from(simEngine.activeLineKeys)[0];
+  } else if (willOpen && simEngine?.activeLineFilter && !['ALL', 'MULTI', 'NONE'].includes(simEngine.activeLineFilter)) {
+    activeLineResourceScope = simEngine.activeLineFilter;
+  }
+  lineResBoardEl.classList.toggle('hidden', !willOpen);
+  document.getElementById('btnLineResources')?.classList.toggle('active', willOpen);
+  updateSelToolbar();
+  if (willOpen) {
+    document.getElementById('cpLineSelectPop')?.classList.add('hidden');
+    if (typeof simEngine !== 'undefined' && !simEngine.nodes.size && !simEngine.operators.length) {
+      simEngine.rebuildNetwork();
+    }
+    renderLineResourceBoard();
+    const entry = popups.windows.get('lineRes');
+    if (!entry?.customMoved) {
+      popups.placeCentered(lineResBoardEl, { safeTop: 72, safeLeft: 64, safeRight: 64, fallbackW: 840, fallbackH: 650 });
+    } else {
+      popups.clampAll();
+    }
+    popups.bringToFront('lineRes');
+  }
+}
+
+document.getElementById('btnLineResources')?.addEventListener('click', () => toggleLineResourceBoard());
+document.getElementById('btnCloseLineResources')?.addEventListener('click', () => toggleLineResourceBoard(false));
+
+// Cột Tab bên phải của Control Panel + Nút thu gọn chỉ còn icon
+document.getElementById('btnCpToggleRail')?.addEventListener('click', () => {
+  cpRailCollapsed = !cpRailCollapsed;
+  try { localStorage.setItem('fc_cp_rail_collapsed', cpRailCollapsed ? '1' : '0'); } catch (_) {}
+  syncCpRailState();
+});
+document.getElementById('cpTabRail')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.cp-rail-tab[data-cp-tab]');
+  if (!btn) return;
+  activeControlPanelTab = btn.dataset.cpTab || 'balance';
+  syncCpRailState();
+  renderLineResourceBoard();
+});
+
+// Bộ chọn Chuyền có tìm kiếm (hỗ trợ 100+ chuyền)
+document.getElementById('btnCpLineSelect')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById('cpLineSelectPop');
+  if (!pop) return;
+  const willOpen = pop.classList.contains('hidden');
+  pop.classList.toggle('hidden', !willOpen);
+  if (willOpen) {
+    const inp = document.getElementById('inpCpLineSearch');
+    if (inp) { inp.value = ''; inp.focus(); }
+    const summary = computeLineResourceSummary(store.factory.parts || [], store.factory.floorMarkings || [], activeLineResourceScope);
+    renderCpLineDropdownList(summary.lineTabs);
+  }
+});
+document.getElementById('inpCpLineSearch')?.addEventListener('input', () => {
+  const summary = computeLineResourceSummary(store.factory.parts || [], store.factory.floorMarkings || [], activeLineResourceScope);
+  renderCpLineDropdownList(summary.lineTabs);
+});
+document.getElementById('lineResTabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-res-scope]');
+  if (!btn) return;
+  activeLineResourceScope = btn.dataset.resScope || 'ALL';
+  document.getElementById('cpLineSelectPop')?.classList.add('hidden');
+  renderLineResourceBoard();
+});
+
+// Chỉnh sửa UPH mục tiêu chuyền trực tiếp trên Hero Control Panel
+document.getElementById('lineResHero')?.addEventListener('change', (e) => {
+  if (e.target.id !== 'inpCpTargetUph') return;
+  if (activeLineResourceScope === 'ALL' || activeLineResourceScope === '__OUTSIDE__') return;
+  const uph = Math.max(0, Math.round(Number(e.target.value) || 0));
+  const updatedN = store.setLineTargetUph(activeLineResourceScope, uph, true, false);
+  simEngine.rebuildNetwork();
+  renderLineResourceBoard();
+  const tk = computeTaktSecFromUph(uph);
+  toast(uph > 0
+    ? t('cp_toast_uph_set', { uph, tk, n: updatedN })
+    : t('cp_toast_uph_cleared'));
+});
+document.getElementById('lineResHero')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('#btnCpSyncUph');
+  if (!btn) return;
+  if (activeLineResourceScope === 'ALL' || activeLineResourceScope === '__OUTSIDE__') return;
+  const uph = Math.max(0, Math.round(Number(lineResBoardEl?.querySelector('#inpCpTargetUph')?.value) || 0));
+  if (!(uph > 0)) {
+    toast(t('cp_toast_uph_need'), true);
+    return;
+  }
+  const updatedN = store.setLineTargetUph(activeLineResourceScope, uph, true, true);
+  simEngine.rebuildNetwork();
+  renderLineResourceBoard();
+  toast(t('cp_toast_uph_forced', { n: updatedN, tk: computeTaktSecFromUph(uph) }));
+});
+
+// Tương tác chỉnh sửa trực tiếp trong bảng Chuyền / OP / Máy / Xe & Focus 3D + IE Sim Config
+document.getElementById('lineResBody')?.addEventListener('change', (e) => {
+  const cfgEl = e.target.closest('[data-cp-simcfg]');
+  if (cfgEl) {
+    const key = cfgEl.dataset.cpSimcfg;
+    const patch = {};
+    if (key === 'stochasticMode' || key === 'breakEnabled') {
+      patch[key] = Boolean(cfgEl.checked);
+      if (key === 'stochasticMode' && patch[key] && !(simEngine.getSimConfig().ctCvPct > 0)) {
+        patch.ctCvPct = 12;
+      }
+    } else {
+      patch[key] = Number(cfgEl.value) || 0;
+      if (key === 'ctCvPct' && patch[key] > 0) patch.stochasticMode = true;
+    }
+    simEngine.setSimConfig(patch);
+    renderLineResourceBoard();
+    return;
+  }
+  const el = e.target.closest('[data-cp-part][data-cp-field]');
+  if (!el) return;
+  const pid = el.dataset.cpPart;
+  const field = el.dataset.cpField;
+  const p = store.getPart(pid);
+  if (!p) return;
+  if (field === 'l_m') {
+    const lenMm = Math.max(400, Math.min(30000, Math.round((parseFloat(el.value) || 1) * 1000)));
+    store.updatePart(pid, { l: lenMm }, true);
+  } else if (field === 'speedM_s' || field === 'beltSpeed') {
+    const spd = Math.max(0.05, Math.min(3, Math.round((parseFloat(el.value) || 0.35) * 100) / 100));
+    const curSpec = getConveyorPitchSpec(p, getEffectiveContract(p)?.traits);
+    const pitchM = (curSpec.pitchCm || 30) * 0.01;
+    const pitchSec = Math.max(0.2, Math.min(120, Math.round((pitchM / spd) * 100) / 100));
+    store.updatePart(pid, { speedM_s: spd, pitchSec }, true);
+  } else if (field === 'stationCode') {
+    store.updatePart(pid, { stationCode: String(el.value || '').trim() }, true);
+  } else if (field === 'opRole') {
+    store.updatePart(pid, { opRole: el.value || 'station' }, true);
+  } else if (field === 'cycleTimeSec') {
+    const ct = Math.max(0.2, Math.min(600, Math.round((parseFloat(el.value) || 5) * 10) / 10));
+    store.updatePart(pid, { cycleTimeSec: ct, manualCycleTime: true }, true);
+  } else if (field === 'testTimeSec') {
+    const tt = Math.max(0.2, Math.min(600, Math.round((parseFloat(el.value) || 3) * 10) / 10));
+    store.updatePart(pid, { testTimeSec: tt, manualCycleTime: true }, true);
+  } else if (field === 'efficiencyPct') {
+    const eff = Math.max(20, Math.min(150, Math.round(parseFloat(el.value) || 100)));
+    store.updatePart(pid, { efficiencyPct: eff }, true);
+  } else if (field === 'failRatePct') {
+    const fail = Math.max(0, Math.min(100, Math.round(parseFloat(el.value) || 0)));
+    store.updatePart(pid, { failRatePct: fail }, true);
+  } else if (field === 'mtbfMin') {
+    const mtbf = Math.max(0, Math.min(9999, Math.round(parseFloat(el.value) || 0)));
+    store.updatePart(pid, { mtbfMin: mtbf }, true);
+  } else if (field === 'mttrSec') {
+    const mttr = Math.max(0, Math.min(3600, Math.round(parseFloat(el.value) || 0)));
+    store.updatePart(pid, { mttrSec: mttr }, true);
+  } else if (field === 'machineMode') {
+    const nextMode = el.value === 'offline' ? 'offline' : el.value === 'inline' ? 'inline' : 'auto';
+    store.updatePart(pid, { machineMode: nextMode }, true);
+  } else if (field === 'vehSpeedM_s' || field === 'vehicleSpeedMps') {
+    const vs = Math.max(0.2, Math.min(8, Math.round((parseFloat(el.value) || 1.2) * 10) / 10));
+    store.updatePart(pid, { vehSpeedM_s: vs }, true);
+  }
+  simEngine.rebuildNetwork();
+  renderLineResourceBoard();
+});
+
+document.getElementById('lineResBody')?.addEventListener('click', (e) => {
+  const ffCancel = e.target.closest('[data-cp-ff-cancel]');
+  if (ffCancel) {
+    simEngine.cancelFastForward();
+    return;
+  }
+  const ffBtn = e.target.closest('[data-cp-ff]');
+  if (ffBtn) {
+    const durSec = Math.max(60, Number(ffBtn.dataset.cpFf) || 600);
+    const durLbl = durSec >= 28800 ? t('ie_ff_8h') : (durSec >= 3600 ? t('ie_ff_1h') : t('ie_ff_10m'));
+    let lastProgPaint = 0;
+    simEngine.runFastForward(durSec, {
+      fixedDt: 0.05,
+      onProgress: (pct) => {
+        const now = performance.now();
+        if (pct === 0 || pct >= 100 || now - lastProgPaint > 120) {
+          lastProgPaint = now;
+          const progEl = lineResBoardEl?.querySelector('.cp-ff-prog');
+          if (progEl) progEl.textContent = t('ie_ff_running', { pct });
+          else renderLineResourceBoard();
+        }
+      }
+    }).then((finalM) => {
+      renderLineResourceBoard(finalM);
+      updateSimBarUI(finalM, true);
+      toast(t('ie_ff_done', { dur: durLbl, t: finalM.simTime.toFixed(0) }));
+    });
+    return;
+  }
+  const focusBtn = e.target.closest('[data-cp-focus-id]');
+  if (focusBtn) {
+    const pid = focusBtn.dataset.cpFocusId;
+    if (pid && store.getPart(pid)) {
+      store.selectOnly(pid);
+      scene3d.frameVisibleOrSelected(true, true);
+      updateSelToolbar();
+    }
+    return;
+  }
+  const togBtn = e.target.closest('[data-cp-toggle-manual]');
+  if (togBtn) {
+    const pid = togBtn.dataset.cpToggleManual;
+    const p = store.getPart(pid);
+    if (!p) return;
+    if (p.manualCycleTime) {
+      const lIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+      const info = lIdx.resolvePartLine(p, 100);
+      if (info?.taktSec) {
+        const testLike = /TEST|AOI|ICT|FCT|XRAY|INSPECT|CHECKWEIGH|BURNIN|QC_MICROSCOPE/i.test(`${p.assetId || ''} ${p.name || ''}`);
+        const hSec = Math.min(Number(p.handlingTimeSec ?? 1.2), info.taktSec * 0.35);
+        const patch = testLike
+          ? { testTimeSec: Math.max(0.4, Math.round(Math.max(0.4, info.taktSec - hSec) * 10) / 10), cycleTimeSec: info.taktSec, manualCycleTime: false }
+          : { cycleTimeSec: info.taktSec, manualCycleTime: false };
+        store.updatePart(pid, patch, true);
+        toast(t('cp_toast_uph_resynced', { tk: info.taktSec }));
+      } else {
+        store.updatePart(pid, { manualCycleTime: false }, true);
+      }
+    } else {
+      store.updatePart(pid, { manualCycleTime: true }, true);
+    }
+    simEngine.rebuildNetwork();
+    renderLineResourceBoard();
+  }
+});
+
+syncCpRailState();
+
+document.getElementById('btnCopyLineResources')?.addEventListener('click', async () => {
+  const summary = computeLineResourceSummary(
+    store.factory.parts || [],
+    store.factory.floorMarkings || [],
+    activeLineResourceScope
+  );
+  const tab = summary.lineTabs.find(tb => tb.key === activeLineResourceScope) || summary.lineTabs[0];
+  const rows = buildLineResourceRowsForExport(summary);
+  const lines = [
+    `${t('res_title').toUpperCase()} — ${tab?.label || t('all_factory')} (${store.factory.meta?.name || t('project')})`,
+    `${t('pres_conveyors')}: ${summary.totals.totalConveyorMeters.toFixed(1)} m | OP: ${summary.totals.totalOperators} | ${t('cp_items_count', { n: summary.totals.totalParts })}`,
+    '------------------------------------------------------------',
+    ...rows.map(r => `[${r.group}] ${r.name}: ${r.qty}${r.detail ? ` (${r.detail})` : ''}`)
+  ];
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    toast(t('cp_toast_copied'));
+  } catch (_) {
+    toast(t('cp_toast_copy_fail'), true);
+  }
+});
+
+document.getElementById('btnExportLineCsv')?.addEventListener('click', () => {
+  const summary = computeLineResourceSummary(
+    store.factory.parts || [],
+    store.factory.floorMarkings || [],
+    activeLineResourceScope
+  );
+  const tab = summary.lineTabs.find(tb => tb.key === activeLineResourceScope) || summary.lineTabs[0];
+  const rows = buildLineResourceRowsForExport(summary);
+  const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csvLines = [
+    [t('cp_export_group_col'), t('cp_export_name_col'), t('cp_export_qty_col'), t('cp_export_detail_col')].map(csvEsc).join(','),
+    ...rows.map(r => [r.group, r.name, r.qty, r.detail].map(csvEsc).join(','))
+  ];
+  const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const slug = String(tab?.label || 'toan-xuong').toLowerCase().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'tai-nguyen';
+  a.download = `tai-nguyen-${slug}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`📥 Đã xuất bảng kê "${tab?.label || 'Toàn xưởng'}" (.CSV mở chuẩn Excel)`);
+});
+
+function renderStats() {
+  document.getElementById('btnName').textContent = localizeProjectName(store.factory.meta.name);
+  renderLineResourceBoard();
+}
+
+function renderViewChips() {
+  const box = document.getElementById('viewChips');
+  box.innerHTML = '';
+  const iso = store.isolateTarget;
+
+  const addChip = (label, color, target) => {
+    const active = target ? (iso && iso.kind === target.kind && iso.id === target.id) : !iso;
+    const b = document.createElement('button');
+    b.className = `chip ${active ? 'active' : ''}`;
+    b.innerHTML = `${color ? `<span class="dot" style="background:${color}"></span>` : iconSvg('eye', 'ico sm')} ${label}`;
+    b.addEventListener('click', () => {
+      store.isolateTarget = target;
+      store.selectedIds.clear();
+      store.emit('visibility');
+      scene3d.frameVisibleOrSelected(false, false);
+      closeAllMenus();
+    });
+    box.appendChild(b);
+  };
+
+  addChip(t('all_scope'), null, null);
+  if ((store.factory.zones || []).length > 1) {
+    for (const z of store.factory.zones) {
+      addChip(z.name.split('—')[0].trim(), z.color, { kind: 'zone', id: z.id });
+    }
+  }
+  for (const l of store.factory.lines) {
+    if (l.id === 'line-struct' || store.factory.lines.length <= 1) continue;
+    addChip(l.name.split('—')[0].trim(), l.color, { kind: 'line', id: l.id });
+  }
+}
+
+// Hộp thoại Dự án mới / Tự xây mặt bằng từ số 0
+const modalNewProj = document.getElementById('modalNewProject');
+function initNewProjectModal() {
+  const grid = document.getElementById('projectTplGrid');
+  grid.innerHTML = '';
+  const tplIconKey = {
+    'smart-factory-showcase': 'spark',
+    'custom-free': 'plus',
+    'sim-demo-line': 'workflow',
+    'small-workshop': 'room',
+    'electronics-factory': 'grid',
+    'warehouse-hub': 'layers'
+  };
+  for (const tpl of PROJECT_TEMPLATES) {
+    const loc = getLocalizedProjectTpl(tpl);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tpl-card';
+    btn.innerHTML = `
+      <div class="tpl-icon">${iconSvg(tplIconKey[tpl.id] || 'cube', 'ico xl')}</div>
+      <div class="tpl-name">${_escRes(loc.name)}</div>
+      <div class="tpl-desc">${_escRes(loc.desc)}</div>
+    `;
+    btn.addEventListener('click', () => {
+      store.newProjectFromTemplate(tpl.id);
+      simEngine.setActiveLines('ALL');
+      simEngine.reset();
+      modalNewProj.classList.add('hidden');
+      syncGroundPlaneToActiveLevel();
+      scene3d.frameVisibleOrSelected(false, false);
+      if (tpl.id === 'custom-free') {
+        setWorkspaceMode('build');
+        setBuildTool('room');
+        toast(t('opt_floor_hint'));
+      } else {
+        setWorkspaceMode('furnish');
+        toast(loc.name);
+      }
+    });
+    grid.appendChild(btn);
+  }
+}
+initNewProjectModal();
+
+document.getElementById('btnNewProject').addEventListener('click', () => {
+  closeAllMenus();
+  modalNewProj.classList.remove('hidden');
+});
+document.getElementById('btnLoadSmartFactory')?.addEventListener('click', () => {
+  closeAllMenus();
+  store.newProjectFromTemplate('smart-factory-showcase');
+  simEngine.setActiveLines('ALL');
+  simEngine.reset();
+  syncGroundPlaneToActiveLevel();
+  scene3d.frameVisibleOrSelected(false, false);
+  setWorkspaceMode('sim');
+  toast(t('smart_factory'));
+});
+document.getElementById('btnLoadSimDemo').addEventListener('click', () => {
+  closeAllMenus();
+  store.newProjectFromTemplate('sim-demo-line');
+  simEngine.setActiveLines('ALL');
+  simEngine.reset();
+  syncGroundPlaneToActiveLevel();
+  scene3d.frameVisibleOrSelected(false, false);
+  setWorkspaceMode('sim');
+  toast(t('sample_line'));
+});
+document.getElementById('btnCloseNewProj').addEventListener('click', () => modalNewProj.classList.add('hidden'));
+
+document.getElementById('btnNameEdit').addEventListener('click', () => {
+  closeAllMenus();
+  const name = prompt('Tên dự án:', store.factory.meta.name);
+  if (name && name.trim()) { store.factory.meta.name = name.trim(); store.emit('change'); }
+});
+document.getElementById('btnExport').addEventListener('click', () => {
+  closeAllMenus();
+  exportAutoCadDxf(store, 'all');
+  toast('Đã tải bản vẽ AutoCAD .DXF (1:1 mm)');
+});
+
+// ==================== KHỞI ĐỘNG 3D, MÔ PHỎNG & BỘ NHẬP PART ====================
+const scene3d = new FactoryScene3D(canvas, store, {
+  externalPicking: true,
+  onEngineReady: () => setTimeout(onEngineReady, 0)
+});
+
+let _lastSimUiTs = 0;
+let _lastSimUiRunning = null;
+let _lastSimUiSpeed = null;
+
+function updateSimBarUI(m, force = false) {
+  if (!m) return;
+  const now = performance.now();
+  const stateChanged = force || m.running !== _lastSimUiRunning || m.speed !== _lastSimUiSpeed || m.simTime === 0;
+  if (!stateChanged && (now - _lastSimUiTs) < 110) return;
+  _lastSimUiTs = now;
+  _lastSimUiRunning = m.running;
+  _lastSimUiSpeed = m.speed;
+
+  const spdVal = Number(m.speed ?? 1);
+  const spdTxt = `${Number.isInteger(spdVal) ? spdVal : spdVal.toFixed(1)}×`;
+  const playBtn = document.getElementById('btnSimPlay');
+  const playUiKey = `${getLang()}|${m.running ? 1 : 0}|${spdTxt}`;
+  if (playBtn.dataset.uiKey !== playUiKey) {
+    playBtn.dataset.uiKey = playUiKey;
+    playBtn.innerHTML = `${iconSvg(m.running ? 'pause' : 'play', 'ico sm')} <span>${m.running ? t('pause') : t('play')}</span> <em id="lblIslandSpeed" class="di-speed-tag">${spdTxt}</em>`;
+  }
+  playBtn.classList.toggle('running', m.running);
+
+  const spdSlider = document.getElementById('simSpeedSlider');
+  const spdBadge = document.getElementById('lblSimSpeedVal');
+  if (spdSlider && document.activeElement !== spdSlider) spdSlider.value = String(spdVal);
+  if (spdBadge) spdBadge.textContent = spdTxt;
+
+  document.getElementById('simKpiTime').innerHTML = `${iconSvg('clock', 'ico sm')} ${m.simTime.toFixed(1)}s`;
+  document.getElementById('simKpiWip').innerHTML = `${iconSvg('box', 'ico sm')} ${t('active')}: ${m.wip}`;
+  document.getElementById('simKpiOp').innerHTML = `${iconSvg('user', 'ico sm')} ${t('operators')}: ${m.opCount ?? 0}`;
+  document.getElementById('simKpiDone').innerHTML = `${iconSvg('check', 'ico sm')} ${t('output')}: ${m.completed || 0}`;
+  const bypassEl = document.getElementById('simKpiBypass');
+  const bp = m.bypassedCount || 0;
+  const drp = m.droppedCount || 0;
+  const warnLabel = drp > 0 && bp > 0
+    ? `${t('dropped')}: ${drp} · ${t('bypass')}: ${bp}`
+    : drp > 0
+      ? `${t('dropped')}: ${drp}`
+      : `${t('bypass')}: ${bp}`;
+  bypassEl.innerHTML = `${iconSvg('alert', 'ico sm')} ${warnLabel}`;
+  bypassEl.classList.toggle('hidden', bp === 0 && drp === 0);
+  bypassEl.classList.toggle('warn', bp > 0 || drp > 0);
+  document.getElementById('simKpiThroughput').innerHTML = `${iconSvg('speed', 'ico sm')} ${m.throughputPerHour} /h`;
+  document.getElementById('simKpiLinks').innerHTML = `${iconSvg('link', 'ico sm')} ${m.linkCount} ${t('links')}`;
+
+  renderLineResourceBoard(m, true);
+  updatePresentationMetricsUI(m);
+  const sel = store.getSelectedParts();
+  if (sel.length === 1 && (isContainerCapablePart(sel[0]) || isUnderrideLiftablePart(sel[0])) && !isVehiclePart(sel[0])) {
+    const liveCnt = simEngine.containers.get(sel[0].id);
+    if (liveCnt) {
+      const fillTxt = formatLiveContainerFillText(sel[0], liveCnt);
+      const fillEl = document.getElementById('lblContainerFill');
+      if (fillEl) fillEl.textContent = fillTxt;
+      const accFillEl = accPanel?.querySelector('#accLiveContainerFill');
+      if (accFillEl && accFillEl.dataset.partId === sel[0].id) accFillEl.textContent = fillTxt;
+    }
+  }
+}
+
+const simEngine = new FactorySimEngine(store, scene3d, updateSimBarUI);
+scene3d.setSceneRebuiltCallback(() => simEngine.syncLivePosesTo3D?.());
+
+function ensureFactoryRouting() {
+  store.factory.routing = ensureRoutingGraph(store.factory.routing || createDefaultRouting());
+  return store.factory.routing;
+}
+
+const routingBoardEl = document.getElementById('routingBoard');
+const flowchartEditor = new FlowchartRoutingEditor(
+  routingBoardEl,
+  store,
+  (msg) => commitRoutingChange(msg)
+);
+
+function startPlacingWaypointPin() {
+  const pinTpl = store.getAllCatalog().find(c => c.assetId === 'LGC_WAYPOINT_PIN_01');
+  if (!pinTpl) return;
+  toggleRoutingBoard(false);
+  if (workspaceMode !== 'design') setWorkspaceMode('design');
+  startPlacing(pinTpl, true);
+  hint(`${t('fc_pal_pin')} — Click trên mặt sàn để ghim điểm đến & phạm vi bán kính (Esc để dừng)`);
+}
+flowchartEditor.onPlacePin = () => startPlacingWaypointPin();
+
+function commitRoutingChange(msg = '') {
+  store.emit('geometry');
+  simEngine.rebuildNetwork();
+  renderRoutingBoard();
+  updateSelToolbar();
+  updateSimBarUI(simEngine.getMetrics());
+  if (msg) toast(msg);
+}
+
+function renderRoutingBoard() {
+  if (!routingBoardEl || routingBoardEl.classList.contains('hidden')) return;
+  flowchartEditor.render();
+}
+
+function toggleRoutingBoard(forceOpen = null, flowMode = null, lineKey = null) {
+  const willOpen = forceOpen !== null ? forceOpen : routingBoardEl.classList.contains('hidden');
+  routingBoardEl.classList.toggle('hidden', !willOpen);
+  document.getElementById('btnSimRouting').classList.toggle('active', willOpen);
+  updateSelToolbar();
+  if (willOpen) {
+    toggleLineResourceBoard(false);
+    if (flowMode || lineKey) flowchartEditor.setMode(flowMode || 'op', lineKey);
+    else renderRoutingBoard();
+    const rEntry = popups.windows.get('routing');
+    if (!rEntry?.customMoved) {
+      popups.placeCentered(routingBoardEl, { safeTop: 76, safeLeft: 72, fallbackW: 980, fallbackH: 580 });
+    } else {
+      popups.clampAll();
+    }
+    popups.bringToFront('routing');
+    requestAnimationFrame(() => flowchartEditor.render());
+  }
+}
+
+routingBoardEl.addEventListener('click', (e) => {
+  if (e.target.closest('#btnCloseRoutingBoard')) toggleRoutingBoard(false);
+});
+
+document.getElementById('btnSimPlay').addEventListener('click', () => {
+  if (workspaceMode !== 'sim') setWorkspaceMode('sim');
+  if (simEngine.running) simEngine.pause();
+  else simEngine.play();
+});
+document.getElementById('btnSimReset')?.addEventListener('click', () => {
+  simEngine.reset();
+  updateSimBarUI(simEngine.getMetrics(), true);
+  toast('Đã đặt lại mô phỏng');
+});
+document.getElementById('simSpeedSlider')?.addEventListener('input', (e) => {
+  const badge = document.getElementById('lblSimSpeedVal');
+  if (badge) badge.textContent = `${e.target.value}×`;
+  simEngine.setSpeed(e.target.value);
+});
+document.getElementById('btnSimRouting').addEventListener('click', () => {
+  const filterVal = simEngine.activeLineKeys instanceof Set && simEngine.activeLineKeys.size === 1
+    ? Array.from(simEngine.activeLineKeys)[0]
+    : (simEngine.activeLineFilter && simEngine.activeLineFilter !== 'ALL' && simEngine.activeLineFilter !== 'MULTI' && simEngine.activeLineFilter !== 'NONE'
+      ? simEngine.activeLineFilter
+      : null);
+  toggleRoutingBoard(null, null, filterVal);
+});
+document.getElementById('btnOpenRoutingFromOp').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  let targetStreamKey = null;
+  if (sel.length === 1) {
+    const sIdx = buildInputStreamsIndex(store.factory.parts || [], store.factory.floorMarkings || []);
+    targetStreamKey = sIdx.resolvePartStream(sel[0])?.streamKey || null;
+  }
+  toggleRoutingBoard(true, 'op', targetStreamKey);
+});
+
+function updateSimLinePickerLabel(lines) {
+  const lbl = document.getElementById('lblSimLineFilter');
+  const chkAll = document.getElementById('chkSimLineAll');
+  const activeSet = simEngine.activeLineKeys;
+  if (!lbl) return;
+  if (activeSet === null) {
+    if (chkAll) { chkAll.checked = true; chkAll.indeterminate = false; }
+    lbl.textContent = lines.length >= 2 ? `${t('all_lines')} (${lines.length})` : t('all_lines');
+    return;
+  }
+  const selected = lines.filter(l => activeSet.has(normalizeLabelKey(l.lineKey)));
+  if (chkAll) {
+    chkAll.checked = selected.length === lines.length && lines.length > 0;
+    chkAll.indeterminate = selected.length > 0 && selected.length < lines.length;
+  }
+  if (selected.length === 0) {
+    lbl.textContent = t('n_lines_selected', { n: 0 });
+  } else if (selected.length === 1) {
+    lbl.textContent = formatLineLabel(selected[0].lineCode, selected[0].isAutoUnnamed);
+  } else if (selected.length === lines.length) {
+    lbl.textContent = `${t('all_lines')} (${lines.length})`;
+  } else {
+    lbl.textContent = t('n_lines_selected', { n: `${selected.length}/${lines.length}` });
+  }
+}
+
+function refreshSimLineOptions() {
+  const listEl = document.getElementById('simLineChecklist');
+  if (!listEl) return;
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const lines = lineIdx.productionLines || [];
+
+  // Prune removed lines from activeLineKeys if user deleted a marking
+  if (simEngine.activeLineKeys instanceof Set) {
+    const validNorm = new Set(lines.map(l => normalizeLabelKey(l.lineKey)));
+    const kept = Array.from(simEngine.activeLineKeys).filter(k => validNorm.has(k));
+    if (kept.length !== simEngine.activeLineKeys.size) {
+      simEngine.setActiveLines(kept.length === lines.length ? 'ALL' : kept);
+    }
+  }
+
+  if (!lines.length) {
+    listEl.innerHTML = `<div class="di-line-empty">—</div>`;
+    updateSimLinePickerLabel(lines);
+    return;
+  }
+
+  const activeSet = simEngine.activeLineKeys;
+  const searchQ = String(document.getElementById('inpSimLineSearch')?.value || '').trim().toLowerCase();
+  listEl.innerHTML = lines.map(ln => {
+    const normKey = normalizeLabelKey(ln.lineKey);
+    const checked = activeSet === null || activeSet.has(normKey);
+    const segTxt = ln.segments?.length ? ` (${ln.segments.slice(0, 3).join(', ')})` : '';
+    const uphTxt = ln.targetUph > 0 ? ` · ${ln.targetUph}/h` : '';
+    const baseLineLbl = formatLineLabel(ln.lineCode, ln.isAutoUnnamed);
+    const labelTxt = `${baseLineLbl}${ln.isAutoUnnamed ? '' : segTxt}${uphTxt}`;
+    const hiddenStyle = searchQ && !labelTxt.toLowerCase().includes(searchQ) ? ' style="display:none"' : '';
+    return `
+      <label class="di-line-chk"${hiddenStyle}>
+        <input type="checkbox" data-sim-line-key="${_escRes(ln.lineKey)}" ${checked ? 'checked' : ''} />
+        <span>${_escRes(labelTxt)}</span>
+      </label>
+    `;
+  }).join('');
+
+  updateSimLinePickerLabel(lines);
+}
+
+document.getElementById('inpSimLineSearch')?.addEventListener('input', () => {
+  const q = String(document.getElementById('inpSimLineSearch')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('#simLineChecklist .di-line-chk').forEach(lbl => {
+    const txt = (lbl.textContent || '').toLowerCase();
+    lbl.style.display = (!q || txt.includes(q)) ? '' : 'none';
+  });
+});
+
+document.getElementById('btnSimLineFilter')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!simLineFilterPop) return;
+  const willOpen = simLineFilterPop.classList.contains('hidden');
+  closeAllMenus();
+  if (willOpen) {
+    const sInp = document.getElementById('inpSimLineSearch');
+    if (sInp) sInp.value = '';
+    refreshSimLineOptions();
+    simLineFilterPop.classList.remove('hidden');
+    e.currentTarget.classList.add('open');
+  }
+});
+
+document.getElementById('chkSimLineAll')?.addEventListener('change', (e) => {
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const lines = lineIdx.productionLines || [];
+  const allOn = Boolean(e.target.checked);
+  if (allOn) {
+    simEngine.setActiveLines('ALL');
+  } else {
+    simEngine.setActiveLines([]);
+  }
+  refreshSimLineOptions();
+  updateSimBarUI(simEngine.getMetrics());
+  if (lineResBoardEl && !lineResBoardEl.classList.contains('hidden')) {
+    activeLineResourceScope = 'ALL';
+    renderLineResourceBoard();
+  }
+  toast(allOn
+    ? `Running all ${lines.length || ''} 5S lines`
+    : 'Paused all lines — check one or more lines to simulate');
+});
+
+document.getElementById('simLineChecklist')?.addEventListener('change', (e) => {
+  const cb = e.target.closest('input[data-sim-line-key]');
+  if (!cb) return;
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const lines = lineIdx.productionLines || [];
+  const checkedBoxes = Array.from(document.querySelectorAll('#simLineChecklist input[data-sim-line-key]:checked'));
+  const checkedKeys = checkedBoxes.map(el => el.dataset.simLineKey).filter(Boolean);
+  if (lines.length > 0 && checkedKeys.length === lines.length) {
+    simEngine.setActiveLines('ALL');
+  } else {
+    simEngine.setActiveLines(checkedKeys);
+  }
+  updateSimLinePickerLabel(lines);
+  updateSimBarUI(simEngine.getMetrics());
+  if (lineResBoardEl && !lineResBoardEl.classList.contains('hidden')) {
+    activeLineResourceScope = checkedKeys.length === 1 ? checkedKeys[0] : 'ALL';
+    renderLineResourceBoard();
+  }
+});
+
+// ==================== ĐĂNG KÝ TOÀN BỘ CỬA SỔ POPUP VÀO UNIFIED POPUP MANAGER ====================
+popups.register('routing', routingBoardEl, {
+  handleSelector: '.fc-header',
+  closeOnOutside: true,
+  onClose: () => toggleRoutingBoard(false),
+  ignoreOutsideSelectors: ['#btnSimRouting', '#btnOpenRoutingFromOp', '#btnOpenVehFlowFromSel', '#btnOpenVehFlowFromElev', '#btnOpenCrowdFlowFromSel', '#btnOpenCrowdFlowFromPin']
+});
+popups.register('lineRes', lineResBoardEl, {
+  handleSelector: '.lr-head',
+  closeOnOutside: true,
+  onClose: () => toggleLineResourceBoard(false),
+  ignoreOutsideSelectors: ['#btnLineResources']
+});
+popups.register('acc', accPanel, {
+  handleSelector: '.acc-head',
+  closeOnOutside: true,
+  onClose: () => accPanel.classList.add('hidden'),
+  ignoreOutsideSelectors: ['#selToolbar', '#btnAccessories']
+});
+popups.register('sel', selToolbar, {
+  handleSelector: '.sel-head-row',
+  closeOnOutside: false
+});
+popups.register('archEdit', document.getElementById('archEditPop'), {
+  handleSelector: '.arch-edit-head',
+  closeOnOutside: false
+});
+popups.register('tray', trayEl, {
+  handleSelector: '#trayDragHandle',
+  closeOnOutside: true,
+  isOpen: () => !pinnedTray && !trayEl.classList.contains('hidden'),
+  onClose: () => closeTrayContext(),
+  ignoreOutsideSelectors: ['#btnTogglePinnedTray']
+});
+const modalImpEl = document.getElementById('modalImportPart');
+if (modalImpEl) {
+  popups.register('modalImport', modalImpEl, {
+    handleSelector: '.gmodal-head',
+    isModalBackdrop: true,
+    dragTargetEl: modalImpEl.querySelector('.gmodal') || modalImpEl,
+    closeOnOutside: true,
+    onClose: () => document.getElementById('impBtnClose')?.click()
+  });
+}
+if (modalNewProj) {
+  popups.register('modalNewProj', modalNewProj, {
+    handleSelector: '.gmodal-head',
+    isModalBackdrop: true,
+    dragTargetEl: modalNewProj.querySelector('.gmodal') || modalNewProj,
+    closeOnOutside: true,
+    onClose: () => modalNewProj.classList.add('hidden')
+  });
+}
+
+const importer = new PartImportController(store, () => THREE, {
+  onToast: toast,
+  onImported: (savedPart) => {
+    activeTab = 'all';
+    activeGroupFilter = 0;
+    renderTray();
+    const tpl = store.libraryTemplates.find(t => t.libId === savedPart.id);
+    if (tpl && ready) {
+      startPlacing(tpl, true);
+      hint(`Imported "${tpl.name}" — Click on floor to place`);
+    }
+  }
+});
+
+document.getElementById('btnOpenImport').addEventListener('click', () => {
+  closeAllMenus();
+  importer.openPicker();
+});
+
+document.getElementById('inpQuickLenM').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (!raw || raw <= 0) return;
+  const newMm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
+  stretchPartLengthMm(sel[0], newMm);
+});
+
+document.getElementById('inpQuickWidM').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (!raw || raw <= 0) return;
+  const newMm = Math.max(280, Math.min(2500, raw >= 150 ? Math.round(raw) : Math.round(raw * 1000)));
+  store.updatePart(sel[0].id, { w: newMm }, true);
+  toast(`Đã đổi bề rộng băng tải thành ${fmtM(newMm)} m`);
+});
+
+// Nhập tay Dài × Rộng (Bàn, Bàn bi lăn) & Dài × Rộng × Cao (Sản phẩm, Jig)
+function applyInlineDimInputs() {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const mode = getEditableSizeMode(p);
+  if (!mode) return;
+  const parseMm = (id, cur, minMm, maxMm) => {
+    const el = document.getElementById(id);
+    if (!el) return cur;
+    const raw = parseFloat(String(el.value).replace(',', '.'));
+    if (!raw || raw <= 0) return cur;
+    const mm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
+    return Math.max(minMm, Math.min(maxMm, mm));
+  };
+  const nextL = parseMm('inpDimLM', p.l, 40, 15000);
+  const nextW = parseMm('inpDimWM', p.w, 40, 15000);
+  const patch = { l: nextL, w: nextW };
+  if (mode === 'lwh') {
+    patch.h = parseMm('inpDimHM', p.h, 20, 5000);
+  }
+  store.updatePart(p.id, patch, true);
+  updateSelToolbar();
+  toast(`Đã đổi kích thước "${p.name}": ${fmtM(patch.l)}×${fmtM(patch.w)}${patch.h ? `×${fmtM(patch.h)}` : ''} m`);
+}
+document.getElementById('inpDimLM')?.addEventListener('change', applyInlineDimInputs);
+document.getElementById('inpDimWM')?.addEventListener('change', applyInlineDimInputs);
+document.getElementById('inpDimHM')?.addEventListener('change', applyInlineDimInputs);
+
+// Chỉnh Góc cong (30°–180°), Bán kính R (m), Rộng băng (m) cho Băng tải cong tham số
+function applyCurvedConveyorParams(overrideAngle = null) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCurvedConveyorPart(sel[0])) return;
+  const p = sel[0];
+  const cur = computeCurvedConveyorSpec(p);
+  const rawAng = overrideAngle !== null ? overrideAngle : parseFloat(String(document.getElementById('inpCurveAngleDeg')?.value || '').replace(',', '.'));
+  const rawRad = parseFloat(String(document.getElementById('inpCurveRadiusM')?.value || '').replace(',', '.'));
+  const rawBw = parseFloat(String(document.getElementById('inpCurveBeltW')?.value || '').replace(',', '.'));
+  const curveAngleDeg = (!Number.isNaN(rawAng) && rawAng > 0) ? Math.max(30, Math.min(180, Math.round(rawAng))) : cur.angleDeg;
+  const curveBeltWidthM = (!Number.isNaN(rawBw) && rawBw > 0) ? Math.max(0.30, Math.min(1.20, Math.round(rawBw * 100) / 100)) : cur.beltW;
+  const curveRadiusM = (!Number.isNaN(rawRad) && rawRad > 0) ? Math.max(curveBeltWidthM * 0.5 + 0.16, Math.min(2.60, Math.round(rawRad * 100) / 100)) : cur.radiusM;
+  const nextSpec = computeCurvedConveyorSpec({ ...p, curveAngleDeg, curveRadiusM, curveBeltWidthM });
+  store.updatePart(p.id, {
+    curveAngleDeg,
+    curveRadiusM,
+    curveBeltWidthM,
+    l: Math.round(nextSpec.sizeX * 1000),
+    w: Math.round(nextSpec.sizeZ * 1000)
+  }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(`↻ Băng tải cong ${curveAngleDeg}° · R=${curveRadiusM.toFixed(2)}m (cung ${nextSpec.arcLengthM.toFixed(2)}m)`);
+}
+document.getElementById('inpCurveAngleDeg')?.addEventListener('change', () => applyCurvedConveyorParams(null));
+document.getElementById('inpCurveRadiusM')?.addEventListener('change', () => applyCurvedConveyorParams(null));
+document.getElementById('inpCurveBeltW')?.addEventListener('change', () => applyCurvedConveyorParams(null));
+document.getElementById('selCurveRow')?.querySelectorAll('[data-curve-angle]').forEach(btn => {
+  btn.addEventListener('click', () => applyCurvedConveyorParams(Number(btn.dataset.curveAngle)));
+});
+
+// Gán link OP cho Thiết bị Bán tự động & Xe đẩy tay 1 mặt
+document.getElementById('btnToggleSemiAuto')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const next = !isSemiAutoMachinePart(p);
+  store.updatePart(p.id, { semiAuto: next }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(next ? '🔧 Đã bật Bán tự động — cần gán OP vận hành máy mới chạy' : '⚙️ Đã chuyển sang Tự động hoàn toàn');
+});
+document.getElementById('selMachineOpLink')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const opId = e.target.value || null;
+  store.updatePart(p.id, { linkedOpId: opId }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  const opPart = opId ? (store.factory.parts || []).find(x => x.id === opId) : null;
+  toast(opPart ? `🔗 Đã gán "${opPart.name}" vận hành "${p.name}"` : `Đã gỡ gán OP khỏi "${p.name}"`);
+});
+
+function applyConveyorPitchFromInputs() {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const rawSec = parseFloat(String(document.getElementById('inpConvPitchSec').value).replace(',', '.'));
+  const rawCm = parseFloat(String(document.getElementById('inpConvPitchCm').value).replace(',', '.'));
+  const curSpec = getConveyorPitchSpec(p, getEffectiveContract(p).traits);
+  const pitchSec = (!Number.isNaN(rawSec) && rawSec > 0)
+    ? Math.max(0.2, Math.min(120, Math.round(rawSec * 10) / 10))
+    : curSpec.pitchSec;
+  const pitchCm = (!Number.isNaN(rawCm) && rawCm >= 10)
+    ? Math.max(10, Math.min(200, Math.round(rawCm)))
+    : curSpec.pitchCm;
+  const speedM_s = (pitchCm * 0.01) / pitchSec;
+  store.updatePart(p.id, { pitchSec, pitchCm, speedM_s }, true);
+  updateSelToolbar();
+  toast(`⏱ Nhịp băng tải: ${pitchSec} s/ô (${pitchCm}cm · ${speedM_s.toFixed(2)} m/s)`);
+}
+
+document.getElementById('inpConvPitchSec').addEventListener('change', applyConveyorPitchFromInputs);
+document.getElementById('inpConvPitchCm').addEventListener('change', applyConveyorPitchFromInputs);
+
+document.getElementById('selOpRole').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const opId = sel[0].id;
+  const role = e.target.value;
+  if (role === 'packing') {
+    store.updatePart(opId, { opRole: 'packing', stationCode: 'PACK', name: 'OP Xếp thùng (Pallet)' }, true);
+    toast('📦 Đã chuyển sang OP Xếp thùng (Pallet Packing) — tự bê thùng đầy của OP Output xếp chồng lên Pallet & bù Pallet rỗng khi xe kéo đi!');
+  } else if (role === 'output') {
+    store.updatePart(opId, { opRole: 'output', stationCode: 'OUT', name: 'OP Output (Đóng khay)' }, true);
+    toast('📦 Đã chuyển sang OP Output — nhặt thành phẩm cuối đóng vào khay/thùng');
+  } else if (role === 'input') {
+    store.updatePart(opId, { opRole: 'input', stationCode: 'IN', name: 'OP Input (Cấp phôi)' }, true);
+    toast('📥 Đã chuyển sang OP Input — lấy hàng từ khay/kệ cấp lên băng tải');
+  } else if (role === 'test') {
+    const cur = String(sel[0].stationCode || '').trim();
+    const curKey = normalizeLabelKey(cur);
+    const code = (cur && curKey !== 'OUT' && curKey !== 'IN') ? cur : nextAutoStationCode('T');
+    store.updatePart(opId, { opRole: 'test', stationCode: code, name: `OP Test ${code}` }, true);
+    toast(`🧪 Đã chuyển sang OP Test "${code}" — tự di chuyển tới khuôn/máy "${code}"`);
+  } else {
+    const cur = String(sel[0].stationCode || '').trim();
+    const curKey = normalizeLabelKey(cur);
+    const code = (cur && curKey !== 'OUT' && curKey !== 'IN') ? cur : nextAutoStationCode('A');
+    store.updatePart(opId, { opRole: 'station', stationCode: code, name: `OP ${code}` }, true);
+    toast(`👷 Đã chuyển sang Công đoạn "${code}"`);
+  }
+  // Tự đồng bộ loại thùng (input / output) cho các thùng đã được tạo / link sẵn từ OP này trước khi đổi vai trò!
+  const syncedKind = role === 'output' ? 'output' : role === 'input' ? 'input' : 'product';
+  for (const p of store.factory.parts || []) {
+    if (p.linkedOpId === opId && p.containerKind !== 'jig' && isContainerCapablePart(p)) {
+      store.updatePart(p.id, { containerKind: syncedKind }, false);
+    }
+  }
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+});
+
+document.getElementById('inpOpStation').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = String(e.target.value || '').trim();
+  if (!raw) return;
+  const sIdxSt = buildInputStreamsIndex(store.factory.parts || [], store.factory.floorMarkings || []);
+  const opStreamKeySt = sIdxSt.resolvePartStream(sel[0])?.streamKey || '';
+  const rt = getRoutingForLine(store.factory, opStreamKeySt);
+  const rule = resolveOpRoutingRule(rt, raw, opStreamKeySt);
+  if (sel[0].opRole === 'test') {
+    store.updatePart(sel[0].id, { opRole: 'test', stationCode: raw, name: `OP Test ${raw}` }, true);
+    updateSelToolbar();
+    toast(rule.matched
+      ? `🧪 Đã gán OP Test "${raw}" (${rule.inputStage} → ${rule.outputStage})`
+      : `🧪 Đã gán OP Test "${raw}" — nhớ thêm vào 📋 Lưu trình nếu chưa có`);
+    return;
+  }
+  store.updatePart(sel[0].id, { opRole: 'station', stationCode: raw, name: `OP ${raw}` }, true);
+  updateSelToolbar();
+  toast(rule.matched
+    ? `👷 Đã gán "${raw}" (${rule.inputStage} → ${rule.outputStage})`
+    : `👷 Đã gán nhãn "${raw}" — mở 📋 Lưu trình để thêm bước cho nhãn này`);
+});
+
+const commitFlowStreamField = (rawVal) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const clean = String(rawVal || '').trim().replace(/[:]+/g, '-');
+  store.updatePart(sel[0].id, { flowStream: clean }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+  toast(clean ? `🔀 Đã gán luồng lưu trình "${clean}"` : '🔀 Đã đặt lại luồng tự động theo làn băng tải');
+};
+
+document.getElementById('inpOpStream')?.addEventListener('change', (e) => commitFlowStreamField(e.target.value));
+document.getElementById('inpAutoInputStream')?.addEventListener('change', (e) => commitFlowStreamField(e.target.value));
+
+function syncLiveSourceTimer(partId, nextSec) {
+  for (const s of simEngine.sources || []) {
+    if (s.partId === partId) {
+      s.cycleSec = nextSec;
+      s.timer = Math.min(s.timer, nextSec * 0.92);
+    }
+  }
+}
+
+function commitAutoInputSecFromToolbar(showToast = true) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCapacityFeederPart(sel[0])) return;
+  const el = document.getElementById('inpAutoInputSec');
+  const raw = parseFloat(String(el.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.3) return;
+  const sec = Math.max(0.3, Math.min(120, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { inputCycleSec: sec }, showToast);
+  syncLiveSourceTimer(sel[0].id, sec);
+  if (showToast) {
+    updateSelToolbar();
+    toast(`Feeder cycle: ${sec}s / piece (stops when capacity reaches 0)`);
+  }
+}
+
+document.getElementById('inpAutoInputSec').addEventListener('change', () => commitAutoInputSecFromToolbar(true));
+document.getElementById('inpAutoInputSec').addEventListener('input', () => commitAutoInputSecFromToolbar(false));
+
+document.getElementById('btnOpUseJig').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const next = !sel[0].useJig;
+  store.updatePart(sel[0].id, {
+    useJig: next,
+    name: next ? 'OP Input (Cấp phôi + Jig)' : 'OP Input (Cấp phôi)'
+  }, true);
+  updateSelToolbar();
+  toast(next ? '🔧 Input ĐÃ CHỌN chạy kèm Jig — các trạm sau thao tác trực tiếp trên băng' : 'Đã TẮT chạy Jig — các trạm sau nhặt hàng lên bàn');
+});
+
+document.getElementById('btnOpSeatToggle')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const op = sel[0];
+  const currentlySeated = Boolean(op.seated || op.seatPartId);
+  if (currentlySeated) {
+    store.updatePart(op.id, { seated: false, seatPartId: null }, true);
+    updateSelToolbar();
+    toast(`🧍 ${op.name} đã đứng lên`);
+    return;
+  }
+  // Tìm ghế trống gần nhất trong vòng 1.8m trên cùng tầng
+  const lv = op.levelId || 'lv-1';
+  let bestChair = null;
+  let bestDist = 1800;
+  for (const ch of (store.factory.parts || [])) {
+    if (!isChairPart(ch) || (ch.levelId || 'lv-1') !== lv) continue;
+    const taken = (store.factory.parts || []).some(o => o.id !== op.id && o.seatPartId === ch.id);
+    if (taken) continue;
+    const d = Math.hypot(ch.x - op.x, ch.y - op.y);
+    if (d < bestDist) { bestDist = d; bestChair = ch; }
+  }
+  if (bestChair) {
+    const hasBack = bestChair.assetId === 'STN_ESD_CHAIR_01' || bestChair.shape === 'chair' || Boolean(bestChair.traits?.seat?.has_backrest);
+    store.updatePart(op.id, {
+      x: bestChair.x,
+      y: bestChair.y,
+      z: bestChair.z || 0,
+      ...(hasBack ? { rotDeg: bestChair.rotDeg || 0 } : {}),
+      seatPartId: bestChair.id,
+      seated: true
+    }, true);
+    updateSelToolbar();
+    toast(`🪑 ${op.name} đã ngồi lên "${bestChair.name}"`);
+  } else {
+    store.updatePart(op.id, { seated: true, seatPartId: null }, true);
+    updateSelToolbar();
+    toast(`🪑 Đã chuyển ${op.name} sang tư thế ngồi (đặt thêm ghế dưới chân để khớp ghế)`);
+  }
+});
+
+document.getElementById('btnOpReleaseJig').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const next = !sel[0].releaseJig;
+  store.updatePart(sel[0].id, { releaseJig: next }, true);
+  updateSelToolbar();
+  toast(next ? `🔧 Đã BẬT tách & thả Jig về băng tải hồi Jig tại ${sel[0].stationCode || 'OP'}` : 'Đã TẮT thả Jig hồi');
+});
+
+document.getElementById('btnAutoUseJig').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCapacityFeederPart(sel[0])) return;
+  const next = !sel[0].useJig;
+  store.updatePart(sel[0].id, { useJig: next }, true);
+  updateSelToolbar();
+  toast(next ? 'Feeder Jig: ON' : 'Feeder Jig: OFF');
+});
+
+document.getElementById('inpContainerFlowLabel')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isContainerCapablePart(sel[0])) return;
+  const lbl = String(e.target.value || '').trim().toUpperCase();
+  store.updatePart(sel[0].id, { flowLabel: lbl || null }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(lbl ? `🏷️ Đã gán nhãn Flow "${lbl}" cho ${sel[0].name} (Xe có thể tìm đường tự động tới!)` : 'Đã xóa nhãn Flow');
+});
+
+document.getElementById('selVehMode')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isVehiclePart(sel[0])) return;
+  const mode = e.target.value === 'manual' ? 'manual' : 'auto_flow';
+  store.updatePart(sel[0].id, { vehMode: mode }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(mode === 'auto_flow'
+    ? '🚛 Đã chuyển sang Flow 5S Tự tìm đường A* theo điều kiện Lưu trình Xe!'
+    : '✏️ Đã chuyển sang chạy theo Tuyến vẽ tay');
+});
+
+document.getElementById('inpVehFlowLabel')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isVehiclePart(sel[0])) return;
+  const lbl = String(e.target.value || '').trim().toUpperCase();
+  store.updatePart(sel[0].id, { flowLabel: lbl || null }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(lbl ? `🚛 Nhãn xe: "${lbl}"` : 'Đã xóa nhãn xe (nhận mọi lệnh VX)');
+});
+
+function commitVehSpeedFromToolbar(showToast = true) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isVehiclePart(sel[0])) return;
+  const raw = parseFloat(String(document.getElementById('inpVehSpeed')?.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const spd = Math.max(0.15, Math.min(8.0, Math.round(raw * 100) / 100));
+  store.updatePart(sel[0].id, { vehSpeedM_s: spd }, showToast);
+  if (showToast) {
+    updateSelToolbar();
+    toast(`⚡ Tốc độ xe "${sel[0].name}": ${spd} m/s`);
+  }
+}
+document.getElementById('inpVehSpeed')?.addEventListener('change', () => commitVehSpeedFromToolbar(true));
+document.getElementById('inpVehSpeed')?.addEventListener('input', () => commitVehSpeedFromToolbar(false));
+
+document.getElementById('inpVehLoadSec')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isVehiclePart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.2) return;
+  const sec = Math.max(0.4, Math.min(60, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { vehLoadSec: sec }, true);
+  updateSelToolbar();
+  toast(`⏱ Thời gian nâng/hạ kiện hàng: ${sec}s`);
+});
+
+document.getElementById('btnOpenVehFlowFromSel')?.addEventListener('click', () => {
+  toggleRoutingBoard(true, 'vehicle');
+});
+
+// ==================== ĐIỀU KHIỂN THANG MÁY TẢI HÀNG ĐA TẦNG (FREIGHT ELEVATOR) ====================
+document.getElementById('inpElevFlowLabel')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isElevatorPart(sel[0])) return;
+  const code = String(e.target.value || '').trim().toUpperCase() || 'E1';
+  store.updatePart(sel[0].id, { flowLabel: code }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('selElevTargetLevel')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isElevatorPart(sel[0])) return;
+  const nextLvId = String(e.target.value || '').trim();
+  if (!nextLvId) return;
+  store.updatePart(sel[0].id, { targetLevelId: nextLvId, cutsUpperSlab: true }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+  const evInfo = store.resolveElevatorLevels(sel[0]);
+  if (evInfo?.fromLevel && evInfo?.toLevel) {
+    toast(t('elev_linked_toast', {
+      code: sel[0].flowLabel || 'E1',
+      from: localizeLevelName(evInfo.fromLevel.name),
+      to: localizeLevelName(evInfo.toLevel.name)
+    }));
+  }
+});
+
+document.getElementById('btnElevAddUpperLevel')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isElevatorPart(sel[0])) return;
+  const p = sel[0];
+  const newLv = store.addCoaxialLevel({ activateNow: false });
+  store.levelViewMode = 'all';
+  store.updatePart(p.id, { targetLevelId: newLv.id, cutsUpperSlab: true }, false);
+  store.emit('visibility');
+  renderLevelsBar();
+  syncLevelContextPill();
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+  const evInfo = store.resolveElevatorLevels(p);
+  toast(t('elev_linked_toast', {
+    code: p.flowLabel || 'E1',
+    from: localizeLevelName(evInfo?.fromLevel?.name || 'Tầng 1'),
+    to: localizeLevelName(newLv.name)
+  }));
+});
+
+function commitElevSpeedFromToolbar(showToast = true) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isElevatorPart(sel[0])) return;
+  const raw = parseFloat(String(document.getElementById('inpElevSpeed')?.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const spd = Math.max(0.2, Math.min(4.0, Math.round(raw * 100) / 100));
+  store.updatePart(sel[0].id, { elevSpeedM_s: spd }, showToast);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  if (showToast) {
+    updateSelToolbar();
+  }
+}
+document.getElementById('inpElevSpeed')?.addEventListener('change', () => commitElevSpeedFromToolbar(true));
+document.getElementById('inpElevSpeed')?.addEventListener('input', () => commitElevSpeedFromToolbar(false));
+
+function commitElevDoorSecFromToolbar(showToast = true) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isElevatorPart(sel[0])) return;
+  const raw = parseFloat(String(document.getElementById('inpElevDoorSec')?.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const doorSec = Math.max(0.2, Math.min(30.0, Math.round(raw * 100) / 100));
+  store.updatePart(sel[0].id, { elevDoorSec: doorSec }, showToast);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  if (showToast) {
+    updateSelToolbar();
+    renderRoutingBoard();
+  }
+}
+document.getElementById('inpElevDoorSec')?.addEventListener('change', () => commitElevDoorSecFromToolbar(true));
+document.getElementById('inpElevDoorSec')?.addEventListener('input', () => commitElevDoorSecFromToolbar(false));
+
+document.getElementById('btnOpenVehFlowFromElev')?.addEventListener('click', () => {
+  toggleRoutingBoard(true, 'vehicle');
+});
+
+// ==================== ĐIỀU KHIỂN ĐOÀN NGƯỜI DI CHUYỂN & GHIM ĐỊNH VỊ GOOGLE-STYLE ====================
+document.getElementById('inpCrowdCode')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCrowdGroupPart(sel[0])) return;
+  const code = String(e.target.value || '').trim().toUpperCase() || 'G1';
+  store.updatePart(sel[0].id, { crowdCode: code, flowLabel: code }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('inpCrowdCount')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCrowdGroupPart(sel[0])) return;
+  const cnt = Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 8)));
+  store.updatePart(sel[0].id, { crowdCount: cnt }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('inpCrowdSpeed')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCrowdGroupPart(sel[0])) return;
+  const spd = Math.max(0.3, Math.min(3.5, Math.round((parseFloat(String(e.target.value).replace(',', '.')) || 1.15) * 100) / 100));
+  store.updatePart(sel[0].id, { crowdSpeedM_s: spd }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('inpCrowdGap')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCrowdGroupPart(sel[0])) return;
+  const gap = Math.max(0.15, Math.min(15, Math.round((parseFloat(String(e.target.value).replace(',', '.')) || 0.85) * 100) / 100));
+  store.updatePart(sel[0].id, { crowdGapSec: gap }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('btnCrowdLoop')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isCrowdGroupPart(sel[0])) return;
+  const next = !Boolean(sel[0].crowdLoop);
+  store.updatePart(sel[0].id, { crowdLoop: next }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('btnPlacePinFromCrowd')?.addEventListener('click', () => startPlacingWaypointPin());
+document.getElementById('btnPlaceNextPin')?.addEventListener('click', () => startPlacingWaypointPin());
+document.getElementById('btnOpenCrowdFlowFromSel')?.addEventListener('click', () => toggleRoutingBoard(true, 'crowd'));
+document.getElementById('btnOpenCrowdFlowFromPin')?.addEventListener('click', () => toggleRoutingBoard(true, 'crowd'));
+
+document.getElementById('inpPinCode')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isWaypointPinPart(sel[0])) return;
+  const code = String(e.target.value || '').trim().toUpperCase() || 'M1';
+  store.updatePart(sel[0].id, { pinCode: code, flowLabel: code }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+function commitPinRadiusFromToolbar(recordHistory = true) {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isWaypointPinPart(sel[0])) return;
+  const raw = parseFloat(String(document.getElementById('inpPinRadius')?.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const rad = Math.max(0.4, Math.min(15, Math.round(raw * 100) / 100));
+  store.updatePart(sel[0].id, { pinRadiusM: rad }, recordHistory);
+  if (recordHistory) {
+    if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+    updateSelToolbar();
+    renderRoutingBoard();
+  }
+}
+document.getElementById('inpPinRadius')?.addEventListener('input', () => commitPinRadiusFromToolbar(false));
+document.getElementById('inpPinRadius')?.addEventListener('change', () => commitPinRadiusFromToolbar(true));
+
+document.getElementById('inpPinDwell')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isWaypointPinPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value || '').replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const dw = Math.max(0.2, Math.min(300, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { pinDwellSec: dw }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  renderRoutingBoard();
+});
+
+document.getElementById('inpContainerCap').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isContainerCapablePart(sel[0])) return;
+  const raw = Math.round(Number(e.target.value));
+  if (Number.isNaN(raw) || raw < 1) return;
+  const cap = Math.max(1, Math.min(9999, raw));
+  store.updatePart(sel[0].id, { capacity: cap }, true);
+  updateSelToolbar();
+  toast(`📦 Đã đặt sức chứa cho "${sel[0].name}": ${cap} sản phẩm`);
+});
+
+document.getElementById('btnResetContainerFill').addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isContainerCapablePart(sel[0])) return;
+  simEngine.resetContainer(sel[0].id);
+  updateSelToolbar();
+  toast(`🔄 Đã làm mới sức chứa "${sel[0].name}"`);
+});
+
+document.getElementById('selContainerKind').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isContainerCapablePart(sel[0])) return;
+  const val = e.target.value;
+  store.updatePart(sel[0].id, { containerKind: val === 'auto' ? null : val }, true);
+  if (workspaceMode === 'sim') simEngine.rebuildNetwork();
+  updateSelToolbar();
+  const msg = val === 'jig'
+    ? '🔧 Đã chuyển thành Khay/Xe chứa Jig'
+    : val === 'input'
+      ? '📥 Đã đặt là Thùng Input (Cấp phôi đầu vào)'
+      : val === 'output'
+        ? '📦 Đã đặt là Thùng Output (Thu thành phẩm)'
+        : val === 'product'
+          ? '📦 Đã chuyển thành Khay Phôi/Thành phẩm'
+          : 'Đã đặt phân loại Tự động';
+  toast(msg);
+});
+
+document.getElementById('selMachineMode')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isFlexibleMachinePart(sel[0])) return;
+  const mode = ['auto', 'inline', 'offline'].includes(e.target.value) ? e.target.value : 'auto';
+  store.updatePart(sel[0].id, { machineMode: mode }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  const modeTxt = mode === 'inline' ? 'Trên chuyền (Inline)' : mode === 'offline' ? 'Ngoài chuyền (Offline)' : 'Tự động nhận diện';
+  toast(`⚙ Chế độ máy: ${modeTxt}`);
+});
+
+document.getElementById('inpTestCode').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isTestEquipmentPart(sel[0])) return;
+  const tCode = String(e.target.value || '').trim();
+  store.updatePart(sel[0].id, { testCode: tCode || null }, true);
+  simEngine.rebuildNetwork();
+  updateSelToolbar();
+  toast(tCode ? `⚙ Đã gán mã "${tCode}" cho thiết bị` : 'Đã bỏ mã công đoạn của thiết bị');
+});
+
+document.getElementById('inpTestHandling').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isTestEquipmentPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.2) return;
+  const sec = Math.max(0.2, Math.min(60, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { handlingTimeSec: sec }, true);
+  updateSelToolbar();
+  toast(`✋ Thời gian thao tác máy: ${sec}s`);
+});
+
+document.getElementById('inpTestTime').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isTestEquipmentPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.4) return;
+  const sec = Math.max(0.4, Math.min(300, Math.round(raw * 10) / 10));
+  const patch = { testTimeSec: sec };
+  if (sel[0].cycleTimeSec != null || sel[0]._effectiveMachineMode === 'inline') patch.cycleTimeSec = sec;
+  store.updatePart(sel[0].id, patch, true);
+  updateSelToolbar();
+  toast(`⏱ Chu kỳ máy: ${sec}s`);
+});
+
+document.getElementById('btnGlueTankQuick')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  const nextOn = !Boolean(p.glueTankOn);
+  store.updatePart(p.id, { glueTankOn: nextOn }, true);
+  updateSelToolbar();
+  const accPanelEl = document.getElementById('accPanel');
+  if (accPanelEl && !accPanelEl.classList.contains('hidden')) {
+    const fresh = store.factory.parts.find(x => x.id === p.id);
+    if (fresh) renderAccPanel(fresh);
+  }
+});
+
+document.getElementById('inpTestEff')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isTestEquipmentPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw)) return;
+  const effPct = Math.max(10, Math.min(200, Math.round(raw)));
+  store.updatePart(sel[0].id, { efficiencyPct: effPct }, true);
+  const ts = simEngine.testStations?.get(sel[0].id);
+  if (ts) ts.efficiencyPct = effPct;
+  updateSelToolbar();
+  toast(`Machine efficiency: ${effPct}%`);
+});
+
+document.getElementById('inpTestFail')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isTestEquipmentPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw)) return;
+  const failPct = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { failRatePct: failPct }, true);
+  const ts = simEngine.testStations?.get(sel[0].id);
+  if (ts) ts.failRatePct = failPct;
+  updateSelToolbar();
+  toast(`Machine fail rate: ${failPct}%`);
+});
+
+document.getElementById('inpRoofLabel')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const txt = String(e.target.value || '').trim();
+  store.updatePart(sel[0].id, { roofLabel: txt || null }, true);
+  updateSelToolbar();
+  toast(txt ? `Roof label: "${txt}"` : 'Cleared roof label');
+});
+
+document.getElementById('inpRoofLabelRot')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw)) return;
+  const rotDeg = (((Math.round(raw) % 360) + 360) % 360);
+  store.updatePart(sel[0].id, { roofLabelRot: rotDeg }, true);
+  updateSelToolbar();
+  toast(`Roof text angle: ${rotDeg}°`);
+});
+
+document.getElementById('btnRotRoofLabel')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const nextRot = ((((Number(sel[0].roofLabelRot) || 0) + 90) % 360) + 360) % 360;
+  store.updatePart(sel[0].id, { roofLabelRot: nextRot }, true);
+  updateSelToolbar();
+  toast(`Roof text rotated to ${nextRot}°`);
+});
+
+document.getElementById('btnClearRoofLabel')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  store.updatePart(sel[0].id, { roofLabel: null }, true);
+  updateSelToolbar();
+  toast('Cleared roof label');
+});
+
+document.getElementById('inpOpCt').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw <= 0) return;
+  const ct = Math.max(0.2, Math.min(120, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { cycleTimeSec: ct }, true);
+  updateSelToolbar();
+  toast(`Cycle time for ${sel[0].stationCode || 'Operator'}: ${ct}s`);
+});
+
+document.getElementById('inpOpEff')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw)) return;
+  const effPct = Math.max(10, Math.min(200, Math.round(raw)));
+  store.updatePart(sel[0].id, { efficiencyPct: effPct }, true);
+  updateSelToolbar();
+  toast(`Operator efficiency: ${effPct}%`);
+});
+
+document.getElementById('inpOpFail')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw)) return;
+  const failPct = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { failRatePct: failPct }, true);
+  updateSelToolbar();
+  toast(`Operator fail rate: ${failPct}%`);
+});
+
+document.getElementById('inpOpPickTime').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.1) return;
+  const sec = Math.max(0.1, Math.min(60, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { pickTimeSec: sec }, true);
+  updateSelToolbar();
+  toast(`⏱ Thời gian lấy lên cho ${sel[0].stationCode || 'OP'}: ${sec}s`);
+});
+
+document.getElementById('inpOpPlaceTime').addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isOperatorPart(sel[0])) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (Number.isNaN(raw) || raw < 0.1) return;
+  const sec = Math.max(0.1, Math.min(60, Math.round(raw * 10) / 10));
+  store.updatePart(sel[0].id, { placeTimeSec: sec }, true);
+  updateSelToolbar();
+  toast(`⏱ Thời gian đặt xuống cho ${sel[0].stationCode || 'OP'}: ${sec}s`);
+});
+
+// ==================== BẢNG NGỮ CẢNH CHUỘT PHẢI (PHỤ KIỆN BĂNG TẢI & THUỘC TÍNH THIẾT BỊ) ====================
+function openAccPanelAt(part, clientX = null, clientY = null) {
+  if (!part) return;
+  renderAccPanel(part);
+  const isCompactConv = accPanel.classList.contains('acc-compact-conv');
+  const fallbackW = isCompactConv ? 476 : 364;
+  const fallbackH = isCompactConv ? 430 : 400;
+  accPanel.classList.remove('hidden');
+  accPanel.classList.add('ctx-pos');
+  const accEntry = popups.windows.get('acc');
+  if (accEntry) accEntry.customMoved = false;
+  if (clientX !== null && clientY !== null) {
+    // Mở chuột phải trực tiếp -> đặt sát con chuột & ẩn #selToolbar để không bao giờ đè nhau
+    hideSelToolbar();
+    popups.placeNearCursor(accPanel, clientX, clientY, {
+      excludeIds: ['acc', 'sel'],
+      fallbackW,
+      fallbackH,
+      gap: 16
+    });
+  } else if (!selToolbar.classList.contains('hidden')) {
+    // Mở từ nút Phụ kiện / Khay liệu bên trong #selToolbar -> xếp gọn ngay bên cạnh không đè nhau!
+    popups.placeBesidePanel(accPanel, selToolbar, {
+      fallbackW,
+      fallbackH,
+      gap: 12,
+      hideSiblingIfTight: true
+    });
+  } else {
+    popups.placeCentered(accPanel, { fallbackW, fallbackH });
+  }
+  popups.bringToFront('acc');
+}
+
+const OP_ACCESSORY_SPAWN_PRESETS = [
+  {
+    key: 'esd_bin',
+    label: '+ Hộp linh kiện nhỏ',
+    desc: '42×30cm · Vừa rãnh & thái bản',
+    assetId: 'CNT_ESD_BIN_01',
+    fallback: { tplId: 'asset:CNT_ESD_BIN_01', assetId: 'CNT_ESD_BIN_01', groupId: 1, shape: 'tote', name: 'Hộp linh kiện ESD', codePrefix: 'CNT', layer: '6_STORAGE', color: '#1e293b', l: 420, w: 300, h: 240, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'esd_tray',
+    label: '+ Khay nhựa đựng liệu',
+    desc: '48×36cm · Đặt thái bản / bàn',
+    assetId: 'CNT_ESD_TRAY_01',
+    fallback: { tplId: 'asset:CNT_ESD_TRAY_01', assetId: 'CNT_ESD_TRAY_01', groupId: 1, shape: 'tote', name: 'Khay nhựa đựng liệu', codePrefix: 'CNT', layer: '6_STORAGE', color: '#0f172a', l: 480, w: 360, h: 140, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'jig_tray',
+    label: '+ Khay chứa Jig',
+    desc: '48×36cm · Tự gán loại Jig',
+    assetId: 'CNT_ESD_TRAY_01',
+    containerKind: 'jig',
+    customName: 'Khay chứa Jig',
+    fallback: { tplId: 'asset:CNT_ESD_TRAY_01', assetId: 'CNT_ESD_TRAY_01', groupId: 1, shape: 'tote', name: 'Khay chứa Jig', codePrefix: 'JIG', layer: '6_STORAGE', color: '#475569', l: 480, w: 360, h: 140, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'klt_tote',
+    label: '+ Thùng liệu KLT',
+    desc: '60×40cm · Xếp chồng được',
+    assetId: 'CNT_TOTE_KLT_01',
+    fallback: { tplId: 'asset:CNT_TOTE_KLT_01', assetId: 'CNT_TOTE_KLT_01', groupId: 1, shape: 'tote', name: 'Thùng nhựa KLT', codePrefix: 'CNT', layer: '6_STORAGE', color: '#2563eb', l: 600, w: 400, h: 280, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'carton_box',
+    label: '+ Thùng Carton',
+    desc: '60×40cm · Đóng gói / chứa hàng',
+    tplId: 'lg-carton',
+    fallback: { tplId: 'lg-carton', groupId: 1, shape: 'carton', name: 'Thùng Carton', codePrefix: 'CTN', layer: '6_STORAGE', color: '#ca8a04', l: 600, w: 400, h: 380, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'pallet_plastic',
+    label: '+ Pallet Nhựa (Xe nâng/AMR)',
+    desc: '1.2×1.0m · Gán P1 cho AGV/AMR lấy',
+    assetId: 'CNT_PALLET_PLASTIC_01',
+    fallback: { tplId: 'asset:CNT_PALLET_PLASTIC_01', assetId: 'CNT_PALLET_PLASTIC_01', groupId: 1, shape: 'pallet', name: 'Pallet Nhựa tải nặng HDPE', codePrefix: 'PLT', layer: '6_STORAGE', color: '#1d63d2', l: 1200, w: 1000, h: 150, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'pallet_wood',
+    label: '+ Pallet Gỗ ISO (Xe nâng)',
+    desc: '1.2×1.0m · 4 hướng đút càng nâng',
+    assetId: 'CNT_PALLET_WOOD_01',
+    fallback: { tplId: 'asset:CNT_PALLET_WOOD_01', assetId: 'CNT_PALLET_WOOD_01', groupId: 1, shape: 'pallet', name: 'Pallet Gỗ ISO 4 hướng', codePrefix: 'PLT', layer: '6_STORAGE', color: '#c28e56', l: 1200, w: 1000, h: 150, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'pallet_cage',
+    label: '+ Pallet Lồng thép',
+    desc: '1.2×1.0×0.9m · Lồng lưới chứa hàng',
+    assetId: 'CNT_PALLET_CAGE_01',
+    fallback: { tplId: 'asset:CNT_PALLET_CAGE_01', assetId: 'CNT_PALLET_CAGE_01', groupId: 1, shape: 'pallet', name: 'Pallet Lồng thép gấp gọn', codePrefix: 'PLT', layer: '6_STORAGE', color: '#94a3b8', l: 1200, w: 1000, h: 900, stackable: true, canSupportTop: true }
+  },
+  {
+    key: 'esd_cart',
+    label: '+ Xe đẩy khay ESD',
+    desc: '90×60cm · Đặt cạnh OP',
+    assetId: 'STR_ESD_CART_01',
+    fallback: { tplId: 'asset:STR_ESD_CART_01', assetId: 'STR_ESD_CART_01', groupId: 8, shape: 'rack', name: 'Xe đẩy khay ESD', codePrefix: 'STR', layer: '6_STORAGE', color: '#0d9488', l: 900, w: 600, h: 880, stackable: false, canSupportTop: true }
+  }
+];
+
+function spawnLinkedContainerForOp(opPart, preset) {
+  const catalog = store.getAllCatalog();
+  const baseTpl = (preset.assetId && catalog.find(t => t.assetId === preset.assetId)) ||
+                  (preset.tplId && catalog.find(t => t.tplId === preset.tplId)) ||
+                  preset.fallback;
+  const tpl = {
+    ...baseTpl,
+    name: preset.customName || baseTpl.name
+  };
+
+  const levelId = opPart.levelId || store.activeLevelId || 'lv-1';
+  const th = degToRad(opPart.rotDeg || 0);
+  // Hướng mặt OP (+Z front): (-sin(th), +cos(th)), bên phải OP (+X): (+cos(th), +sin(th))
+  const fx = -Math.sin(th), fy = Math.cos(th);
+  const rx = Math.cos(th), ry = Math.sin(th);
+
+  let chosenPos = null;
+
+  // 1. Ưu tiên đặt khay nhỏ lên Thái bản / Rãnh nhỏ / Mặt bàn ngay trước mặt OP nếu còn chỗ trống!
+  if ((tpl.l || 600) <= 650 && (tpl.h || 300) <= 450) {
+    const frontX = opPart.x + fx * 650;
+    const frontY = opPart.y + fy * 650;
+    const nearbySupports = (store.factory.parts || [])
+      .filter(p => p.id !== opPart.id && (p.levelId || 'lv-1') === levelId && store.getPartDisplayState(p) !== 'hidden')
+      .map(p => ({ p, d: Math.hypot(p.x - frontX, p.y - frontY) }))
+      .filter(x => x.d <= Math.max(x.p.l, x.p.w) * 0.65 + 1100)
+      .sort((a, b) => a.d - b.d);
+
+    const lateralOffsets = [0, 220, -220, 480, -480, 960, -960];
+    for (const { p: sup } of nearbySupports) {
+      const surfaces = getPartSupportSurfaces(sup);
+      if (!surfaces.length) continue;
+      const rackTiers = surfaces.filter(s => s.kind === 'rack_tier');
+      const tierPrefs = rackTiers.length >= 2
+        ? [...rackTiers.keys()].reverse() // Ưu tiên đặt từ tầng trên vừa tầm tay OP xuống tầng giữa -> tầng dưới!
+        : [null];
+      for (const tierPref of tierPrefs) {
+        for (const off of lateralOffsets) {
+          const probe = { x: frontX + rx * off, y: frontY + ry * off };
+          const candProbe = { ...tpl, id: '__spawn_cand__', levelId, x: Math.round(probe.x), y: Math.round(probe.y), z: 0, rotDeg: opPart.rotDeg || 0 };
+          const hit = findStackingSupport(candProbe, new Set(), probe, false, null, 0, tierPref);
+          if (hit && hit.support.id === sup.id) {
+            const testCand = { ...candProbe, x: hit.x, y: hit.y, z: hit.topZ, rotDeg: hit.rotDeg, supportPartId: sup.id };
+            if (!findBlocker(testCand, new Set(), sup.id)) {
+              chosenPos = { x: hit.x, y: hit.y, z: hit.topZ, rotDeg: hit.rotDeg, supportPartId: sup.id, surfaceLabel: hit.surface?.label || sup.name };
+              break;
+            }
+          }
+        }
+        if (chosenPos) break;
+      }
+      if (chosenPos) break;
+    }
+  }
+
+  // 2. Nếu chưa đặt trên mặt bàn/thái bản -> đặt gọn trên sàn ngay bên tay phải/trái hoặc trước xéo OP
+  if (!chosenPos) {
+    const offsets = [
+      [780, 120], [-780, 120], [820, -420], [-820, -420],
+      [1150, 220], [-1150, 220], [0, -880], [1350, -300], [-1350, -300]
+    ];
+    for (const [sideMm, fwdMm] of offsets) {
+      const wx = snapToGrid(opPart.x + rx * sideMm + fx * fwdMm, 100);
+      const wy = snapToGrid(opPart.y + ry * sideMm + fy * fwdMm, 100);
+      const testCand = { ...tpl, id: '__spawn_cand__', levelId, x: wx, y: wy, z: 0, rotDeg: opPart.rotDeg || 0 };
+      if (!findBlocker(testCand, new Set())) {
+        chosenPos = { x: wx, y: wy, z: 0, rotDeg: opPart.rotDeg || 0, supportPartId: null, surfaceLabel: 'sàn cạnh OP' };
+        break;
+      }
+    }
+  }
+
+  if (!chosenPos) {
+    chosenPos = {
+      x: Math.round(opPart.x + rx * 950),
+      y: Math.round(opPart.y + ry * 950),
+      z: 0,
+      rotDeg: opPart.rotDeg || 0,
+      supportPartId: null,
+      surfaceLabel: 'cạnh OP'
+    };
+  }
+
+  const z = zoneAt(chosenPos.x, chosenPos.y);
+  const zoneId = z ? z.id : (opPart.zoneId || store.activeZoneId);
+  const inferredKind = preset.containerKind || (
+    opPart.opRole === 'output'
+      ? 'output'
+      : opPart.opRole === 'input'
+        ? 'input'
+        : opPart.opRole === 'packing'
+          ? 'storage'
+          : 'product'
+  );
+
+  const created = store.addPart(tpl, {
+    x: chosenPos.x,
+    y: chosenPos.y,
+    z: chosenPos.z,
+    rotDeg: chosenPos.rotDeg,
+    levelId,
+    zoneId,
+    lineId: opPart.lineId || lineForZone(zoneId),
+    linkedOpId: opPart.id,
+    containerKind: inferredKind,
+    ...(chosenPos.supportPartId ? { supportPartId: chosenPos.supportPartId } : {})
+  });
+
+  // Giữ chọn OP để người dùng có thể gọi tiếp khay khác & thấy ngay đường Link xanh trên 3D!
+  store.selectedIds = new Set([opPart.id]);
+  store.emit('selection');
+  renderAccPanel(opPart);
+  toast(`🔗 Đã gọi "${created.name}" (${chosenPos.surfaceLabel}) & Link với ${opPart.name} — kéo di chuyển tự do!`);
+}
+
+function renderAccPanel(part) {
+  const box = document.getElementById('accRows');
+  if (!box || !part) return;
+  const titleEl = document.getElementById('accTitleText');
+  const subEl = document.getElementById('accSubText');
+  const quickEl = document.getElementById('accQuickPresets');
+  const saveBtn = document.getElementById('btnSaveAccPreset');
+
+  const isConv = isConfigurableConveyor(part);
+  const isOp = isOperatorPart(part);
+  const isReturn = Boolean(part.assetId === 'CNV_JIG_RETURN_01' || part.traits?.is_return_conveyor);
+  box.innerHTML = '';
+
+  if (quickEl) quickEl.classList.toggle('hidden', !isConv);
+  if (saveBtn) saveBtn.classList.toggle('hidden', !isConv);
+  accPanel.classList.toggle('acc-compact-conv', false);
+
+  if (!isConv) {
+    const eff = getEffectiveContract(part);
+    if (titleEl) {
+      titleEl.textContent = isOp
+        ? `OP — ${part.stationCode || getLocalizedAssetName(part, true) || 'OP'}`
+        : (part.roofLabel || getLocalizedAssetName(part, false) || part.name || part.assetId || t('tab_equipment'));
+    }
+    if (subEl) {
+      subEl.classList.remove('hidden');
+      subEl.textContent = isOp
+        ? t('acc_facing', { deg: Math.round(part.rotDeg || 0) })
+        : `${fmtM(part.l)} × ${fmtM(part.w)} × ${fmtM(part.h)} m`;
+    }
+
+    const supportsGlueTanks = Boolean(
+      part.assetId === 'MCH_GLUE_SEMI_DUAL_01' ||
+      part.assetId === 'MCH_GLUE_SEMI_SINGLE_01' ||
+      eff?.traits?.supports_glue_tank_acc
+    );
+    if (supportsGlueTanks) {
+      const glueBar = document.createElement('div');
+      glueBar.className = 'acc-chip-bar';
+      const isTankOn = Boolean(part.glueTankOn);
+      const chipTank = document.createElement('button');
+      chipTank.type = 'button';
+      chipTank.dataset.accToggle = 'glueTankOn';
+      chipTank.className = `acc-toggle-chip${isTankOn ? ' on' : ''}`;
+      chipTank.innerHTML = `<span class="acc-chip-dot"></span><span>${_escRes(t('acc_glue_tanks'))}</span>`;
+      chipTank.addEventListener('click', () => {
+        store.updatePart(part.id, { glueTankOn: !isTankOn }, true);
+        const fresh = store.factory.parts.find(x => x.id === part.id);
+        updateSelToolbar();
+        if (fresh) renderAccPanel(fresh);
+      });
+      glueBar.appendChild(chipTank);
+
+      if (isTankOn) {
+        const curSide = part.glueTankSide === 'left' ? 'left' : 'right';
+        const chipSide = document.createElement('button');
+        chipSide.type = 'button';
+        chipSide.className = 'acc-toggle-chip on';
+        chipSide.innerHTML = `<span>⇄ ${_escRes(curSide === 'left' ? t('acc_glue_side_l') : t('acc_glue_side_r'))}</span>`;
+        chipSide.addEventListener('click', () => {
+          store.updatePart(part.id, { glueTankSide: curSide === 'left' ? 'right' : 'left' }, true);
+          const fresh = store.factory.parts.find(x => x.id === part.id);
+          if (fresh) renderAccPanel(fresh);
+        });
+        glueBar.appendChild(chipSide);
+      }
+      box.appendChild(glueBar);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'acc-action-grid';
+    const addAction = (label, icoName, fn, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `acc-action-btn ${cls}`.trim();
+      b.innerHTML = `${iconSvg(icoName, 'ico sm')} <span>${_escRes(label)}</span>`;
+      b.addEventListener('click', fn);
+      actions.appendChild(b);
+    };
+    addAction(isOp ? t('acc_act_rot_face') : t('acc_act_rot90'), 'rotateCw', () => {
+      rotateSelected();
+      const fresh = store.factory.parts.find(x => x.id === part.id);
+      if (fresh) renderAccPanel(fresh);
+    });
+    addAction(t('duplicate'), 'copy', () => { copySelected(); });
+    addAction(t('acc_act_zoom'), 'maximize', () => { scene3d.frameVisibleOrSelected(true, false); });
+    const tierHostInfo = getMultiTierHostInfo(part);
+    if (tierHostInfo) {
+      const curT = tierHostInfo.tiers[tierHostInfo.currentTierIndex];
+      addAction(t('acc_act_tier', { cur: curT?.tierIndex + 1 || 1, tot: tierHostInfo.tiers.length }), 'layers', () => {
+        cycleSelectedPartTier(part);
+      });
+    }
+    if (part.stackable || part.canSupportTop) {
+      addAction(t('acc_act_stack1'), 'layers', () => {
+        const created = store.stackOneOnSelected();
+        if (created) toast(`+${fmtM(created.z)}m`);
+      });
+    }
+    if (isVehiclePart(part)) {
+      addAction(t('acc_act_veh_flow'), 'workflow', () => {
+        accPanel.classList.add('hidden');
+        toggleRoutingBoard(true, 'vehicle');
+      });
+      addAction(t('acc_act_draw_route'), 'route', () => {
+        accPanel.classList.add('hidden');
+        store.updatePart(part.id, { vehMode: 'manual' }, false);
+        startVehRouteDraft(part);
+      });
+    }
+    addAction(t('acc_act_delete'), 'trash', () => {
+      accPanel.classList.add('hidden');
+      deleteSelected();
+    }, 'danger');
+    box.appendChild(actions);
+
+    const addPropInput = (label, type, val, attrs, onCommit) => {
+      const row = document.createElement('div');
+      row.className = 'acc-prop-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = label;
+      const inp = document.createElement('input');
+      inp.type = type;
+      inp.value = String(val ?? '');
+      Object.entries(attrs || {}).forEach(([k, v]) => inp.setAttribute(k, String(v)));
+      inp.addEventListener('change', () => onCommit(inp.value));
+      row.appendChild(lbl);
+      row.appendChild(inp);
+      box.appendChild(row);
+    };
+
+    if (isOp) {
+      addPropInput(t('acc_lbl_station_code'), 'text', part.stationCode || 'A1', {}, (v) => {
+        const code = String(v).trim().toUpperCase() || 'A1';
+        store.updatePart(part.id, { stationCode: code, name: `OP ${code}` }, true);
+      });
+      addPropInput(t('acc_lbl_cycle_s'), 'number', part.cycleTimeSec || 2.6, { min: 0.2, max: 120, step: 0.1 }, (v) => {
+        const ct = Math.max(0.2, Math.min(120, Number(v) || 2.6));
+        store.updatePart(part.id, { cycleTimeSec: ct, manualCycleTime: true }, true);
+      });
+      addPropInput(t('acc_lbl_eff_pct'), 'number', part.efficiencyPct ?? 100, { min: 10, max: 200, step: 5 }, (v) => {
+        const effPct = Math.max(10, Math.min(200, Math.round(Number(v) || 100)));
+        store.updatePart(part.id, { efficiencyPct: effPct }, true);
+        updateSelToolbar();
+      });
+      addPropInput(t('acc_lbl_fail_pct'), 'number', part.failRatePct ?? 0, { min: 0, max: 100, step: 1 }, (v) => {
+        const failPct = Math.max(0, Math.min(100, Math.round((Number(v) || 0) * 10) / 10));
+        store.updatePart(part.id, { failRatePct: failPct }, true);
+        updateSelToolbar();
+      });
+
+      const spawnTitle = document.createElement('div');
+      spawnTitle.className = 'op-acc-sec-title';
+      spawnTitle.textContent = t('acc_op_spawn_title');
+      box.appendChild(spawnTitle);
+
+      const spawnGrid = document.createElement('div');
+      spawnGrid.className = 'op-spawn-grid';
+      for (const preset of OP_ACCESSORY_SPAWN_PRESETS) {
+        const pLoc = getLocalizedOpPreset(preset.key, preset);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'op-spawn-btn';
+        btn.innerHTML = `<b>${_escRes(pLoc.label)}</b><small>${_escRes(pLoc.desc)}</small>`;
+        btn.addEventListener('click', () => {
+          const freshOp = (store.factory.parts || []).find(x => x.id === part.id) || part;
+          spawnLinkedContainerForOp(freshOp, preset);
+        });
+        spawnGrid.appendChild(btn);
+      }
+      box.appendChild(spawnGrid);
+
+      const allContainers = (store.factory.parts || []).filter(p =>
+        isContainerCapablePart(p) && (p.levelId || 'lv-1') === (part.levelId || 'lv-1')
+      );
+      const linkedHere = allContainers.filter(c => c.linkedOpId === part.id);
+
+      const linkedTitle = document.createElement('div');
+      linkedTitle.className = 'op-acc-sec-title';
+      linkedTitle.textContent = t('acc_op_linked_title', { n: linkedHere.length });
+      box.appendChild(linkedTitle);
+
+      const linkedList = document.createElement('div');
+      linkedList.className = 'op-linked-list';
+      if (!linkedHere.length) {
+        const empty = document.createElement('div');
+        empty.className = 'op-linked-item';
+        empty.style.color = 'var(--muted)';
+        empty.textContent = t('acc_op_linked_empty');
+        linkedList.appendChild(empty);
+      } else {
+        for (const cnt of linkedHere) {
+          const item = document.createElement('div');
+          item.className = 'op-linked-item';
+          const cap = Math.max(1, Math.round(Number(cnt.capacity) || getDefaultContainerCapacity(cnt)));
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'op-linked-name';
+          const kindTag = cnt.containerKind === 'jig' ? '[JIG] ' : cnt.containerKind === 'output' ? '[OUT] ' : '';
+          nameSpan.textContent = `${kindTag}${getLocalizedAssetName(cnt, true) || cnt.name} (${cap} ${t('pcs')})`;
+
+          const acts = document.createElement('div');
+          acts.className = 'op-linked-acts';
+
+          const btnFocus = document.createElement('button');
+          btnFocus.type = 'button';
+          btnFocus.className = 'op-mini-btn';
+          btnFocus.textContent = t('acc_btn_select');
+          btnFocus.addEventListener('click', () => {
+            store.selectedIds = new Set([cnt.id]);
+            store.emit('selection');
+          });
+
+          const btnUnlink = document.createElement('button');
+          btnUnlink.type = 'button';
+          btnUnlink.className = 'op-mini-btn danger';
+          btnUnlink.textContent = t('acc_btn_unlink');
+          btnUnlink.addEventListener('click', () => {
+            store.updatePart(cnt.id, { linkedOpId: null }, true);
+            renderAccPanel(part);
+          });
+
+          acts.appendChild(btnFocus);
+          acts.appendChild(btnUnlink);
+          item.appendChild(nameSpan);
+          item.appendChild(acts);
+          linkedList.appendChild(item);
+        }
+      }
+      box.appendChild(linkedList);
+
+      const nearbyUnlinked = allContainers
+        .filter(c => !c.linkedOpId)
+        .map(c => ({ c, d: Math.hypot(c.x - part.x, c.y - part.y) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 5);
+      if (nearbyUnlinked.length) {
+        const nearTitle = document.createElement('div');
+        nearTitle.className = 'op-acc-sec-title';
+        nearTitle.textContent = t('acc_op_near_title');
+        box.appendChild(nearTitle);
+
+        const nearList = document.createElement('div');
+        nearList.className = 'op-linked-list';
+        for (const { c, d } of nearbyUnlinked) {
+          const item = document.createElement('div');
+          item.className = 'op-linked-item';
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'op-linked-name';
+          nameSpan.textContent = `${getLocalizedAssetName(c, true) || c.name} · ${t('acc_dist_m', { m: (d / 1000).toFixed(1) })}`;
+
+          const btnLink = document.createElement('button');
+          btnLink.type = 'button';
+          btnLink.className = 'op-mini-btn';
+          btnLink.textContent = `🔗 ${t('acc_btn_link')}`;
+          btnLink.addEventListener('click', () => {
+            store.updatePart(c.id, { linkedOpId: part.id }, true);
+            renderAccPanel(part);
+          });
+          item.appendChild(nameSpan);
+          item.appendChild(btnLink);
+          nearList.appendChild(item);
+        }
+        box.appendChild(nearList);
+      }
+      return;
+    }
+
+    if (isRoofNameEligiblePart(part)) {
+      addPropInput(t('acc_lbl_roof_label'), 'text', part.roofLabel || '', { placeholder: 'AOI-01 / Reflow 1' }, (v) => {
+        const txt = String(v || '').trim();
+        store.updatePart(part.id, { roofLabel: txt || null }, true);
+        updateSelToolbar();
+      });
+      addPropInput(t('acc_lbl_roof_angle'), 'number', (((Number(part.roofLabelRot) || 0) % 360) + 360) % 360, { min: 0, max: 359, step: 15 }, (v) => {
+        const rotDeg = (((Math.round(Number(v) || 0) % 360) + 360) % 360);
+        store.updatePart(part.id, { roofLabelRot: rotDeg }, true);
+        updateSelToolbar();
+      });
+    }
+
+    if (isCapacityFeederPart(part)) {
+      const curInSec = Number(part.inputCycleSec || eff.traits?.auto_input?.cycle_time_s || 2.5);
+      addPropInput(t('acc_lbl_feed_cycle'), 'number', curInSec, { min: 0.3, max: 120, step: 0.1 }, (v) => {
+        const sec = Math.max(0.3, Math.min(120, Math.round((Number(v) || curInSec) * 10) / 10));
+        store.updatePart(part.id, { inputCycleSec: sec }, true);
+        syncLiveSourceTimer(part.id, sec);
+      });
+    }
+
+    if (Boolean(eff.traits?.processor) && !isOperatorPart(part)) {
+      const curProcSec = Number(part.cycleTimeSec || eff.traits?.processor?.cycle_time_s || 3.0);
+      addPropInput(t('acc_lbl_mch_cycle'), 'number', curProcSec, { min: 0.2, max: 300, step: 0.2 }, (v) => {
+        const sec = Math.max(0.2, Math.min(300, Math.round((Number(v) || curProcSec) * 10) / 10));
+        store.updatePart(part.id, { cycleTimeSec: sec, manualCycleTime: true }, true);
+      });
+    }
+
+    if (isVehiclePart(part)) {
+      const curSpd = Number(part.vehSpeedM_s ?? eff.traits?.locomotion?.speed_m_s ?? 1.2);
+      addPropInput(t('acc_lbl_veh_label'), 'text', part.flowLabel || '', { placeholder: 'V1' }, (v) => {
+        const lbl = String(v || '').trim().toUpperCase();
+        store.updatePart(part.id, { flowLabel: lbl || null }, true);
+      });
+      addPropInput(t('acc_lbl_veh_speed'), 'number', curSpd, { min: 0.2, max: 8, step: 0.1 }, (v) => {
+        const spd = Math.max(0.15, Math.min(8, Math.round((Number(v) || curSpd) * 100) / 100));
+        store.updatePart(part.id, { vehSpeedM_s: spd }, true);
+      });
+      addPropInput(t('acc_lbl_veh_lift'), 'number', part.vehLoadSec ?? 2.5, { min: 0.4, max: 60, step: 0.2 }, (v) => {
+        const sec = Math.max(0.4, Math.min(60, Number(v) || 2.5));
+        store.updatePart(part.id, { vehLoadSec: sec }, true);
+      });
+    }
+
+    if (isContainerCapablePart(part)) {
+      addPropInput(t('acc_lbl_flow_label'), 'text', part.flowLabel || '', { placeholder: 'P0, P1, P2, C' }, (v) => {
+        const lbl = String(v || '').trim().toUpperCase();
+        store.updatePart(part.id, { flowLabel: lbl || null }, true);
+      });
+      const cap = Math.max(1, Math.round(Number(part.capacity) || getDefaultContainerCapacity(part)));
+      const liveCntAcc = simEngine.containers.get(part.id);
+      const statRow = document.createElement('div');
+      statRow.className = 'acc-prop-row';
+      const statLbl = document.createElement('label');
+      statLbl.textContent = isPalletLikePart(part) ? t('acc_lbl_pallet_total') : t('acc_lbl_cur_stored');
+      const statVal = document.createElement('span');
+      statVal.id = 'accLiveContainerFill';
+      statVal.dataset.partId = part.id;
+      statVal.style.cssText = 'font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums';
+      statVal.textContent = formatLiveContainerFillText(part, liveCntAcc);
+      statRow.appendChild(statLbl);
+      statRow.appendChild(statVal);
+      box.appendChild(statRow);
+
+      addPropInput(t('acc_lbl_cap_pcs'), 'number', cap, { min: 1, max: 9999, step: 1 }, (v) => {
+        const nextCap = Math.max(1, Math.min(9999, Math.round(Number(v) || cap)));
+        store.updatePart(part.id, { capacity: nextCap }, true);
+      });
+
+      const opsOnFloor = (store.factory.parts || []).filter(p =>
+        isOperatorPart(p) && (p.levelId || 'lv-1') === (part.levelId || 'lv-1')
+      );
+      if (opsOnFloor.length) {
+        const row = document.createElement('div');
+        row.className = 'acc-prop-row';
+        const lbl = document.createElement('label');
+        lbl.textContent = t('acc_lbl_link_op');
+        const sel = document.createElement('select');
+        const optNone = document.createElement('option');
+        optNone.value = '';
+        optNone.textContent = t('acc_auto_nearest');
+        sel.appendChild(optNone);
+        for (const opP of opsOnFloor) {
+          const opt = document.createElement('option');
+          opt.value = opP.id;
+          opt.textContent = `${opP.name} (${opP.stationCode || opP.opRole || 'OP'})`;
+          sel.appendChild(opt);
+        }
+        sel.value = part.linkedOpId || '';
+        sel.addEventListener('change', () => {
+          const nextOpId = sel.value || null;
+          store.updatePart(part.id, { linkedOpId: nextOpId }, true);
+        });
+        row.appendChild(lbl);
+        row.appendChild(sel);
+        box.appendChild(row);
+      }
+    }
+    if (part.assetId === 'STR_MAT_SHELF_01' || part.moduleId === 'material_shelf_rack') {
+      const cfgCard = document.createElement('div');
+      cfgCard.className = 'acc-rack-cfg';
+      const mkSegRow = (title, opts, curVal, onPick) => {
+        const r = document.createElement('div');
+        r.className = 'acc-prop-row';
+        const lbl = document.createElement('label');
+        lbl.textContent = title;
+        const seg = document.createElement('div');
+        seg.className = 'acc-seg-mini';
+        for (const [val, text, attr] of opts) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = `acc-seg-btn${curVal === val ? ' on' : ''}`;
+          if (attr) b.dataset[attr] = String(val);
+          b.textContent = text;
+          b.addEventListener('click', () => onPick(val));
+          seg.appendChild(b);
+        }
+        r.appendChild(lbl);
+        r.appendChild(seg);
+        cfgCard.appendChild(r);
+      };
+      const curTiers = Number(part.shelfTiers) === 1 ? 1 : 2;
+      const curTilt = part.shelfTilt === 'flat' ? 'flat' : 'slanted';
+      const curFaces = Number(part.shelfFaces) === 1 ? 1 : 2;
+      mkSegRow(t('acc_rack_tiers'), [[1, t('acc_rack_1t'), 'rackTier'], [2, t('acc_rack_2t'), 'rackTier']], curTiers, (v) => {
+        store.updatePart(part.id, { shelfTiers: v, h: v >= 2 ? 1480 : 1220 }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      mkSegRow(t('acc_rack_tilt'), [['slanted', t('acc_rack_slanted'), 'rackTilt'], ['flat', t('acc_rack_flat'), 'rackTilt']], curTilt, (v) => {
+        store.updatePart(part.id, { shelfTilt: v }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      mkSegRow(t('acc_rack_faces'), [[1, t('acc_rack_1f'), 'rackFace'], [2, t('acc_rack_2f'), 'rackFace']], curFaces, (v) => {
+        store.updatePart(part.id, { shelfFaces: v }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      box.appendChild(cfgCard);
+      addPropInput(t('acc_len_m'), 'number', ((part.l || 2400) * 0.001).toFixed(2), { min: 0.6, max: 12, step: 0.2 }, (v) => {
+        const nextL = Math.max(600, Math.min(12000, Math.round((Number(v) || 2.4) * 1000)));
+        store.updatePart(part.id, { l: nextL }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      addPropInput(t('acc_wid_m'), 'number', ((part.w || 600) * 0.001).toFixed(2), { min: 0.3, max: 1.4, step: 0.05 }, (v) => {
+        const nextW = Math.max(300, Math.min(1400, Math.round((Number(v) || 0.6) * 1000)));
+        store.updatePart(part.id, { w: nextW }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+    }
+    if (isTestEquipmentPart(part)) {
+      addPropInput(t('acc_lbl_handling_s'), 'number', part.handlingTimeSec || 1.2, { min: 0.2, max: 60, step: 0.1 }, (v) => {
+        const sec = Math.max(0.2, Math.min(60, Number(v) || 1.2));
+        store.updatePart(part.id, { handlingTimeSec: sec }, true);
+      });
+      addPropInput(t('acc_lbl_test_s'), 'number', part.testTimeSec || 4.0, { min: 0.4, max: 300, step: 0.2 }, (v) => {
+        const sec = Math.max(0.4, Math.min(300, Number(v) || 4.0));
+        store.updatePart(part.id, { testTimeSec: sec, manualCycleTime: true }, true);
+      });
+      addPropInput(t('acc_lbl_eff_pct'), 'number', part.efficiencyPct ?? 100, { min: 10, max: 200, step: 5 }, (v) => {
+        const effPct = Math.max(10, Math.min(200, Math.round(Number(v) || 100)));
+        store.updatePart(part.id, { efficiencyPct: effPct }, true);
+        const ts = simEngine.testStations?.get(part.id);
+        if (ts) ts.efficiencyPct = effPct;
+        updateSelToolbar();
+      });
+      addPropInput(t('acc_lbl_fail_pct'), 'number', part.failRatePct ?? 0, { min: 0, max: 100, step: 1 }, (v) => {
+        const failPct = Math.max(0, Math.min(100, Math.round((Number(v) || 0) * 10) / 10));
+        store.updatePart(part.id, { failRatePct: failPct }, true);
+        const ts = simEngine.testStations?.get(part.id);
+        if (ts) ts.failRatePct = failPct;
+        updateSelToolbar();
+      });
+    }
+    return;
+  }
+
+  const fullBeltAcc = supportsFullBeltAccessories(part);
+  accPanel.classList.toggle('acc-compact-conv', fullBeltAcc);
+  if (quickEl) quickEl.classList.toggle('hidden', !fullBeltAcc);
+  if (saveBtn) saveBtn.classList.toggle('hidden', !fullBeltAcc);
+
+  if (titleEl) titleEl.textContent = fullBeltAcc ? t('acc_conv_title') : (getLocalizedAssetName(part, false) || part.name || t('accessories'));
+  if (subEl) {
+    subEl.textContent = '';
+    subEl.classList.add('hidden');
+  }
+
+  const acc = normalizeAccessories(part.accessories, isReturn);
+  const commitAcc = (nextAcc) => {
+    const workers = fullBeltAcc ? estimateOperators(nextAcc, part.l) : (part.workers || 0);
+    store.updatePart(part.id, { accessories: nextAcc, workers }, true);
+    if (workspaceMode === 'sim') {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics(), true);
+    }
+    renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+  };
+
+  if (isStraightConveyorPart(part)) {
+    const curDeck = part.deckPos || (part.upperDeck ? 'upper' : 'floor');
+    const upperSpan = computeUpperChainSpan(part, store.factory.parts || []);
+    const deckBar = document.createElement('div');
+    deckBar.className = 'acc-deck-bar';
+
+    if (!isReturn) {
+      const seg = document.createElement('div');
+      seg.className = 'acc-seg-mini acc-deck-seg';
+      const deckOpts = [
+        ['floor', t('acc_deck_floor')],
+        ['upper', t('acc_deck_upper')],
+        ['lower', t('acc_deck_lower')]
+      ];
+      for (const [mode, label] of deckOpts) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.deckMode = mode;
+        b.className = `acc-seg-btn${curDeck === mode ? ' on' : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          if (curDeck === mode) return;
+          const fresh = setConveyorDeckPos(part, mode);
+          if (fresh) renderAccPanel(fresh);
+        });
+        seg.appendChild(b);
+      }
+      deckBar.appendChild(seg);
+
+      if (curDeck === 'floor') {
+        const bSpawn = document.createElement('button');
+        bSpawn.type = 'button';
+        bSpawn.className = 'acc-mini-act';
+        bSpawn.dataset.accSpawnAux = '1';
+        bSpawn.textContent = t('acc_add_aux');
+        bSpawn.addEventListener('click', () => {
+          const res = spawnOrToggleUpperDeckConveyor(part);
+          if (res) renderAccPanel(res);
+        });
+        deckBar.appendChild(bSpawn);
+      }
+    }
+
+    if (upperSpan) {
+      const bMatch = document.createElement('button');
+      bMatch.type = 'button';
+      bMatch.className = 'acc-mini-act';
+      bMatch.title = t('sel_btn_match_chain_tip');
+      bMatch.textContent = `📏 ${fmtM(upperSpan.l)}m`;
+      bMatch.addEventListener('click', () => {
+        matchSelectedConveyorToUpperChain(part);
+        const fresh = store.factory.parts.find(x => x.id === part.id);
+        if (fresh) renderAccPanel(fresh);
+      });
+      deckBar.appendChild(bMatch);
+    }
+
+    if (deckBar.children.length) box.appendChild(deckBar);
+  }
+
+  const isPthChainConv = part.assetId === 'CNV_PTH_CHAIN_01' || part.moduleId === 'pth_chain_conveyor';
+  const toggleRows = (fullBeltAcc
+    ? ACCESSORY_ROWS.filter(r => r.toggle && (!r.pthOnly || isPthChainConv))
+    : ACCESSORY_ROWS.filter(r => r.key === 'endSensor' || (r.pthOnly && isPthChainConv)));
+
+  if (toggleRows.length) {
+    const chipBar = document.createElement('div');
+    chipBar.className = `acc-chip-bar${toggleRows.length === 3 ? ' cols-3' : ''}`;
+    for (const row of toggleRows) {
+      const isOn = Boolean(acc[row.key]?.[row.toggle]);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.dataset.accToggle = row.key;
+      chip.className = `acc-toggle-chip${isOn ? ' on' : ''}`;
+      chip.innerHTML = `<span class="acc-chip-dot"></span><span>${_escRes(getLocalizedAccRow(row.key, false, row.label))}</span>`;
+      chip.addEventListener('click', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        nextAcc[row.key][row.toggle] = !nextAcc[row.key][row.toggle];
+        commitAcc(nextAcc);
+      });
+      chipBar.appendChild(chip);
+    }
+    box.appendChild(chipBar);
+  }
+
+  if (fullBeltAcc) {
+    const sideGrid = document.createElement('div');
+    sideGrid.className = 'acc-compact-grid';
+    const sideRows = ACCESSORY_ROWS.filter(r => r.sides);
+    for (const row of sideRows) {
+      const state = acc[row.key] || {};
+      const isAny = Boolean(state.left || state.right);
+      const cell = document.createElement('div');
+      cell.className = `acc-compact-cell${isAny ? ' on' : ''}`;
+
+      const lbl = document.createElement('span');
+      lbl.className = 'acc-cell-lbl';
+      lbl.textContent = getLocalizedAccRow(row.key, true, row.label);
+      lbl.title = getLocalizedAccRow(row.key, false, row.label);
+      cell.appendChild(lbl);
+
+      if (row.num) {
+        const nw = document.createElement('div');
+        nw.className = 'acc-inline-num';
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.className = 'acc-num sm';
+        inp.min = String(row.num.min);
+        inp.max = String(row.num.max);
+        inp.step = '1';
+        inp.value = String(Math.round((state[row.num.field] || 0) / row.num.scale));
+        inp.title = `${t('width')} (${row.num.min}–${row.num.max} ${row.num.unit})`;
+        inp.addEventListener('change', () => {
+          const v = Math.max(row.num.min, Math.min(row.num.max, Math.round(Number(inp.value) || 0)));
+          const nextAcc = normalizeAccessories(part.accessories, isReturn);
+          nextAcc[row.key][row.num.field] = v * row.num.scale;
+          commitAcc(nextAcc);
+        });
+        nw.appendChild(inp);
+        const u = document.createElement('span');
+        u.textContent = row.num.unit;
+        nw.appendChild(u);
+        cell.appendChild(nw);
+      }
+
+      const sides = document.createElement('div');
+      sides.className = 'acc-sides';
+      for (const [sideKey, sideLabel] of [['left', t('acc_left')], ['right', t('acc_right')]]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `acc-side-btn sm${state[sideKey] ? ' on' : ''}`;
+        b.textContent = sideLabel;
+        b.addEventListener('click', () => {
+          const nextAcc = normalizeAccessories(part.accessories, isReturn);
+          nextAcc[row.key][sideKey] = !nextAcc[row.key][sideKey];
+          commitAcc(nextAcc);
+        });
+        sides.appendChild(b);
+      }
+      cell.appendChild(sides);
+      sideGrid.appendChild(cell);
+    }
+    box.appendChild(sideGrid);
+
+    const mountedGrid = document.createElement('div');
+    mountedGrid.className = 'acc-compact-grid acc-mounted-grid';
+    const mountedAll = normalizeMountedItems(acc.mountedItems, acc);
+    const defaultSide = acc.shelf?.left && !acc.shelf?.right ? 'left' : 'right';
+
+    for (const mType of MOUNTED_ACC_TYPES) {
+      const mLoc = getLocalizedMountedAcc(mType.id, mType);
+      const itemsOfKind = mountedAll.filter(m => m.kind === mType.id);
+      const count = itemsOfKind.length;
+      const cell = document.createElement('div');
+      cell.className = `acc-compact-cell acc-mounted-cell${count > 0 ? ' on' : ''}`;
+      cell.dataset.mountedKind = mType.id;
+
+      const btnTog = document.createElement('button');
+      btnTog.type = 'button';
+      btnTog.dataset.mountedToggle = mType.id;
+      btnTog.className = `acc-mounted-toggle${count > 0 ? ' on' : ''}`;
+      btnTog.title = mLoc.desc;
+      btnTog.innerHTML = `<span class="acc-chip-dot" style="${count > 0 ? '' : `background:${mType.color}66`}"></span><span>${_escRes(mLoc.shortName)}</span>`;
+      btnTog.addEventListener('click', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        setMountedItemCount(nextAcc, mType.id, count > 0 ? 0 : 1, defaultSide);
+        commitAcc(nextAcc);
+      });
+      cell.appendChild(btnTog);
+
+      const stepWrap = document.createElement('div');
+      stepWrap.className = 'acc-jig-qty';
+      const bSub = document.createElement('button');
+      bSub.type = 'button';
+      bSub.className = 'acc-qty-step';
+      bSub.dataset.mountedStep = `${mType.id}:-1`;
+      bSub.textContent = '−';
+      const inpN = document.createElement('input');
+      inpN.type = 'number';
+      inpN.className = 'acc-num sm';
+      inpN.dataset.mountedCount = mType.id;
+      inpN.min = '0';
+      inpN.max = String(mType.maxCount || 20);
+      inpN.step = '1';
+      inpN.value = String(count);
+      inpN.title = mLoc.name;
+      const bAdd = document.createElement('button');
+      bAdd.type = 'button';
+      bAdd.className = 'acc-qty-step';
+      bAdd.dataset.mountedStep = `${mType.id}:+1`;
+      bAdd.textContent = '+';
+
+      const applyCount = (val) => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        setMountedItemCount(nextAcc, mType.id, val, defaultSide);
+        commitAcc(nextAcc);
+      };
+      bSub.addEventListener('click', () => applyCount(count - 1));
+      bAdd.addEventListener('click', () => applyCount(count + 1));
+      inpN.addEventListener('change', () => applyCount(Number(inpN.value)));
+
+      stepWrap.appendChild(bSub);
+      stepWrap.appendChild(inpN);
+      stepWrap.appendChild(bAdd);
+      cell.appendChild(stepWrap);
+      mountedGrid.appendChild(cell);
+    }
+
+    const specCell = document.createElement('div');
+    specCell.className = 'acc-compact-cell acc-spec-cell';
+    const topM = ((part.z || 0) + (part.h || 800)) * 0.001;
+    specCell.innerHTML = `<span class="acc-spec-txt">${fmtM(part.l)}×${fmtM(part.w)}m · H ${topM.toFixed(2)}m</span><span class="acc-spec-op">${_escRes(t('acc_drag_3d'))}</span>`;
+    mountedGrid.appendChild(specCell);
+
+    box.appendChild(mountedGrid);
+  }
+
+  const jl = acc.jigLoop || { enabled: false, jigType: 'JIG_ASM_TRAY_01', count: 8 };
+  const jigInline = document.createElement('div');
+  jigInline.className = `acc-jig-inline${jl.enabled ? ' on' : ''}`;
+
+  const btnJigOn = document.createElement('button');
+  btnJigOn.type = 'button';
+  btnJigOn.id = 'btnAccJigLoopToggle';
+  btnJigOn.className = `acc-toggle-chip sm${jl.enabled ? ' on' : ''}`;
+  btnJigOn.innerHTML = `<span class="acc-chip-dot"></span><span>Jig</span>`;
+  btnJigOn.addEventListener('click', () => {
+    const nextAcc = normalizeAccessories(part.accessories, isReturn);
+    nextAcc.jigLoop.enabled = !nextAcc.jigLoop.enabled;
+    commitAcc(nextAcc);
+  });
+
+  const typeSel = document.createElement('select');
+  typeSel.id = 'selAccJigType';
+  typeSel.className = 'acc-jig-select';
+  for (const jt of LINE_JIG_TYPES) {
+    const jLoc = getLocalizedJigType(jt.id, jt);
+    const opt = document.createElement('option');
+    opt.value = jt.id;
+    opt.textContent = `${jLoc.name} (${Math.round(jt.dimsM[0] * 100)}×${Math.round(jt.dimsM[2] * 100)}cm)`;
+    if (jt.id === jl.jigType) opt.selected = true;
+    typeSel.appendChild(opt);
+  }
+  typeSel.addEventListener('change', () => {
+    const nextAcc = normalizeAccessories(part.accessories, isReturn);
+    nextAcc.jigLoop.jigType = typeSel.value;
+    nextAcc.jigLoop.enabled = true;
+    commitAcc(nextAcc);
+  });
+
+  const qtyWrap = document.createElement('div');
+  qtyWrap.className = 'acc-jig-qty';
+  const btnMinus = document.createElement('button');
+  btnMinus.type = 'button';
+  btnMinus.className = 'acc-qty-step';
+  btnMinus.textContent = '−';
+  const qtyInp = document.createElement('input');
+  qtyInp.id = 'inpAccJigCount';
+  qtyInp.type = 'number';
+  qtyInp.className = 'acc-num sm';
+  qtyInp.min = '1';
+  qtyInp.max = '60';
+  qtyInp.step = '1';
+  qtyInp.value = String(Math.max(1, Math.min(60, Math.round(Number(jl.count) || 8))));
+  const btnPlus = document.createElement('button');
+  btnPlus.type = 'button';
+  btnPlus.className = 'acc-qty-step';
+  btnPlus.textContent = '+';
+
+  const setQty = (raw) => {
+    const nextN = Math.max(1, Math.min(60, Math.round(Number(raw) || 1)));
+    const nextAcc = normalizeAccessories(part.accessories, isReturn);
+    nextAcc.jigLoop.count = nextN;
+    nextAcc.jigLoop.enabled = true;
+    commitAcc(nextAcc);
+  };
+  btnMinus.addEventListener('click', () => setQty(Number(qtyInp.value) - 1));
+  btnPlus.addEventListener('click', () => setQty(Number(qtyInp.value) + 1));
+  qtyInp.addEventListener('change', () => setQty(qtyInp.value));
+
+  qtyWrap.appendChild(btnMinus);
+  qtyWrap.appendChild(qtyInp);
+  qtyWrap.appendChild(btnPlus);
+
+  jigInline.appendChild(btnJigOn);
+  jigInline.appendChild(typeSel);
+  jigInline.appendChild(qtyWrap);
+  box.appendChild(jigInline);
+
+  const railList = acc.railDevices || [];
+  const railWrap = document.createElement('div');
+  railWrap.className = `acc-rail-inline${railList.length ? ' on' : ''}`;
+
+  const railAddRow = document.createElement('div');
+  railAddRow.className = 'acc-rail-add-bar';
+  const railLbl = document.createElement('span');
+  railLbl.className = 'acc-cell-lbl';
+  railLbl.textContent = t('acc_rail_lbl');
+  railLbl.title = t('acc_rail_tip');
+  railAddRow.appendChild(railLbl);
+
+  for (const rType of RAIL_DEVICE_TYPES) {
+    const rLoc = getLocalizedRailDevice(rType.id, rType);
+    const btnAdd = document.createElement('button');
+    btnAdd.type = 'button';
+    btnAdd.className = 'acc-rail-add-btn';
+    btnAdd.dataset.addRailKind = rType.id;
+    btnAdd.title = rLoc.desc;
+    btnAdd.innerHTML = `<i style="background:${rType.color}"></i>+${_escRes(rLoc.shortName)}`;
+    btnAdd.addEventListener('click', () => {
+      const nextAcc = normalizeAccessories(part.accessories, isReturn);
+      const existing = nextAcc.railDevices || [];
+      const defaultFrac = Math.min(0.90, 0.22 + (existing.length % 5) * 0.16);
+      existing.push({
+        id: `rd-${Date.now().toString(36).slice(-4)}${existing.length + 1}`,
+        kind: rType.id,
+        posFrac: Math.round(defaultFrac * 100) / 100,
+        side: 'right',
+        scope: 'jig'
+      });
+      nextAcc.railDevices = existing;
+      commitAcc(nextAcc);
+    });
+    railAddRow.appendChild(btnAdd);
+  }
+  railWrap.appendChild(railAddRow);
+
+  if (railList.length) {
+    const devWrap = document.createElement('div');
+    devWrap.className = 'acc-rail-list';
+    railList.forEach((dev, idx) => {
+      const meta = RAIL_DEVICE_BY_ID[dev.kind] || RAIL_DEVICE_TYPES[0];
+      const rLoc = getLocalizedRailDevice(meta.id, meta);
+      const itemEl = document.createElement('div');
+      itemEl.className = 'acc-rail-item compact';
+
+      const posM = ((dev.posFrac * (part.l || 1000)) * 0.001).toFixed(2);
+      const tag = document.createElement('span');
+      tag.className = 'acc-rail-tag';
+      tag.innerHTML = `<i style="background:${meta.color}"></i>${_escRes(rLoc.shortName)}#${idx + 1}`;
+      const posSm = document.createElement('small');
+      posSm.textContent = `${posM}m`;
+
+      const rng = document.createElement('input');
+      rng.type = 'range';
+      rng.className = 'acc-rail-slider';
+      rng.min = '5';
+      rng.max = '95';
+      rng.step = '1';
+      rng.value = String(Math.round(dev.posFrac * 100));
+      rng.addEventListener('input', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        const cur = (nextAcc.railDevices || []).find(d => d.id === dev.id);
+        if (cur) cur.posFrac = Math.round(Number(rng.value)) / 100;
+        store.updatePart(part.id, { accessories: nextAcc }, false);
+        posSm.textContent = `${(((Number(rng.value) / 100) * (part.l || 1000)) * 0.001).toFixed(2)}m`;
+      });
+      rng.addEventListener('change', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        const cur = (nextAcc.railDevices || []).find(d => d.id === dev.id);
+        if (cur) cur.posFrac = Math.round(Number(rng.value)) / 100;
+        commitAcc(nextAcc);
+      });
+
+      const btnScope = document.createElement('button');
+      btnScope.type = 'button';
+      btnScope.className = `acc-side-btn sm${dev.scope === 'belt' ? ' on' : ''}`;
+      btnScope.textContent = dev.scope === 'belt' ? t('acc_scope_belt') : t('acc_scope_jig');
+      btnScope.title = dev.scope === 'belt' ? t('acc_scope_belt_tip') : t('acc_scope_jig_tip');
+      btnScope.addEventListener('click', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        const cur = (nextAcc.railDevices || []).find(d => d.id === dev.id);
+        if (cur) cur.scope = cur.scope === 'belt' ? 'jig' : 'belt';
+        commitAcc(nextAcc);
+      });
+
+      const btnSide = document.createElement('button');
+      btnSide.type = 'button';
+      btnSide.className = 'acc-side-btn sm';
+      btnSide.textContent = dev.side === 'left' ? t('acc_left_s') : t('acc_right_s');
+      btnSide.title = dev.side === 'left' ? t('acc_left') : t('acc_right');
+      btnSide.addEventListener('click', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        const cur = (nextAcc.railDevices || []).find(d => d.id === dev.id);
+        if (cur) cur.side = cur.side === 'left' ? 'right' : 'left';
+        commitAcc(nextAcc);
+      });
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'acc-rail-del';
+      btnDel.textContent = '×';
+      btnDel.addEventListener('click', () => {
+        const nextAcc = normalizeAccessories(part.accessories, isReturn);
+        nextAcc.railDevices = (nextAcc.railDevices || []).filter(d => d.id !== dev.id);
+        commitAcc(nextAcc);
+      });
+
+      itemEl.appendChild(tag);
+      itemEl.appendChild(rng);
+      itemEl.appendChild(posSm);
+      itemEl.appendChild(btnScope);
+      itemEl.appendChild(btnSide);
+      itemEl.appendChild(btnDel);
+      devWrap.appendChild(itemEl);
+    });
+    railWrap.appendChild(devWrap);
+  }
+  box.appendChild(railWrap);
+}
+
+document.getElementById('btnCloseAcc').addEventListener('click', () => {
+  accPanel.classList.add('hidden');
+});
+
+document.getElementById('accQuickPresets').addEventListener('click', (e) => {
+  const preset = e.target.closest('[data-acc-preset]')?.dataset.accPreset;
+  if (!preset) return;
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const p = sel[0];
+
+  const nextAcc = JSON.parse(JSON.stringify(DEFAULT_ACCESSORIES));
+  if (preset === 'left1') {
+    nextAcc.guide = { left: true, right: true };
+    nextAcc.shelf = { left: true, right: false, width: 300 };
+    nextAcc.trough = { left: true, right: false, width: 100 };
+    nextAcc.lamp.on = true;
+    nextAcc.andon.on = true;
+    nextAcc.sop.left = true;
+    setMountedItemCount(nextAcc, 'ionizer_bar', 1, 'center');
+  } else if (preset === 'both2') {
+    nextAcc.guide = { left: true, right: true };
+    nextAcc.shelf = { left: true, right: true, width: 300 };
+    nextAcc.trough = { left: true, right: true, width: 100 };
+    nextAcc.lamp.on = true;
+    nextAcc.andon.on = true;
+    nextAcc.sop = { left: true, right: true };
+    setMountedItemCount(nextAcc, 'ionizer_bar', 1, 'center');
+  }
+  store.updatePart(p.id, { accessories: nextAcc, workers: estimateOperators(nextAcc, p.l) }, true);
+  renderAccPanel(store.factory.parts.find(x => x.id === p.id) || p);
+});
+
+document.getElementById('btnSaveAccPreset').addEventListener('click', async () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1 || !isConfigurableConveyor(sel[0])) return;
+  const p = sel[0];
+  const defaultName = `Băng tải ghép ${fmtM(p.l)}m`;
+  const name = prompt('Đặt tên cho Mẫu Băng tải đã ghép phụ kiện này:', defaultName);
+  if (!name || !name.trim()) return;
+
+  const acc = normalizeAccessories(p.accessories);
+  let thumbBase64 = null;
+  if (THREE) {
+    try {
+      const mod = getParametricModuleForPart(p) || BELT_CONVEYOR_1M_MODULE;
+      const sample = mod.build3D(THREE, { ...p, accessories: acc });
+      thumbBase64 = renderThumbnailDataUrl(THREE, sample, 256);
+    } catch (_) {
+      thumbBase64 = null;
+    }
+  }
+
+  const partPayload = {
+    name: name.trim(),
+    domain: 'factory',
+    category: 'Băng tải ghép',
+    tags: ['bang tai', 'phu kien', 'custom'],
+    moduleId: 'belt_conveyor_1m',
+    layer: '3_CONVEYOR',
+    color: p.color || '#0d7a5f',
+    size: { l: p.l, w: p.w, h: p.h },
+    mount: 'floor',
+    hasPorts: true,
+    accessories: acc,
+    workers: p.workers || 0,
+    power: p.power || 0.4
+  };
+
+  try {
+    const resp = await fetch('/api/parts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ part: partPayload, thumbBase64 })
+    });
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) throw new Error(res.error || 'Server error');
+    await loadLibrary(store);
+    activeTab = 'all';
+    renderTray();
+    toast(`Đã lưu mẫu "${res.part.name}" vào Thư viện mẫu (giữ nguyên toàn bộ phụ kiện)`);
+  } catch (_) {
+    // Dự phòng nếu chạy tĩnh không có server.py
+    const tpl = {
+      tplId: uid('conv-preset'),
+      moduleId: 'belt_conveyor_1m',
+      domain: 'factory',
+      category: 'conveyor',
+      shape: 'parametric_module',
+      name: partPayload.name,
+      codePrefix: 'BCV',
+      layer: '3_CONVEYOR',
+      color: partPayload.color,
+      l: p.l, w: p.w, h: p.h,
+      hasInOutPorts: true,
+      accessories: acc,
+      workers: partPayload.workers,
+      power: partPayload.power,
+      thumbUrl: thumbBase64
+    };
+    store.factory.customCatalog = store.factory.customCatalog || [];
+    store.factory.customCatalog.push(tpl);
+    store.emit('library');
+    renderTray();
+    toast(`Đã lưu mẫu "${tpl.name}" vào phiên hiện tại`);
+  }
+});
+
+function onEngineReady() {
+  const msg = document.getElementById('engineMsg');
+  if (scene3d.mode !== 'three') {
+    msg.textContent = scene3d.initError
+      ? `Chế độ 3D rút gọn (WebGL lỗi: ${scene3d.initError})`
+      : 'Chế độ 3D rút gọn (thiết bị chưa bật WebGL).';
+    return;
+  }
+  msg.classList.add('hidden');
+
+  THREE = scene3d.THREE;
+  bakeModuleThumbnails(THREE);
+  renderTray();
+  groundPlane.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  groundPlane.hit = new THREE.Vector3();
+  syncGroundPlaneToActiveLevel();
+
+  matOk = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.5, depthWrite: false });
+  matBad = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.5, depthWrite: false });
+
+  const c = scene3d.controls;
+  c.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+  c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+  c.screenSpacePanning = false;
+  c.zoomToCursor = true;
+  c.addEventListener('change', updateSelToolbar);
+
+  ready = true;
+  scene3d.setFloatingLabelsVisible(showFloatingLabels);
+  scene3d.resize();
+  scene3d.frameVisibleOrSelected(false, false);
+}
+
+store.subscribe((topic) => {
+  renderStats();
+  renderLevelsBar();
+  if (topic === 'library') renderTray();
+  if (topic === 'geometry' || topic === 'change') {
+    invalidatePresentationCache();
+    if (workspaceMode === 'present') {
+      buildPresentationPlaylist();
+      updatePresentationCardStatic();
+      if (presState.camMode === 'walk') {
+        presState.walkColliders = scene3d.getWalkColliders(0.38);
+      }
+    }
+  }
+  if (topic === 'geometry') {
+    renderRoutingBoard();
+    refreshSimLineOptions();
+    if (workspaceMode === 'sim' || workspaceMode === 'present' || simEngine.simTime > 0) {
+      simEngine.rebuildNetwork();
+      updateSimBarUI(simEngine.getMetrics(), true);
+    }
+  }
+  if (topic !== 'selection') renderViewChips();
+  requestAnimationFrame(updateSelToolbar);
+});
+
+window.addEventListener('resize', () => {
+  scene3d.resize();
+  updateSelToolbar();
+});
+
+// ==================== VIEWCUBE 3D TỐI GIẢN, NHÃN NỔI & CHẾ ĐỘ TRÌNH CHIẾU ĐA GÓC ====================
+let showViewCube = localStorage.getItem('fc_show_viewcube') !== '0';
+let showFloatingLabels = localStorage.getItem('fc_show_floating_labels') !== '0';
+const viewCubeEl = document.getElementById('viewCubeWidget');
+
+const presState = {
+  tracks: [],            // [{ key: 'ALL' | lineKey, code, label }]
+  trackIdx: 0,
+  camMode: 'free',       // 'free' (Góc tĩnh) | 'tour' (Bay dọc chuyền đa góc) | 'walk' (Đi bộ có va chạm) | 'follow' (Bám theo)
+  solo: false,
+  autoNext: false,
+  showCard: true,
+  followPartId: null,
+  savedCutaway: null,
+  rafId: null,
+  lastTs: 0,
+  tourElapsed: 0,
+  tourShotIdx: -1,
+  tourBlendFrom: null,   // { pos, tgt, t }
+  autoNextTimer: 0,
+  pausedAutoCamUntil: 0,
+  userGrabbing: false,
+  clickStart: null,
+  walkKeys: new Set(),
+  walkColliders: null,
+  walkBobPhase: 0,
+  walkMoveFactor: 0,
+  walkIdleClock: 0,
+  walkPosM: null,
+  walkYaw: 0,
+  walkPitch: -0.06,
+  walkLookDrag: null,
+  designCtSec: 0,
+  designTargetUph: 0,
+  cachedTrackKey: null,
+  cachedProfile: null,
+  cachedShots: null,
+  cachedTotalDur: 0,
+  idleTimerId: null,
+  chromeIdle: false,
+  hoveringChrome: false
+};
+
+function invalidatePresentationCache() {
+  presState.cachedTrackKey = null;
+  presState.cachedProfile = null;
+  presState.cachedShots = null;
+  presState.cachedTotalDur = 0;
+  presState.walkColliders = null;
+}
+
+function getCachedPresentationTour(forceRefresh = false) {
+  const curKey = presState.tracks[presState.trackIdx]?.key || 'ALL';
+  if (!forceRefresh && presState.cachedTrackKey === curKey && presState.cachedShots?.length) {
+    return {
+      prof: presState.cachedProfile,
+      shots: presState.cachedShots,
+      totalDur: presState.cachedTotalDur
+    };
+  }
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const prof = scene3d.computeLineCinemaProfile(curKey, lineIdx);
+  const shots = buildDirectorShots(prof);
+  const totalDur = shots.reduce((s, sh) => s + sh.dur, 0) || 1;
+  presState.cachedTrackKey = curKey;
+  presState.cachedProfile = prof;
+  presState.cachedShots = shots;
+  presState.cachedTotalDur = totalDur;
+  return { prof, shots, totalDur, lineIdx };
+}
+
+function syncViewCubeOffset() {
+  if (!viewCubeEl) return;
+  // Cố định tuyệt đối ViewCube ở góc phải trên — không bao giờ bị đẩy lệch khi mở Control Panel
+  viewCubeEl.classList.remove('shift-left', 'shift-left-wide');
+}
+
+function syncViewCubeVisibility() {
+  if (viewCubeEl) viewCubeEl.classList.toggle('hidden', !showViewCube);
+  const btn = document.getElementById('btnToggleViewCube');
+  if (btn) btn.classList.toggle('active', showViewCube);
+  syncViewCubeOffset();
+}
+
+function syncFloatingLabelsUI() {
+  document.getElementById('btnToggleFloatingLabels')?.classList.toggle('active', showFloatingLabels);
+  document.getElementById('btnPresLabels')?.classList.toggle('active', showFloatingLabels);
+  scene3d.setFloatingLabelsVisible(showFloatingLabels);
+}
+
+function setFloatingLabelsEnabled(on) {
+  showFloatingLabels = Boolean(on);
+  try { localStorage.setItem('fc_show_floating_labels', showFloatingLabels ? '1' : '0'); } catch (_) {}
+  syncFloatingLabelsUI();
+}
+
+function getActivePresentationBounds() {
+  if (workspaceMode === 'present') {
+    const cur = presState.tracks[presState.trackIdx];
+    if (cur && cur.key !== 'ALL') {
+      const idx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+      return scene3d.computeLineBoundsMm(cur.key, idx);
+    }
+  }
+  return null;
+}
+
+function flyViewCubeStandard(viewId) {
+  if (workspaceMode === 'present' && presState.camMode !== 'free') {
+    setPresentationCamMode('free', true);
+  }
+  const b = getActivePresentationBounds();
+  scene3d.flyToStandardView(viewId, b, 380);
+}
+
+const viewCube = viewCubeEl
+  ? new ViewCube3D(viewCubeEl, scene3d, {
+      onViewSelect: (viewId) => flyViewCubeStandard(viewId)
+    })
+  : null;
+
+scene3d.setCameraChangeCallback((cam) => {
+  viewCube?.syncFromCamera?.(cam);
+});
+
+document.getElementById('btnToggleViewCube')?.addEventListener('click', () => {
+  showViewCube = !showViewCube;
+  try { localStorage.setItem('fc_show_viewcube', showViewCube ? '1' : '0'); } catch (_) {}
+  syncViewCubeVisibility();
+});
+document.getElementById('btnToggleFloatingLabels')?.addEventListener('click', () => {
+  setFloatingLabelsEnabled(!showFloatingLabels);
+});
+syncViewCubeVisibility();
+syncFloatingLabelsUI();
+
+// ViewCube luôn cố định góc phải trên, không cần dịch theo bảng Control Panel trung tâm
+syncViewCubeOffset();
+
+// ---- Tự ẩn toàn bộ thanh công cụ ngoài sau 3.5 giây không thao tác khi đang Trình chiếu ----
+function setPresentationChromeIdle(idle) {
+  presState.chromeIdle = Boolean(idle);
+  document.getElementById('presentDeck')?.classList.toggle('pres-chrome-idle', presState.chromeIdle);
+  viewCubeEl?.classList.toggle('pres-chrome-idle', presState.chromeIdle);
+  document.getElementById('placeHint')?.classList.toggle('pres-chrome-idle', presState.chromeIdle);
+}
+
+function clearPresentationIdleTimer() {
+  if (presState.idleTimerId) {
+    clearTimeout(presState.idleTimerId);
+    presState.idleTimerId = null;
+  }
+  setPresentationChromeIdle(false);
+}
+
+function bumpPresentationActivity() {
+  if (workspaceMode !== 'present') return;
+  if (presState.chromeIdle) setPresentationChromeIdle(false);
+  if (presState.idleTimerId) clearTimeout(presState.idleTimerId);
+  presState.idleTimerId = setTimeout(() => {
+    if (workspaceMode !== 'present') return;
+    const popOpen = !document.getElementById('presLinePop')?.classList.contains('hidden');
+    if (popOpen || presState.hoveringChrome || presState.userGrabbing) {
+      bumpPresentationActivity();
+      return;
+    }
+    setPresentationChromeIdle(true);
+  }, 3500);
+}
+
+['presentDeck', 'viewCubeWidget'].forEach((id) => {
+  const el = document.getElementById(id);
+  el?.addEventListener('pointerenter', () => { presState.hoveringChrome = true; bumpPresentationActivity(); });
+  el?.addEventListener('pointerleave', () => { presState.hoveringChrome = false; bumpPresentationActivity(); });
+});
+
+let _lastPresMovePing = 0;
+window.addEventListener('pointermove', () => {
+  if (workspaceMode !== 'present') return;
+  const now = performance.now();
+  if (now - _lastPresMovePing > 180 || presState.chromeIdle) {
+    _lastPresMovePing = now;
+    bumpPresentationActivity();
+  }
+}, { passive: true });
+window.addEventListener('pointerdown', () => { if (workspaceMode === 'present') bumpPresentationActivity(); }, { passive: true });
+window.addEventListener('wheel', () => { if (workspaceMode === 'present') bumpPresentationActivity(); }, { passive: true });
+window.addEventListener('keydown', () => { if (workspaceMode === 'present') bumpPresentationActivity(); });
+
+// ---- Tính toán C.T (Cycle Time nút thắt cổ chai) & Target UPH theo từng chuyền ----
+function computeLineDesignKpis(scopeKey) {
+  const parts = (store.factory.parts || []).filter(p => p && p.lineId !== 'line-struct' && p.id !== '__ghost__');
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], parts);
+  const normScope = (scopeKey && scopeKey !== 'ALL') ? normalizeLabelKey(scopeKey) : 'ALL';
+  const scoped = normScope === 'ALL'
+    ? parts
+    : parts.filter(p => normalizeLabelKey(lineIdx.resolvePartLine(p)?.lineKey || '') === normScope);
+
+  const opGroups = new Map();
+  const testGroups = new Map();
+  let maxPitchSec = 0;
+
+  for (const p of scoped) {
+    const eff = Math.max(0.1, Math.min(2.0, Number(p.efficiencyPct ?? 100) / 100));
+    const isOp = p.shape === 'operator' || String(p.assetId || '').startsWith('OPR_') || Boolean(p.traits?.operator);
+    if (isOp && p.opRole !== 'packing') {
+      const code = normalizeLabelKey(p.stationCode || p.id);
+      const rawCt = p.opRole === 'input'
+        ? Math.max(0.3, Number(p.inputCycleSec || p.cycleTimeSec || 1.2))
+        : Math.max(0.3, Number(p.cycleTimeSec || 1.2)) + Number(p.pickTimeSec ?? 1.0) + Number(p.placeTimeSec ?? 1.0);
+      const g = opGroups.get(code) || { sum: 0, cnt: 0 };
+      g.sum += rawCt / eff;
+      g.cnt += 1;
+      opGroups.set(code, g);
+      continue;
+    }
+    if (p.testCode || p.testTimeSec || isFlexibleMachinePart(p)) {
+      const simNode = simEngine.nodes.get(p.id);
+      const isInlineAuto = p._effectiveMachineMode === 'inline' || (simNode && (simNode.incomingCount > 0 || simNode.nextPartId) && !simEngine.testStations.has(p.id));
+      const procCt = Number(p.cycleTimeSec || p.testTimeSec || p.traits?.processor?.cycle_time_s || 0);
+      if (isInlineAuto) {
+        if (procCt > 0 && !simNode?.isTunnelOven) {
+          const code = normalizeLabelKey(p.testCode || p.stationCode || p.id);
+          const g = testGroups.get(code) || { sum: 0, cnt: 0 };
+          g.sum += procCt / eff;
+          g.cnt += 1;
+          testGroups.set(code, g);
+        }
+        continue;
+      }
+      if (p.testCode || p.testTimeSec || p.linkedOpId) {
+        const code = normalizeLabelKey(p.testCode || p.stationCode || p.id);
+        const rawCt = Number(p.handlingTimeSec ?? 1.2) + Number(p.testTimeSec ?? p.cycleTimeSec ?? p.traits?.processor?.cycle_time_s ?? 5.0);
+        const g = testGroups.get(code) || { sum: 0, cnt: 0 };
+        g.sum += rawCt / eff;
+        g.cnt += 1;
+        testGroups.set(code, g);
+      }
+      continue;
+    }
+    if (Number(p.inputCycleSec) > 0) {
+      maxPitchSec = Math.max(maxPitchSec, Number(p.inputCycleSec) / eff);
+    }
+    if (Number(p.pitchSec) > 0) {
+      maxPitchSec = Math.max(maxPitchSec, Number(p.pitchSec));
+    }
+  }
+
+  let bottleneckCt = 0;
+  for (const g of opGroups.values()) {
+    const effStationCt = (g.sum / g.cnt) / g.cnt; // Nhiều OP song song cùng trạm chia đôi C.T
+    bottleneckCt = Math.max(bottleneckCt, effStationCt);
+  }
+  for (const g of testGroups.values()) {
+    const effTestCt = (g.sum / g.cnt) / g.cnt; // Nhiều khuôn song song cùng mã T chia tải
+    bottleneckCt = Math.max(bottleneckCt, effTestCt);
+  }
+  if (bottleneckCt <= 0) bottleneckCt = maxPitchSec;
+  bottleneckCt = bottleneckCt > 0 ? Math.round(bottleneckCt * 10) / 10 : 0;
+  const targetUph = bottleneckCt > 0 ? Math.round(3600 / bottleneckCt) : 0;
+  return { designCtSec: bottleneckCt, targetUph };
+}
+
+// ---- Đạo diễn đa góc quay chuyên nghiệp: luôn căn theo MẶT TRƯỚC OP, góc chéo từ trên cao, đa kịch bản ----
+function buildDirectorShots(prof) {
+  const L = Math.max(6000, prof.lineLen || 8000);
+  const D = Math.max(3200, prof.lineDepth || 3800);
+  const pt = (alongFrac, frontDist, heightMm) => ({
+    x: prof.cx + prof.axisU.x * (alongFrac * L) + prof.frontV.x * frontDist,
+    y: prof.cy + prof.axisU.y * (alongFrac * L) + prof.frontV.y * frontDist,
+    z: heightMm
+  });
+
+  const dHero = Math.max(5400, Math.min(11500, L * 0.54));
+  const hHero = Math.max(4600, Math.min(8800, L * 0.38));
+  const dTrack = Math.max(3700, Math.min(6400, D * 1.18));
+  const hTrack = Math.max(3500, Math.min(5400, D * 1.02));
+  const dBird = Math.max(5600, Math.min(12800, L * 0.60));
+  const hBird = Math.max(6800, Math.min(12400, L * 0.62));
+
+  return [
+    {
+      // Shot 1: Toàn cảnh chéo cao từ phía MẶT TRƯỚC OP — quét ngang chậm rãi toàn chuyền
+      dur: 11.5,
+      fromPos: pt(-0.32, dHero, hHero),
+      toPos:   pt(+0.20, dHero * 0.96, hHero * 0.96),
+      fromTgt: pt(-0.12, 0, 950),
+      toTgt:   pt(+0.10, 0, 950)
+    },
+    {
+      // Shot 2: Bám dọc nhẹ nhàng mặt trước chuyền từ đầu Input qua từng OP (góc chéo cao nhìn rõ mặt OP + sản phẩm)
+      dur: 14.0,
+      fromPos: pt(-0.54, dTrack, hTrack),
+      toPos:   pt(+0.18, dTrack, hTrack * 1.05),
+      fromTgt: pt(-0.30, 0, 950),
+      toTgt:   pt(+0.32, 0, 950)
+    },
+    {
+      // Shot 3: Đổi góc chéo 3/4 đối diện (vẫn ở mặt trước OP) tiến thật êm vào vùng lắp ráp / máy test
+      dur: 11.0,
+      fromPos: pt(+0.54, dHero * 0.84, hHero * 0.92),
+      toPos:   pt(+0.34, dHero * 0.74, hHero * 0.80),
+      fromTgt: pt(+0.06, 0, 980),
+      toTgt:   pt(-0.06, 0, 980)
+    },
+    {
+      // Shot 4: Tập trung cụm đầu ra / Test / Đóng gói ở góc chéo cao sang trọng
+      dur: 11.0,
+      fromPos: pt(+0.18, dTrack * 1.08, hTrack * 1.08),
+      toPos:   pt(+0.50, dTrack * 1.20, hTrack * 1.22),
+      fromTgt: pt(+0.24, 0, 980),
+      toTgt:   pt(+0.40, 0, 980)
+    },
+    {
+      // Shot 5: Kéo cẩu cao nhẹ nhàng toàn cảnh Bird's-Eye phô diễn tổng thể vạch 5S & luồng AGV
+      dur: 11.5,
+      fromPos: pt(+0.08, dBird * 0.86, hBird * 0.88),
+      toPos:   pt(-0.16, dBird * 1.04, hBird * 1.06),
+      fromTgt: pt(+0.04, 0, 850),
+      toTgt:   pt(0, 0, 800)
+    }
+  ];
+}
+
+function easeInOutCubic(u) {
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+}
+function lerpPt(a, b, t) {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
+}
+
+// ---- Va chạm vật lý cho chế độ Đi bộ (chống xuyên tường, băng tải, máy, bàn) ----
+function isWalkPointBlocked(wxM, wzM, colliders) {
+  if (!colliders) return false;
+  for (const box of colliders.boxes || []) {
+    if (wxM >= box.minX && wxM <= box.maxX && wzM >= box.minZ && wzM <= box.maxZ) return true;
+  }
+  for (const seg of colliders.wallSegs || []) {
+    const dx = seg.x2 - seg.x1;
+    const dz = seg.z2 - seg.z1;
+    const lenSq = dx * dx + dz * dz || 1e-6;
+    const tProj = Math.max(0, Math.min(1, ((wxM - seg.x1) * dx + (wzM - seg.z1) * dz) / lenSq));
+    const cx = seg.x1 + dx * tProj;
+    const cz = seg.z1 + dz * tProj;
+    const d2 = (wxM - cx) * (wxM - cx) + (wzM - cz) * (wzM - cz);
+    if (d2 < seg.r * seg.r) return true;
+  }
+  return false;
+}
+
+function findClearWalkSpawn(prof, colliders) {
+  const L = Math.max(5000, prof.lineLen || 8000);
+  const D = Math.max(2600, prof.lineDepth || 3400);
+  for (let step = 0; step < 12; step++) {
+    const dist = D * 0.65 + 1500 + step * 600;
+    const cx = prof.cx - prof.axisU.x * (L * 0.42) + prof.frontV.x * dist;
+    const cy = prof.cy - prof.axisU.y * (L * 0.42) + prof.frontV.y * dist;
+    if (!isWalkPointBlocked(cx * MM, cy * MM, colliders)) {
+      // Mục tiêu nhìn chỉ cách 1.3m phía trước mắt để kéo chuột xoay đầu tự nhiên như người đi bộ thật!
+      const lookDx = prof.cx - cx;
+      const lookDy = prof.cy - cy;
+      const ld = Math.hypot(lookDx, lookDy) || 1;
+      return {
+        camPos: { x: cx, y: cy, z: 1620 },
+        camTgt: { x: cx + (lookDx / ld) * 1300, y: cy + (lookDy / ld) * 1300, z: 1500 }
+      };
+    }
+  }
+  const fx = prof.cx + prof.frontV.x * (D + 2600);
+  const fy = prof.cy + prof.frontV.y * (D + 2600);
+  return {
+    camPos: { x: fx, y: fy, z: 1620 },
+    camTgt: { x: fx - prof.frontV.x * 1300, y: fy - prof.frontV.y * 1300, z: 1500 }
+  };
+}
+
+function restoreOrbitControlLimits() {
+  if (!scene3d.controls) return;
+  scene3d.controls.minDistance = 1.6;
+  scene3d.controls.maxDistance = 420.0;
+  scene3d.controls.enabled = true;
+}
+
+function applyFpsCameraPose() {
+  if (scene3d.mode !== 'three' || !scene3d.camera || !presState.walkPosM) return;
+  const lvElevM = store.getLevelElevationMm(store.activeLevelId || 'lv-1') * MM;
+  const bob = Math.sin(presState.walkBobPhase * 2) * 0.015 * presState.walkMoveFactor;
+  const eyeX = presState.walkPosM.x;
+  const eyeY = lvElevM + 1.62 + bob;
+  const eyeZ = presState.walkPosM.z;
+
+  const cp = Math.cos(presState.walkPitch);
+  const sp = Math.sin(presState.walkPitch);
+  const sy = Math.sin(presState.walkYaw);
+  const cy = Math.cos(presState.walkYaw);
+  const dirX = -sy * cp;
+  const dirY = sp;
+  const dirZ = -cy * cp;
+
+  scene3d.camera.position.set(eyeX, eyeY, eyeZ);
+  scene3d.camera.lookAt(eyeX + dirX * 2.5, eyeY + dirY * 2.5, eyeZ + dirZ * 2.5);
+  if (scene3d.controls) {
+    scene3d.controls.target.set(eyeX + dirX * 2.5, eyeY + dirY * 2.5, eyeZ + dirZ * 2.5);
+  }
+  scene3d._syncPoseFromThreeCamera();
+  scene3d.updateFpsWorkerPose(
+    { x: eyeX, y: eyeY, z: eyeZ },
+    presState.walkYaw,
+    presState.walkPitch,
+    presState.walkBobPhase,
+    presState.walkMoveFactor,
+    presState.walkIdleClock,
+    lvElevM
+  );
+  scene3d._notifyCameraChange();
+  scene3d.requestRender();
+}
+
+function enterFpsWalkMode(prof) {
+  scene3d.cancelCameraFly();
+  presState.walkColliders = scene3d.getWalkColliders(0.38);
+  const sp = findClearWalkSpawn(prof, presState.walkColliders);
+  presState.walkPosM = { x: sp.camPos.x * MM, z: sp.camPos.y * MM };
+  const dx = (sp.camTgt.x - sp.camPos.x) * MM;
+  const dz = (sp.camTgt.y - sp.camPos.y) * MM;
+  presState.walkYaw = Math.atan2(-dx, -dz);
+  presState.walkPitch = -0.07;
+  presState.walkBobPhase = 0;
+  presState.walkMoveFactor = 0;
+  presState.walkLookDrag = null;
+  if (scene3d.controls) scene3d.controls.enabled = false;
+  scene3d.setFpsWalkActive(true);
+  document.getElementById('fpsReticle')?.classList.remove('hidden');
+  applyFpsCameraPose();
+}
+
+function exitFpsWalkMode() {
+  presState.walkLookDrag = null;
+  presState.walkKeys.clear();
+  presState.walkMoveFactor = 0;
+  document.getElementById('fpsReticle')?.classList.add('hidden');
+  scene3d.setFpsWalkActive(false);
+  restoreOrbitControlLimits();
+  if (scene3d.controls) scene3d.controls.update();
+}
+
+function buildPresentationPlaylist() {
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  const allLines = lineIdx.productionLines || [];
+  const activeSet = simEngine.activeLineKeys;
+  const scopedLines = (activeSet instanceof Set && activeSet.size > 0)
+    ? allLines.filter(ln => activeSet.has(normalizeLabelKey(ln.lineKey)))
+    : allLines;
+
+  const tracks = [{ key: 'ALL', code: 'ALL', label: t('all_factory') }];
+  for (const ln of scopedLines) {
+    const lbl = ln.isAutoUnnamed ? ln.code || ln.lineCode : `${t('line_prefix')} ${ln.lineCode}`;
+    tracks.push({ key: ln.lineKey, code: ln.lineCode, label: lbl });
+  }
+  presState.tracks = tracks;
+  if (presState.trackIdx >= tracks.length) presState.trackIdx = 0;
+  renderPresentationPlaylistPop();
+  return { tracks, lineIdx };
+}
+
+function renderPresentationPlaylistPop() {
+  const pop = document.getElementById('presLinePop');
+  if (!pop) return;
+  pop.innerHTML = presState.tracks.map((tr, i) => `
+    <button type="button" class="pd-line-opt ${i === presState.trackIdx ? 'active' : ''}" data-pres-track="${i}">
+      <span>${_escRes(tr.label)}</span>
+      <small>${i + 1}/${presState.tracks.length}</small>
+    </button>
+  `).join('');
+}
+
+function updatePresentationCardStatic() {
+  const cur = presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory') };
+  const idxTxt = `${presState.trackIdx + 1} / ${Math.max(1, presState.tracks.length)}`;
+  const idxShort = `${presState.trackIdx + 1}/${Math.max(1, presState.tracks.length)}`;
+
+  const elIdx = document.getElementById('lblPresTrackIdx');
+  const elName = document.getElementById('lblPresLineName');
+  const dIdx = document.getElementById('lblPresDeckIdx');
+  const dName = document.getElementById('lblPresDeckName');
+  if (elIdx) elIdx.textContent = idxTxt;
+  if (elName) elName.textContent = cur.label;
+  if (dIdx) dIdx.textContent = idxShort;
+  if (dName) dName.textContent = cur.label;
+
+  const bom = computeLineResourceSummary(
+    store.factory.parts || [],
+    store.factory.floorMarkings || [],
+    cur.key
+  );
+  const elConv = document.getElementById('plcConvM');
+  const elOps = document.getElementById('plcOps');
+  if (elConv) elConv.textContent = `${(bom.totals?.totalConveyorMeters || 0).toFixed(1)} m`;
+  if (elOps) elOps.textContent = String(bom.totals?.totalOperators || 0);
+
+  const dk = computeLineDesignKpis(cur.key);
+  presState.designCtSec = dk.designCtSec;
+  presState.designTargetUph = dk.targetUph;
+}
+
+function updatePresentationMetricsUI(m) {
+  if (workspaceMode !== 'present' || !m) return;
+  const cur = presState.tracks[presState.trackIdx] || { key: 'ALL' };
+  const rep = m.report || {};
+  const scopedSum = (cur.key !== 'ALL' && rep.byLine?.[cur.key]?.summary)
+    ? rep.byLine[cur.key].summary
+    : (rep.summary || {});
+
+  const inTot = Number(scopedSum.inputTotal || 0);
+  const outTot = Number(scopedSum.outputTotal || 0);
+  const ngTot = Number(scopedSum.ngTotal || 0);
+  const simSec = Number(m.simTime || 0);
+  const liveUph = Number(scopedSum.throughputPerHour || 0);
+
+  const actualCt = outTot >= 2 && simSec > 0.5 ? (simSec / outTot) : 0;
+  const displayCt = actualCt > 0 ? actualCt : presState.designCtSec;
+  const displayUph = liveUph > 0 ? liveUph : presState.designTargetUph;
+  const testedTot = outTot + ngTot;
+  const yieldPct = testedTot > 0 ? Math.round((outTot / testedTot) * 1000) / 10 : 100;
+
+  const elIn = document.getElementById('plcInput');
+  const elOut = document.getElementById('plcOutput');
+  const elNg = document.getElementById('plcNg');
+  const elTime = document.getElementById('plcTime');
+  const elCtVal = document.getElementById('plcCtVal');
+  const elCtSub = document.getElementById('plcCtSub');
+  const elUphVal = document.getElementById('plcUphVal');
+  const elUphSub = document.getElementById('plcUphSub');
+  const elYieldPct = document.getElementById('plcYieldPct');
+  const elYieldBar = document.getElementById('plcYieldBar');
+  const elStatusPill = document.getElementById('plcStatusPill');
+  const elStatusLbl = document.getElementById('lblPresStatus');
+
+  if (elIn) elIn.textContent = String(inTot);
+  if (elOut) elOut.textContent = String(outTot);
+  if (elNg) elNg.textContent = String(ngTot);
+  if (elTime) elTime.textContent = `${simSec.toFixed(1)}s`;
+  if (elCtVal) elCtVal.textContent = displayCt > 0 ? displayCt.toFixed(1) : '—';
+  if (elCtSub) {
+    elCtSub.textContent = presState.designCtSec > 0
+      ? `${t('pres_target')}: ${presState.designCtSec.toFixed(1)}s`
+      : '—';
+  }
+  if (elUphVal) elUphVal.textContent = displayUph > 0 ? displayUph.toLocaleString('en-US') : '0';
+  if (elUphSub) {
+    elUphSub.textContent = presState.designTargetUph > 0
+      ? `${t('pres_target')}: ${presState.designTargetUph.toLocaleString('en-US')}/h`
+      : '—';
+  }
+  if (elYieldPct) elYieldPct.textContent = `${yieldPct}%`;
+  if (elYieldBar) elYieldBar.style.width = `${Math.max(0, Math.min(100, yieldPct))}%`;
+  if (elStatusPill) elStatusPill.classList.toggle('live', Boolean(m.running));
+  if (elStatusLbl) elStatusLbl.textContent = m.running ? t('pres_live') : t('pres_standby');
+
+  const pBtn = document.getElementById('btnPresPlay');
+  if (pBtn) {
+    pBtn.classList.toggle('running', Boolean(m.running));
+    pBtn.innerHTML = `${iconSvg(m.running ? 'pause' : 'play', 'ico sm')} <span>${m.running ? t('pause') : t('play')}</span>`;
+  }
+  const sBtn = document.getElementById('btnPresSpeed');
+  if (sBtn) {
+    const sv = Number(m.speed ?? 1);
+    sBtn.textContent = `${Number.isInteger(sv) ? sv : sv.toFixed(1)}×`;
+  }
+}
+
+function selectPresentationTrack(nextIdx, flyMs = 1150) {
+  if (!presState.tracks.length) buildPresentationPlaylist();
+  const len = presState.tracks.length;
+  presState.trackIdx = ((nextIdx % len) + len) % len;
+  presState.tourElapsed = 0;
+  presState.tourShotIdx = -1;
+  presState.tourBlendFrom = null;
+  presState.autoNextTimer = 0;
+  const cur = presState.tracks[presState.trackIdx];
+  const { prof, shots, lineIdx } = getCachedPresentationTour(true);
+
+  // Cô lập / làm nổi bật đúng chuyền đang chọn & bay tới góc chéo cao đối diện MẶT TRƯỚC OP!
+  scene3d.setLineSpotlight(cur.key === 'ALL' ? null : cur.key, presState.solo, lineIdx);
+
+  if (presState.camMode === 'walk') {
+    enterFpsWalkMode(prof);
+  } else {
+    scene3d.flyToPoseMm(shots[0].fromPos, shots[0].fromTgt, flyMs);
+  }
+
+  document.getElementById('presentInspectCard')?.classList.add('hidden');
+  renderPresentationPlaylistPop();
+  updatePresentationCardStatic();
+  updatePresentationMetricsUI(simEngine.getMetrics());
+}
+
+function stepPresentationTrack(delta = 1) {
+  selectPresentationTrack(presState.trackIdx + delta, 1150);
+}
+
+function setPresentationCamMode(mode, silent = false) {
+  const valid = ['free', 'tour', 'walk', 'follow'];
+  const next = valid.includes(mode) ? mode : 'free';
+  const prev = presState.camMode;
+  presState.camMode = next;
+  presState.tourElapsed = 0;
+  presState.tourShotIdx = -1;
+  presState.tourBlendFrom = null;
+  presState.pausedAutoCamUntil = 0;
+  presState.walkBobPhase = 0;
+
+  if (prev === 'walk' && next !== 'walk') {
+    exitFpsWalkMode();
+  }
+
+  document.querySelectorAll('#presCamModes [data-pres-cam]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.presCam === next);
+  });
+
+  const { prof } = getCachedPresentationTour(false);
+
+  if (next === 'walk') {
+    enterFpsWalkMode(prof);
+    if (!silent) hint(t('pres_walk_hint'));
+  } else if (next === 'follow') {
+    if (!presState.followPartId) {
+      const veh = simEngine.agvs?.[0]?.part || simEngine.operators?.[0]?.part || null;
+      if (veh) presState.followPartId = veh.id;
+    }
+    if (!silent) hint(t('pres_follow_hint'));
+  } else if (next === 'tour') {
+    const curPose = scene3d.getCameraPoseMm();
+    presState.tourBlendFrom = { pos: { ...curPose.camPos }, tgt: { ...curPose.camTarget }, t: 0 };
+    hint(null);
+  } else {
+    hint(null);
+  }
+  syncPresentationAnimLoop();
+}
+
+function smootherStep01(t) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
+
+function stopPresentationAnimLoop() {
+  if (presState.rafId) {
+    cancelAnimationFrame(presState.rafId);
+    presState.rafId = null;
+  }
+  presState.smoothDt = 0;
+  scene3d.setPreRenderHook(null);
+}
+
+function tickPresentationCamera(rawDt, now) {
+  if (workspaceMode !== 'present') return;
+  const clamped = Math.min(0.035, Math.max(0.001, rawDt));
+  // Lọc mượt dt theo hàm mũ giúp quỹ đạo camera lướt đều, loại bỏ cảm giác giật khi GC
+  presState.smoothDt = presState.smoothDt ? (presState.smoothDt * 0.72 + clamped * 0.28) : clamped;
+  const dt = presState.smoothDt;
+
+  // Auto-Next Playlist Kiosk Mode: tự bay sang chuyền tiếp theo chậm rãi sau 28 giây
+  if (presState.autoNext && presState.tracks.length > 1) {
+    presState.autoNextTimer += dt;
+    if (presState.autoNextTimer >= 28.0) {
+      presState.autoNextTimer = 0;
+      stepPresentationTrack(1);
+    }
+  }
+
+  if (presState.camMode === 'walk' && scene3d.mode === 'three' && scene3d.camera && presState.walkPosM) {
+    presState.walkIdleClock += dt;
+    let moveX = 0, moveZ = 0;
+    const fwdX = -Math.sin(presState.walkYaw);
+    const fwdZ = -Math.cos(presState.walkYaw);
+    const rightX = Math.cos(presState.walkYaw);
+    const rightZ = -Math.sin(presState.walkYaw);
+    if (presState.walkKeys.has('w')) { moveX += fwdX; moveZ += fwdZ; }
+    if (presState.walkKeys.has('s')) { moveX -= fwdX; moveZ -= fwdZ; }
+    if (presState.walkKeys.has('d')) { moveX += rightX; moveZ += rightZ; }
+    if (presState.walkKeys.has('a')) { moveX -= rightX; moveZ -= rightZ; }
+
+    const mLen = Math.hypot(moveX, moveZ);
+    let moved = false;
+    if (mLen > 1e-4) {
+      const pace = presState.walkKeys.has('shift') ? 2.30 : 1.55;
+      const stepX = (moveX / mLen) * pace * dt;
+      const stepZ = (moveZ / mLen) * pace * dt;
+      const col = presState.walkColliders || scene3d.getWalkColliders(0.38);
+      const cx = presState.walkPosM.x;
+      const cz = presState.walkPosM.z;
+      if (!isWalkPointBlocked(cx + stepX, cz + stepZ, col)) {
+        presState.walkPosM.x = cx + stepX;
+        presState.walkPosM.z = cz + stepZ;
+        moved = true;
+      } else if (!isWalkPointBlocked(cx + stepX, cz, col)) {
+        presState.walkPosM.x = cx + stepX;
+        moved = true;
+      } else if (!isWalkPointBlocked(cx, cz + stepZ, col)) {
+        presState.walkPosM.z = cz + stepZ;
+        moved = true;
+      }
+    }
+    const targetMf = moved ? 1 : 0;
+    presState.walkMoveFactor += (targetMf - presState.walkMoveFactor) * Math.min(1, dt * 6.5);
+    if (moved) {
+      presState.walkBobPhase += dt * (presState.walkKeys.has('shift') ? 7.2 : 5.4);
+    }
+    applyFpsCameraPose();
+    return;
+  }
+
+  const canDriveCam = !presState.userGrabbing && now >= presState.pausedAutoCamUntil && !scene3d._flyAnimId;
+  if (!canDriveCam || scene3d.mode !== 'three' || !scene3d.camera || !scene3d.controls) return;
+
+  if (presState.camMode === 'tour') {
+    const { shots, totalDur } = getCachedPresentationTour(false);
+    if (!shots.length) return;
+
+    // Khi đang chuyển sang góc mới (tourBlendFrom), giữ cố định điểm đầu góc mới để quỹ đạo bay thẳng êm không bị uốn cong gây chóng mặt
+    if (presState.tourBlendFrom) {
+      presState.tourBlendFrom.t += dt / 2.4;
+      const sIdx = Math.max(0, Math.min(shots.length - 1, presState.tourShotIdx >= 0 ? presState.tourShotIdx : 0));
+      const sh = shots[sIdx];
+      if (presState.tourBlendFrom.t >= 1) {
+        presState.tourBlendFrom = null;
+        scene3d.setCameraPoseFastMm(sh.fromPos, sh.fromTgt, now);
+      } else {
+        const bEase = smootherStep01(presState.tourBlendFrom.t);
+        const desiredPos = lerpPt(presState.tourBlendFrom.pos, sh.fromPos, bEase);
+        const desiredTgt = lerpPt(presState.tourBlendFrom.tgt, sh.fromTgt, bEase);
+        scene3d.setCameraPoseFastMm(desiredPos, desiredTgt, now);
+      }
+      return;
+    }
+
+    presState.tourElapsed = (presState.tourElapsed + dt) % totalDur;
+    let acc = 0;
+    let sIdx = 0;
+    let localT = 0;
+    for (let i = 0; i < shots.length; i++) {
+      if (presState.tourElapsed < acc + shots[i].dur || i === shots.length - 1) {
+        sIdx = i;
+        localT = Math.max(0, Math.min(1, (presState.tourElapsed - acc) / shots[i].dur));
+        break;
+      }
+      acc += shots[i].dur;
+    }
+
+    if (presState.tourShotIdx !== sIdx) {
+      if (presState.tourShotIdx >= 0) {
+        const curPose = scene3d.getCameraPoseMm();
+        presState.tourBlendFrom = { pos: { ...curPose.camPos }, tgt: { ...curPose.camTarget }, t: 0 };
+        presState.tourElapsed = acc; // Neo tại đầu shot mới chờ pha blend hoàn tất
+      }
+      presState.tourShotIdx = sIdx;
+    }
+
+    const sh = shots[sIdx];
+    const u = smootherStep01(localT);
+    const desiredPos = lerpPt(sh.fromPos, sh.toPos, u);
+    const desiredTgt = lerpPt(sh.fromTgt, sh.toTgt, u);
+    scene3d.setCameraPoseFastMm(desiredPos, desiredTgt, now);
+  } else if (presState.camMode === 'follow' && presState.followPartId) {
+    let tx = null, tz = null, ty = 1.0;
+    const agv = simEngine.agvs?.find(a => a.part.id === presState.followPartId);
+    const op = !agv ? simEngine.operators?.find(o => o.part.id === presState.followPartId) : null;
+    if (agv?.curPosM) {
+      tx = agv.curPosM.x; tz = agv.curPosM.z; ty = 0.85;
+    } else if (op?.curPos) {
+      tx = op.curPos.x; tz = op.curPos.z; ty = 1.15;
+    } else {
+      const pObj = (store.factory.parts || []).find(p => p.id === presState.followPartId);
+      if (pObj) { tx = pObj.x * MM; tz = pObj.y * MM; ty = 0.9; }
+    }
+    if (tx !== null && tz !== null) {
+      const curT = scene3d.controls.target;
+      const lerp = Math.min(1, dt * 2.2);
+      const nx = curT.x + (tx - curT.x) * lerp;
+      const ny = curT.y + (ty - curT.y) * lerp;
+      const nz = curT.z + (tz - curT.z) * lerp;
+      const dx = nx - curT.x, dy = ny - curT.y, dz = nz - curT.z;
+      const nextPosMm = {
+        x: (scene3d.camera.position.x + dx) * 1000,
+        y: (scene3d.camera.position.z + dz) * 1000,
+        z: (scene3d.camera.position.y + dy) * 1000
+      };
+      const nextTgtMm = { x: nx * 1000, y: nz * 1000, z: ny * 1000 };
+      scene3d.setCameraPoseFastMm(nextPosMm, nextTgtMm, now);
+    }
+  }
+}
+
+function syncPresentationAnimLoop() {
+  const needLoop = workspaceMode === 'present' && (
+    presState.camMode === 'tour' ||
+    presState.camMode === 'walk' ||
+    presState.camMode === 'follow' ||
+    presState.autoNext
+  );
+  if (!needLoop) {
+    stopPresentationAnimLoop();
+    return;
+  }
+
+  // Đăng ký preRenderHook để khi Mô phỏng đang chạy, camera Trình chiếu chạy gộp trong CÙNG 1 vòng vẽ duy nhất!
+  scene3d.setPreRenderHook((dt, now) => {
+    tickPresentationCamera(dt, now);
+  });
+
+  if (presState.rafId) return;
+  presState.lastTs = performance.now();
+
+  const step = (now) => {
+    if (workspaceMode !== 'present') {
+      stopPresentationAnimLoop();
+      return;
+    }
+    const rawDt = (now - presState.lastTs) * 0.001;
+    presState.lastTs = now;
+    // Chỉ tự chạy khi vòng mô phỏng đang tạm dừng (khi mô phỏng chạy, preRenderHook của startSimLoop đã xử lý)
+    if (!scene3d.isSimLoopActive()) {
+      tickPresentationCamera(rawDt, now);
+    }
+    presState.rafId = requestAnimationFrame(step);
+  };
+  presState.rafId = requestAnimationFrame(step);
+}
+
+function openPresentationInspectCard(part, clientX, clientY) {
+  const card = document.getElementById('presentInspectCard');
+  const titleEl = document.getElementById('lblPresInspectName');
+  const bodyEl = document.getElementById('presInspectBody');
+  if (!card || !titleEl || !bodyEl || !part) return;
+
+  titleEl.textContent = part.roofLabel || part.name || part.code || '—';
+  const rows = [];
+  if (part.stationCode) rows.push([t('code'), part.stationCode]);
+  if (part.testCode) rows.push([t('code'), part.testCode]);
+  if (part.flowLabel) rows.push([t('label'), part.flowLabel]);
+  if (part.cycleTimeSec) rows.push([t('cycle'), `${part.cycleTimeSec}s`]);
+  if (part.efficiencyPct !== undefined && part.efficiencyPct !== 100) rows.push([t('efficiency'), `${part.efficiencyPct}%`]);
+  if (part.failRatePct) rows.push([t('fail_rate'), `${part.failRatePct}%`]);
+  if (part.pitchSec) rows.push([t('pitch'), `${part.pitchSec} ${t('sec_per_slot')}`]);
+  if (part.capacity) {
+    const liveCnt = simEngine.containers?.get(part.id);
+    rows.push([t('capacity'), liveCnt ? `${liveCnt.storedCount} / ${liveCnt.capacity}` : String(part.capacity)]);
+  }
+  const opObj = simEngine.operators?.find(o => o.part.id === part.id);
+  if (opObj) rows.push([t('output'), `${opObj.opDone || 0} ${t('prod_pcs')}`]);
+  const tsObj = simEngine.testStations?.get(part.id);
+  if (tsObj) rows.push(['Test', `${tsObj.testedCount || 0} ${t('prod_pcs')}`]);
+  rows.push([t('size'), `${fmtM(part.l)} × ${fmtM(part.w)} × ${fmtM(part.h)} m`]);
+
+  bodyEl.innerHTML = rows.map(([k, v]) => `<div class="pic-row"><span>${_escRes(k)}</span><b>${_escRes(v)}</b></div>`).join('');
+  card.classList.remove('hidden');
+  popups.placeNearCursor(card, clientX, clientY, { fallbackW: 244, fallbackH: 150 });
+}
+
+function enterPresentationMode() {
+  if (store.floorPickerOpen) {
+    store.floorPickerOpen = false;
+    store.explodeProgress = 0;
+    hideFloorStackCallout();
+    scene3d.setFloorPickerHover?.(null);
+  }
+  closeAllMenus();
+  closeTrayContext();
+  accPanel.classList.add('hidden');
+  selToolbar.classList.add('hidden');
+  document.getElementById('levelBar')?.classList.add('hidden');
+  document.getElementById('levelContextPill')?.classList.add('hidden');
+  document.getElementById('routingBoard')?.classList.add('hidden');
+  document.getElementById('lineResourceBoard')?.classList.add('hidden');
+  document.getElementById('dynamicIsland')?.classList.add('hidden');
+  document.getElementById('leftRail')?.classList.add('hidden');
+  document.getElementById('hudBottomHint')?.classList.add('hidden');
+  document.getElementById('presentDeck')?.classList.remove('hidden');
+  document.getElementById('presentLineCard')?.classList.toggle('hidden', !presState.showCard);
+
+  presState.savedCutaway = store.cutawayWalls;
+  presState.savedHideWalls = store.hideWalls;
+  let visChanged = false;
+  if (!store.cutawayWalls) {
+    store.cutawayWalls = true;
+    visChanged = true;
+  }
+  if (!store.hideWalls) {
+    store.hideWalls = true;
+    visChanged = true;
+  }
+  syncWallVisibilityUI();
+  if (visChanged) store.emit('visibility');
+
+  if (!simEngine.nodes.size && !simEngine.operators.length) {
+    simEngine.rebuildNetwork();
+  }
+  buildPresentationPlaylist();
+  scene3d.setPresentationVisualActive?.(true);
+  syncFloatingLabelsUI();
+  selectPresentationTrack(presState.tracks.length === 2 ? 1 : 0, 960);
+  syncPresentationAnimLoop();
+  bumpPresentationActivity();
+}
+
+function exitPresentationMode() {
+  stopPresentationAnimLoop();
+  clearPresentationIdleTimer();
+  exitFpsWalkMode();
+  presState.walkColliders = null;
+  presState.userGrabbing = false;
+  presState.clickStart = null;
+  presState.autoNext = false;
+  presState.hoveringChrome = false;
+  if (presState.camMode === 'walk') {
+    presState.camMode = 'free';
+    document.querySelectorAll('#presCamModes [data-pres-cam]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.presCam === 'free');
+    });
+  }
+  document.getElementById('btnPresAutoNext')?.classList.remove('active');
+  document.getElementById('presentDeck')?.classList.add('hidden');
+  document.getElementById('presentLineCard')?.classList.add('hidden');
+  document.getElementById('presentInspectCard')?.classList.add('hidden');
+  document.getElementById('dynamicIsland')?.classList.remove('hidden');
+  document.getElementById('leftRail')?.classList.remove('hidden');
+  document.getElementById('hudBottomHint')?.classList.remove('hidden');
+  syncLevelContextPill();
+
+  scene3d.setLineSpotlight(null, false);
+  scene3d.setPresentationVisualActive?.(false);
+  let visRestored = false;
+  if (presState.savedCutaway !== null && store.cutawayWalls !== presState.savedCutaway) {
+    store.cutawayWalls = presState.savedCutaway;
+    visRestored = true;
+  }
+  if (presState.savedHideWalls !== undefined && presState.savedHideWalls !== null && store.hideWalls !== presState.savedHideWalls) {
+    store.hideWalls = presState.savedHideWalls;
+    visRestored = true;
+  }
+  presState.savedCutaway = null;
+  presState.savedHideWalls = null;
+  syncWallVisibilityUI();
+  if (visRestored) store.emit('visibility');
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch?.(() => {});
+  }
+  hint(null);
+}
+
+// Kéo chuột trái (hoặc phải) trực tiếp xoay góc nhìn công nhân FPS — KHÔNG cần giữ Ctrl!
+window.addEventListener('pointermove', (e) => {
+  if (workspaceMode !== 'present' || presState.camMode !== 'walk' || !presState.walkLookDrag) return;
+  const dx = e.clientX - presState.walkLookDrag.lx;
+  const dy = e.clientY - presState.walkLookDrag.ly;
+  presState.walkLookDrag.lx = e.clientX;
+  presState.walkLookDrag.ly = e.clientY;
+  presState.walkYaw -= dx * 0.0038;
+  presState.walkPitch = Math.max(-1.22, Math.min(0.96, presState.walkPitch - dy * 0.0032));
+  applyFpsCameraPose();
+});
+
+window.addEventListener('blur', () => {
+  presState.walkKeys.clear();
+  presState.walkLookDrag = null;
+});
+
+// Click đọc thông số hoặc chọn đối tượng Follow trong Chế độ Trình chiếu
+window.addEventListener('pointerup', (e) => {
+  if (workspaceMode !== 'present') return;
+  presState.userGrabbing = false;
+  presState.walkLookDrag = null;
+  const cs = presState.clickStart;
+  presState.clickStart = null;
+  if (!cs || e.target !== canvas) return;
+  if (Math.hypot(e.clientX - cs.x, e.clientY - cs.y) > 5) return;
+
+  const part = partAtPointer(e.clientX, e.clientY);
+  if (!part) {
+    document.getElementById('presentInspectCard')?.classList.add('hidden');
+    return;
+  }
+  if (presState.camMode === 'follow') {
+    presState.followPartId = part.id;
+    toast(`🎯 ${part.roofLabel || part.name}`);
+  }
+  openPresentationInspectCard(part, e.clientX, e.clientY);
+});
+
+document.getElementById('btnClosePresInspect')?.addEventListener('click', () => {
+  document.getElementById('presentInspectCard')?.classList.add('hidden');
+});
+document.getElementById('btnPresPrev')?.addEventListener('click', () => stepPresentationTrack(-1));
+document.getElementById('btnPresNext')?.addEventListener('click', () => stepPresentationTrack(1));
+document.getElementById('btnPresLineMenu')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById('presLinePop');
+  if (!pop) return;
+  const open = pop.classList.contains('hidden');
+  closeAllMenus();
+  if (open) {
+    renderPresentationPlaylistPop();
+    pop.classList.remove('hidden');
+  }
+});
+document.getElementById('presLinePop')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-pres-track]');
+  if (!btn) return;
+  e.stopPropagation();
+  document.getElementById('presLinePop')?.classList.add('hidden');
+  selectPresentationTrack(Number(btn.dataset.presTrack) || 0, 680);
+});
+document.getElementById('btnPresPlay')?.addEventListener('click', () => {
+  if (simEngine.running) simEngine.pause();
+  else simEngine.play();
+});
+document.getElementById('btnPresSpeed')?.addEventListener('click', () => {
+  const steps = [1, 2, 4, 0.5];
+  const cur = Number(simEngine.speed || 1);
+  const idx = steps.findIndex(v => Math.abs(v - cur) < 0.05);
+  const next = steps[(idx + 1) % steps.length];
+  simEngine.setSpeed(next);
+  updateSimBarUI(simEngine.getMetrics());
+});
+document.getElementById('presCamModes')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-pres-cam]');
+  if (!btn) return;
+  setPresentationCamMode(btn.dataset.presCam);
+});
+document.getElementById('btnPresSolo')?.addEventListener('click', (e) => {
+  presState.solo = !presState.solo;
+  e.currentTarget.classList.toggle('active', presState.solo);
+  const cur = presState.tracks[presState.trackIdx];
+  const lineIdx = buildLineZonesIndex(store.factory.floorMarkings || [], store.factory.parts || []);
+  scene3d.setLineSpotlight(cur?.key === 'ALL' ? null : cur?.key, presState.solo, lineIdx);
+});
+document.getElementById('btnPresLabels')?.addEventListener('click', () => {
+  setFloatingLabelsEnabled(!showFloatingLabels);
+});
+document.getElementById('btnPresWalls')?.addEventListener('click', () => {
+  store.hideWalls = !store.hideWalls;
+  syncWallVisibilityUI();
+  store.emit('visibility');
+});
+document.getElementById('btnPresAutoNext')?.addEventListener('click', (e) => {
+  presState.autoNext = !presState.autoNext;
+  presState.autoNextTimer = 0;
+  e.currentTarget.classList.toggle('active', presState.autoNext);
+  if (presState.autoNext && presState.camMode === 'free') {
+    setPresentationCamMode('tour', true);
+  }
+  syncPresentationAnimLoop();
+});
+document.getElementById('btnPresToggleCard')?.addEventListener('click', (e) => {
+  presState.showCard = !presState.showCard;
+  e.currentTarget.classList.toggle('active', presState.showCard);
+  document.getElementById('presentLineCard')?.classList.toggle('hidden', !presState.showCard);
+});
+document.getElementById('btnPresSnapshot')?.addEventListener('click', () => {
+  const dataUrl = scene3d.captureHighResStudioPng?.(2560, 1440) || scene3d.captureScreenshotDataUrl();
+  if (!dataUrl) return;
+  const cur = presState.tracks[presState.trackIdx];
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = `factory-${(cur?.code || 'view').toLowerCase()}-2k.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(t('pres_saved_png'));
+});
+document.getElementById('btnPresFullscreen')?.addEventListener('click', () => {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch?.(() => {});
+  } else {
+    document.exitFullscreen?.().catch?.(() => {});
+  }
+});
+document.getElementById('btnPresExit')?.addEventListener('click', () => {
+  setWorkspaceMode('furnish');
+});
+
+onLangChange(() => {
+  window.__refreshLayoutDropdowns?.();
+  syncGraphicsQualityUI();
+  syncProductVisualStyleUI();
+  syncSelExpandBtnText();
+  initNewProjectModal();
+  renderStats();
+  renderLevelsBar();
+  renderViewChips();
+  renderTray();
+  setTrayCollapsed(trayCollapsed);
+  syncBuildBarVisibility();
+  refreshSimLineOptions();
+  updateSimBarUI(simEngine.getMetrics(), true);
+  renderRoutingBoard();
+  const moreBtn = document.getElementById('btnSimMoreKpi');
+  if (moreBtn) {
+    const exp = document.getElementById('simBar')?.classList.contains('kpi-expanded');
+    const sp = moreBtn.querySelector('span');
+    if (sp) sp.textContent = exp ? t('less') : t('more');
+  }
+  if (workspaceMode === 'present') {
+    buildPresentationPlaylist();
+    updatePresentationCardStatic();
+    updatePresentationMetricsUI(simEngine.getMetrics());
+  }
+  if (lineResBoardEl && !lineResBoardEl.classList.contains('hidden')) {
+    renderLineResourceBoard();
+  }
+  if (accPanel && !accPanel.classList.contains('hidden')) {
+    const sel = store.getSelectedParts();
+    if (sel.length === 1) renderAccPanel(sel[0]);
+  }
+  scene3d.rebuildFromStore?.();
+  updateSelToolbar();
+  requestAnimationFrame(updateModeSliderThumb);
+});
+
+applyDomI18n();
+applyAppTheme(getAppTheme(), false, false);
+syncGraphicsQualityUI();
+renderTray();
+renderStats();
+renderLevelsBar();
+renderViewChips();
+refreshSimLineOptions();
+requestAnimationFrame(updateModeSliderThumb);
+loadLibrary(store);
+const _hadSavedProject = (() => {
+  try { return Boolean(localStorage.getItem('web_factory_cad_project_v1')); } catch (_) { return false; }
+})();
+const _wantShowcase = (() => {
+  try { return new URLSearchParams(window.location.search).get('showcase') === '1'; } catch (_) { return false; }
+})();
+loadAssetContracts(store).then((assets) => {
+  if ((_wantShowcase || !_hadSavedProject) && assets && assets.length) {
+    store.newProjectFromTemplate('smart-factory-showcase');
+    simEngine.setActiveLines('ALL');
+    simEngine.reset();
+    syncGroundPlaneToActiveLevel();
+    scene3d.frameVisibleOrSelected(false, false);
+  }
+});

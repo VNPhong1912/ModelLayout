@@ -1,0 +1,73 @@
+{
+  "asset_id": "CNV_GATE_PASS_01",
+  "group_id": 5,
+  "display_name": "Cổng gập băng tải cho OP đi qua (Gate)",
+  "mesh_url": "./assets/glb/CNV_GATE_PASS_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.996,
+      0.8,
+      0.719
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.45,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        [
+          0.5,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.2,
+      "pitch_cm": 30,
+      "pitch_sec": 1.5
+    },
+    "stretchable": false
+  },
+  "name": "Cổng gập băng tải cho OP đi qua (Gate)"
+}

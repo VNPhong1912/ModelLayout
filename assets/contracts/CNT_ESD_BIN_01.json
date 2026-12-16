@@ -1,0 +1,48 @@
+{
+  "asset_id": "CNT_ESD_BIN_01",
+  "group_id": 1,
+  "display_name": "Thùng nhựa ESD CIPS",
+  "mesh_url": "./assets/glb/CNT_ESD_BIN_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.42,
+      0.24,
+      0.3
+    ],
+    "color": "#1a1d22"
+  },
+  "clearance_m": {
+    "front": 0.1,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "stackable": {
+      "max_stack": 5,
+      "top_offset_m": 0.232
+    },
+    "slots": [
+      {
+        "id": "bin_slot_1",
+        "pos_m": [
+          0.0,
+          0.14,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [
+          "A0",
+          "A1",
+          "A2",
+          "DONE"
+        ],
+        "capacity": 24,
+        "trigger_level": 4
+      }
+    ]
+  }
+}

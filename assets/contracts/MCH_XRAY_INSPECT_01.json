@@ -1,0 +1,75 @@
+{
+  "asset_id": "MCH_XRAY_INSPECT_01",
+  "group_id": 6,
+  "display_name": "Máy kiểm tra X-Ray mối hàn SMT",
+  "mesh_url": "./assets/glb/MCH_XRAY_INSPECT_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.55,
+      1.955,
+      1.37
+    ],
+    "color": "#f1f5f9"
+  },
+  "clearance_m": {
+    "front": 0.95,
+    "back": 0.45,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.775,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.775,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.775,
+          0.8,
+          0.0
+        ],
+        [
+          0.775,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.16,
+      "pitch_cm": 35,
+      "pitch_sec": 2.2
+    },
+    "processor": {
+      "cycle_time_s": 6.5
+    }
+  },
+  "name": "Máy kiểm tra X-Ray mối hàn SMT"
+}

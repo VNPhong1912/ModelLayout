@@ -1,0 +1,55 @@
+{
+  "asset_id": "JIG_SMT_OVEN_01",
+  "group_id": 4,
+  "display_name": "Jig qua lò lớn chuẩn SMT (Reflow/Wave Pallet)",
+  "name": "Jig qua lò lớn chuẩn SMT (Reflow/Wave Pallet)",
+  "mesh_url": "./assets/glb/JIG_SMT_OVEN_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.52,
+      0.048,
+      0.422
+    ],
+    "color": "#37443a"
+  },
+  "clearance_m": {
+    "front": 0.05,
+    "back": 0.05,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "jig_category": "smt_oven",
+    "editable_size": "lwh",
+    "fits_horiz_return": true,
+    "stackable": {
+      "max_stack": 10,
+      "top_offset_m": 0.044
+    },
+    "slots": [
+      {
+        "id": "smt_pallet_nest",
+        "pos_m": [
+          0.0,
+          0.042,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "PRD_SUBASM_01"
+        ],
+        "accepts_stages": [
+          "A0",
+          "A1",
+          "A2",
+          "A3"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

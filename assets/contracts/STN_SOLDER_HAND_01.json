@@ -1,0 +1,46 @@
+{
+  "asset_id": "STN_SOLDER_HAND_01",
+  "group_id": 6,
+  "name": "Trạm hàn tay có hút khói",
+  "display_name": "Trạm hàn tay có hút khói",
+  "mesh_url": "./assets/glb/STN_SOLDER_HAND_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.2,
+      1.45,
+      0.75
+    ],
+    "color": "#0f7b53"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.3,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "processor": {
+      "cycle_time_s": 6.0,
+      "output_stage": "HAND_SOLDER_OK",
+      "requires_operator": true
+    },
+    "slots": [
+      {
+        "id": "work_slot_1",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ],
+    "editable_size": "lw",
+    "semi_auto": true
+  }
+}

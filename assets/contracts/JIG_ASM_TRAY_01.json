@@ -1,0 +1,55 @@
+{
+  "asset_id": "JIG_ASM_TRAY_01",
+  "group_id": 4,
+  "display_name": "Khay đen lắp ráp ESD (Jig Khay Lắp Ráp)",
+  "name": "Khay đen lắp ráp ESD (Jig Khay Lắp Ráp)",
+  "mesh_url": "./assets/glb/JIG_ASM_TRAY_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.43,
+      0.052,
+      0.343
+    ],
+    "color": "#1a1e24"
+  },
+  "clearance_m": {
+    "front": 0.04,
+    "back": 0.04,
+    "left": 0.04,
+    "right": 0.04
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "jig_category": "assembly_tray",
+    "editable_size": "lwh",
+    "stackable": {
+      "max_stack": 15,
+      "top_offset_m": 0.048
+    },
+    "slots": [
+      {
+        "id": "asm_nest_1",
+        "pos_m": [
+          0.0,
+          0.046,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "PRD_SUBASM_01",
+          "PRD_HOUSING_01"
+        ],
+        "accepts_stages": [
+          "A0",
+          "A1",
+          "A2",
+          "A3"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

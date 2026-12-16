@@ -1,0 +1,31 @@
+{
+  "asset_id": "PRD_FINISHED_BOX_01",
+  "group_id": 3,
+  "display_name": "Hộp thành phẩm hoàn chỉnh",
+  "mesh_url": "./assets/glb/PRD_FINISHED_BOX_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.338,
+      0.14,
+      0.242
+    ],
+    "color": "#e2e8f0"
+  },
+  "clearance_m": {
+    "front": 0.05,
+    "back": 0.05,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "stackable": {
+      "max_stack": 8,
+      "top_offset_m": 0.138
+    },
+    "editable_size": "lwh"
+  },
+  "name": "Hộp thành phẩm hoàn chỉnh"
+}

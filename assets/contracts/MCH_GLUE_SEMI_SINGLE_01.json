@@ -1,0 +1,50 @@
+{
+  "asset_id": "MCH_GLUE_SEMI_SINGLE_01",
+  "group_id": 6,
+  "name": "Máy điểm keo bán tự động 1 làn (1 đầu phun)",
+  "display_name": "Máy điểm keo bán tự động 1 làn (1 đầu phun)",
+  "mesh_url": "./assets/glb/MCH_GLUE_SEMI_SINGLE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.856,
+      1.461,
+      1.041
+    ],
+    "color": "#2b3d59"
+  },
+  "clearance_m": {
+    "front": 0.65,
+    "back": 0.3,
+    "left": 0.2,
+    "right": 0.3
+  },
+  "movable_nodes": [
+    "lane_y_center",
+    "gantry_x_head"
+  ],
+  "traits": {
+    "semi_auto": true,
+    "dual_lane_shared_head": false,
+    "supports_glue_tank_acc": true,
+    "processor": {
+      "cycle_time_s": 5.0,
+      "output_stage": "GLUE_OK",
+      "requires_operator": true
+    },
+    "slots": [
+      {
+        "id": "glue_lane_center",
+        "pos_m": [
+          0.0,
+          0.87,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

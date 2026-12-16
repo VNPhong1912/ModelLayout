@@ -1,0 +1,25 @@
+{
+  "asset_id": "STN_IONIZER_01",
+  "group_id": 6,
+  "display_name": "Quạt khử tĩnh điện để bàn",
+  "mesh_url": "./assets/glb/STN_IONIZER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.18,
+      0.2,
+      0.16
+    ],
+    "color": "#e8ecf1"
+  },
+  "clearance_m": {
+    "front": 0.3,
+    "back": 0.15,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "asset_id": "CNV_JIG_RETURN_01",
+  "name": "Băng tải hồi Jig tầng dưới (0.25m)",
+  "group_id": 5,
+  "mesh_url": "./assets/glb/CNV_JIG_RETURN_01.glb",
+  "parametric": {
+    "moduleId": "belt_conveyor_1m",
+    "stretchAxis": "x",
+    "isReturn": true
+  },
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.0,
+      0.25,
+      0.42
+    ],
+    "color": "#0d7a5f"
+  },
+  "clearance_m": {
+    "front": 0.0,
+    "back": 0.0,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "mass_kg": 28.0,
+  "traits": {
+    "is_return_conveyor": true,
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.25,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.5,
+          0.25,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.25,
+          0.0
+        ],
+        [
+          0.5,
+          0.25,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.2,
+      "pitch_cm": 30,
+      "pitch_sec": 1.5
+    },
+    "stretchable": true
+  },
+  "display_name": "Băng tải hồi Jig tầng dưới (0.25m)"
+}

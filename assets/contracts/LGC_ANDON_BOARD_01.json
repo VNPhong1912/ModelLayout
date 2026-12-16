@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_ANDON_BOARD_01",
+  "group_id": 9,
+  "display_name": "Bảng TV KPI & Andon quản lý chuyền",
+  "mesh_url": "./assets/glb/LGC_ANDON_BOARD_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.58,
+      2.148,
+      0.52
+    ],
+    "color": "#0ea5e9"
+  },
+  "clearance_m": {
+    "front": 0.6,
+    "back": 0.2,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Bảng TV KPI & Andon quản lý chuyền"
+}

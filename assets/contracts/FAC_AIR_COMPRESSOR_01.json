@@ -1,0 +1,24 @@
+{
+  "asset_id": "FAC_AIR_COMPRESSOR_01",
+  "group_id": 10,
+  "display_name": "Cụm máy nén khí trục vít + Bình tích áp",
+  "mesh_url": "./assets/glb/FAC_AIR_COMPRESSOR_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.18,
+      1.94,
+      1.06
+    ],
+    "color": "#0284c7"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.6,
+    "left": 0.5,
+    "right": 0.5
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Cụm máy nén khí trục vít + Bình tích áp"
+}

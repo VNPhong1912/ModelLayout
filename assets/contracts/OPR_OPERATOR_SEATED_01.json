@@ -1,0 +1,43 @@
+{
+  "asset_id": "OPR_OPERATOR_SEATED_01",
+  "group_id": 7,
+  "display_name": "Nhân sự thao tác tư thế ngồi (OP Ngồi)",
+  "mesh_url": "./assets/glb/OPR_OPERATOR_SEATED_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.508,
+      1.336,
+      0.519
+    ],
+    "color": "#2563eb"
+  },
+  "clearance_m": {
+    "front": 0.35,
+    "back": 0.25,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [
+    "op_torso",
+    "op_head",
+    "op_arm_left",
+    "op_arm_right"
+  ],
+  "mass_kg": 66.0,
+  "traits": {
+    "operator": {
+      "reach_m": 1.05,
+      "walk_speed_m_s": 1.15,
+      "cycle_time_s": 2.4,
+      "pick_time_s": 1.0,
+      "place_time_s": 1.0,
+      "input_stages": [
+        "RAW",
+        "PCBA"
+      ],
+      "output_stage": "ASSEMBLED"
+    }
+  },
+  "name": "Nhân sự thao tác tư thế ngồi (OP Ngồi)"
+}

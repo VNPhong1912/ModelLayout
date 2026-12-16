@@ -1,0 +1,61 @@
+{
+  "name": "ghe sofa don",
+  "domain": "factory",
+  "category": "Chung",
+  "tags": [],
+  "color": "#38bdf8",
+  "size": {
+    "l": 900,
+    "w": 880,
+    "h": 880
+  },
+  "mount": "floor",
+  "elevation": 0,
+  "hasPorts": false,
+  "symbol2d": {
+    "polylines": [
+      {
+        "pts": [
+          [
+            -450,
+            -400
+          ],
+          [
+            -430,
+            -440
+          ],
+          [
+            430,
+            -440
+          ],
+          [
+            450,
+            -400
+          ],
+          [
+            450,
+            440
+          ],
+          [
+            -450,
+            440
+          ]
+        ],
+        "closed": true
+      }
+    ],
+    "circles": []
+  },
+  "source": {
+    "file": "ghe_sofa_don.obj",
+    "license": "Nội bộ"
+  },
+  "stats": {
+    "triangles": 42,
+    "originalTriangles": 42
+  },
+  "id": "ghe-sofa-don",
+  "model": "model.glb",
+  "thumb": "thumb.png",
+  "createdAt": "2026-12-09 21:30:44"
+}

@@ -1,0 +1,79 @@
+{
+  "asset_id": "CNV_WHEEL_MANUAL_01",
+  "group_id": 5,
+  "display_name": "Băng tải bánh xe đen thủ công (OP đẩy tay)",
+  "mesh_url": "./assets/glb/CNV_WHEEL_MANUAL_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.49,
+      0.799,
+      0.528
+    ],
+    "color": "#1e293b"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.45,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "parametric": {
+    "moduleId": "wheel_manual_conveyor",
+    "stretchable": true
+  },
+  "traits": {
+    "stretchable": true,
+    "manual_push": true,
+    "conveyor_kind": "manual_wheel",
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.75,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.75,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.75,
+          0.8,
+          0.0
+        ],
+        [
+          0.75,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.18,
+      "pitch_cm": 30,
+      "pitch_sec": 1.8
+    }
+  },
+  "name": "Băng tải bánh xe đen thủ công (OP đẩy tay)"
+}

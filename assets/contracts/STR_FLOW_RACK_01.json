@@ -1,0 +1,93 @@
+{
+  "asset_id": "STR_FLOW_RACK_01",
+  "name": "Kệ Flow Rack & Đệm trung gian",
+  "group_id": 8,
+  "mesh_url": "./assets/glb/STR_FLOW_RACK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.8,
+      1.8,
+      0.9
+    ],
+    "color": "#a855f7"
+  },
+  "clearance_m": {
+    "front": 1.0,
+    "back": 0.8,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "mass_kg": 135.0,
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.9,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.9,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "slots": [
+      {
+        "id": "buffer_slot_1",
+        "pos_m": [
+          0.0,
+          0.85,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "CNT_TOTE_KLT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED"
+        ],
+        "capacity": 4,
+        "trigger_level": 1
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.9,
+          0.8,
+          0.0
+        ],
+        [
+          0.9,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.45
+    }
+  },
+  "display_name": "Kệ Flow Rack & Đệm trung gian"
+}

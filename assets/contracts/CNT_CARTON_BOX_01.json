@@ -1,0 +1,48 @@
+{
+  "asset_id": "CNT_CARTON_BOX_01",
+  "group_id": 1,
+  "display_name": "Thùng Carton đóng gói thành phẩm",
+  "mesh_url": "./assets/glb/CNT_CARTON_BOX_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.506,
+      0.36,
+      0.403
+    ],
+    "color": "#b88a55"
+  },
+  "clearance_m": {
+    "front": 0.1,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "stackable": {
+      "max_stack": 4,
+      "top_offset_m": 0.356
+    },
+    "slots": [
+      {
+        "id": "carton_slot_1",
+        "pos_m": [
+          0.0,
+          0.2,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [
+          "DONE",
+          "A3",
+          "TESTED"
+        ],
+        "capacity": 10,
+        "trigger_level": 2
+      }
+    ]
+  },
+  "name": "Thùng Carton đóng gói thành phẩm"
+}

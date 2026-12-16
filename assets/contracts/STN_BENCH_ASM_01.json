@@ -1,0 +1,55 @@
+{
+  "asset_id": "STN_BENCH_ASM_01",
+  "name": "Bàn lắp ráp thao tác 1.5m",
+  "group_id": 6,
+  "mesh_url": "./assets/glb/STN_BENCH_ASM_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.5,
+      0.8,
+      0.8
+    ],
+    "color": "#4A90E2"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.3,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "mass_kg": 65.0,
+  "traits": {
+    "snap_ports": [],
+    "slots": [
+      {
+        "id": "work_slot_1",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ],
+    "processor": {
+      "cycle_time_s": 2.8,
+      "input_stages": [
+        "RAW",
+        "PCBA"
+      ],
+      "output_stage": "ASSEMBLED"
+    },
+    "editable_size": "lw"
+  },
+  "display_name": "Bàn lắp ráp thao tác 1.5m"
+}

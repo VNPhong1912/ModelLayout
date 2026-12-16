@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_TRASH_5S_01",
+  "group_id": 9,
+  "display_name": "Trạm phân loại rác 5S (3 ngăn)",
+  "mesh_url": "./assets/glb/LGC_TRASH_5S_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.19,
+      0.87,
+      0.436
+    ],
+    "color": "#22c55e"
+  },
+  "clearance_m": {
+    "front": 0.5,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Trạm phân loại rác 5S (3 ngăn)"
+}

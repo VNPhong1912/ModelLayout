@@ -1,0 +1,30 @@
+{
+  "asset_id": "STN_ESD_CHAIR_01",
+  "group_id": 6,
+  "display_name": "Ghế xoay ESD có tựa lưng & Vòng chân",
+  "mesh_url": "./assets/glb/STN_ESD_CHAIR_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.501,
+      0.98,
+      0.527
+    ],
+    "color": "#1e293b"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.2,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "seat": {
+      "seat_height_m": 0.48,
+      "accepts_operators": true,
+      "has_backrest": true
+    }
+  },
+  "name": "Ghế xoay ESD có tựa lưng & Vòng chân"
+}

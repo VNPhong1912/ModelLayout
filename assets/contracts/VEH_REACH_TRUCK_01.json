@@ -1,0 +1,51 @@
+{
+  "asset_id": "VEH_REACH_TRUCK_01",
+  "group_id": 2,
+  "display_name": "Xe nâng tầm cao lối đi hẹp (Reach Truck)",
+  "mesh_url": "./assets/glb/VEH_REACH_TRUCK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.13,
+      2.54,
+      2.229
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.5,
+    "left": 0.3,
+    "right": 0.3
+  },
+  "movable_nodes": [
+    "fork_carriage"
+  ],
+  "traits": {
+    "locomotion": {
+      "speed_m_s": 2.2,
+      "load_time_s": 2.6,
+      "max_stack": 3
+    },
+    "slots": [
+      {
+        "id": "reach_fork_slot_1",
+        "pos_m": [
+          0.0,
+          0.16,
+          0.65
+        ],
+        "accepts_asset_ids": [
+          "CNT_PALLET_WOOD_01",
+          "CNT_PALLET_PLASTIC_01",
+          "CNT_PALLET_ESD_01",
+          "CNT_PALLET_CAGE_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "name": "Xe nâng tầm cao lối đi hẹp (Reach Truck)"
+}

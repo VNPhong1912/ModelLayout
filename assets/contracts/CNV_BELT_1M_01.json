@@ -1,0 +1,80 @@
+{
+  "asset_id": "CNV_BELT_1M_01",
+  "name": "Băng tải PVC 1M (Kéo giãn + Phụ kiện)",
+  "group_id": 5,
+  "mesh_url": "./assets/glb/CNV_BELT_1M_01.glb",
+  "parametric": {
+    "moduleId": "belt_conveyor_1m",
+    "stretchAxis": "x"
+  },
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.0,
+      0.8,
+      0.6
+    ],
+    "color": "#0d7a5f"
+  },
+  "clearance_m": {
+    "front": 0.35,
+    "back": 0.35,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [
+    "roller_group"
+  ],
+  "mass_kg": 48.0,
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        [
+          0.5,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.2,
+      "pitch_cm": 30,
+      "pitch_sec": 1.5
+    },
+    "stretchable": true
+  },
+  "display_name": "Băng tải PVC 1M (Kéo giãn + Phụ kiện)"
+}

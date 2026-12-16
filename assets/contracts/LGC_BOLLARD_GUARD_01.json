@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_BOLLARD_GUARD_01",
+  "group_id": 9,
+  "display_name": "Rào chắn bảo vệ va đập xe nâng (Guardrail)",
+  "mesh_url": "./assets/glb/LGC_BOLLARD_GUARD_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.5,
+      0.912,
+      0.22
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 0.15,
+    "back": 0.15,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Rào chắn bảo vệ va đập xe nâng (Guardrail)"
+}

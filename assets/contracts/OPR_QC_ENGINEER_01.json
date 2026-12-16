@@ -1,0 +1,46 @@
+{
+  "asset_id": "OPR_QC_ENGINEER_01",
+  "group_id": 7,
+  "display_name": "Kỹ sư QC / Line Leader (Áo trắng + Tablet)",
+  "mesh_url": "./assets/glb/OPR_QC_ENGINEER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.508,
+      1.676,
+      0.495
+    ],
+    "color": "#f8fafc"
+  },
+  "clearance_m": {
+    "front": 0.4,
+    "back": 0.25,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [
+    "op_torso",
+    "op_head",
+    "op_arm_left",
+    "op_arm_right",
+    "op_leg_left",
+    "op_leg_right"
+  ],
+  "mass_kg": 70.0,
+  "traits": {
+    "operator": {
+      "reach_m": 1.2,
+      "walk_speed_m_s": 1.35,
+      "cycle_time_s": 2.2,
+      "pick_time_s": 1.0,
+      "place_time_s": 1.0,
+      "input_stages": [
+        "A2",
+        "A3",
+        "TESTED"
+      ],
+      "output_stage": "DONE"
+    }
+  },
+  "name": "Kỹ sư QC / Line Leader (Áo trắng + Tablet)"
+}

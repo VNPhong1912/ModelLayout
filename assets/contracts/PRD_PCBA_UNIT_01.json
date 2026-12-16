@@ -1,0 +1,30 @@
+{
+  "asset_id": "PRD_PCBA_UNIT_01",
+  "name": "Bán thành phẩm PCBA",
+  "group_id": 3,
+  "mesh_url": "./assets/glb/PRD_PCBA_UNIT_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.28,
+      0.08,
+      0.22
+    ],
+    "color": "#22c55e"
+  },
+  "clearance_m": {
+    "front": 0.0,
+    "back": 0.0,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "mass_kg": 0.45,
+  "traits": {
+    "grabbable": true,
+    "stackable": false,
+    "product_stage": "PCBA",
+    "editable_size": "lwh"
+  },
+  "display_name": "Bán thành phẩm PCBA"
+}

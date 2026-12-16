@@ -1,0 +1,49 @@
+{
+  "asset_id": "MCH_BURNIN_CHAMBER_01",
+  "group_id": 6,
+  "display_name": "Buồng lão hóa nhiệt (Burn-in Chamber)",
+  "mesh_url": "./assets/glb/MCH_BURNIN_CHAMBER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.58,
+      2.04,
+      1.292
+    ],
+    "color": "#e2e8f0"
+  },
+  "clearance_m": {
+    "front": 1.1,
+    "back": 0.4,
+    "left": 0.3,
+    "right": 0.3
+  },
+  "movable_nodes": [
+    "door_panel"
+  ],
+  "traits": {
+    "processor": {
+      "cycle_time_s": 24.0
+    },
+    "slots": [
+      {
+        "id": "burnin_rack_1",
+        "pos_m": [
+          -0.15,
+          0.9,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [
+          "A2",
+          "A3",
+          "TESTED"
+        ],
+        "capacity": 24,
+        "trigger_level": 4
+      }
+    ],
+    "semi_auto": true
+  },
+  "name": "Buồng lão hóa nhiệt (Burn-in Chamber)"
+}

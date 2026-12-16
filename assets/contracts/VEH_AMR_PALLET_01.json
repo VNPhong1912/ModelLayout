@@ -1,0 +1,60 @@
+{
+  "asset_id": "VEH_AMR_PALLET_01",
+  "name": "Robot tự hành AMR Nâng Pallet 1.0T",
+  "display_name": "Robot tự hành AMR Nâng Pallet 1.0T",
+  "group_id": 2,
+  "mesh_url": "./assets/glb/VEH_AMR_PALLET_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.98,
+      0.31,
+      1.3
+    ],
+    "color": "#06b6d4"
+  },
+  "clearance_m": {
+    "front": 0.95,
+    "back": 0.7,
+    "left": 0.35,
+    "right": 0.35
+  },
+  "movable_nodes": [
+    "fork_carriage"
+  ],
+  "mass_kg": 280.0,
+  "traits": {
+    "locomotion": {
+      "speed_m_s": 1.4,
+      "load_time_s": 2.2,
+      "path_length_m": 6.0
+    },
+    "slots": [
+      {
+        "id": "fork_slot",
+        "pos_m": [
+          0.0,
+          0.32,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "CNT_PALLET_WOOD_01",
+          "CNT_PALLET_PLASTIC_01",
+          "CNT_PALLET_ESD_01",
+          "CNT_PALLET_CAGE_01",
+          "CNT_TOTE_KLT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED",
+          "OK",
+          "NG"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

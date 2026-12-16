@@ -1,0 +1,58 @@
+{
+  "asset_id": "STN_ESD_TABLE_01",
+  "group_id": 6,
+  "display_name": "Bàn phụ ESD 2 tầng",
+  "mesh_url": "./assets/glb/STN_ESD_TABLE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.75,
+      0.8,
+      0.55
+    ],
+    "color": "#0f7b53"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.15,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "CNT_ESD_TRAY_01",
+          "CNT_ESD_BIN_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      },
+      {
+        "id": "low_slot",
+        "pos_m": [
+          0.0,
+          0.21,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "CNT_ESD_TRAY_01",
+          "CNT_ESD_BIN_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      }
+    ],
+    "editable_size": "lw"
+  },
+  "name": "Bàn phụ ESD 2 tầng"
+}

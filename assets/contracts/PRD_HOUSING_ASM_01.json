@@ -1,0 +1,31 @@
+{
+  "asset_id": "PRD_HOUSING_ASM_01",
+  "group_id": 3,
+  "display_name": "Bán thành phẩm đã lắp vỏ nhôm",
+  "mesh_url": "./assets/glb/PRD_HOUSING_ASM_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.278,
+      0.079,
+      0.204
+    ],
+    "color": "#334155"
+  },
+  "clearance_m": {
+    "front": 0.05,
+    "back": 0.05,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "stackable": {
+      "max_stack": 6,
+      "top_offset_m": 0.078
+    },
+    "editable_size": "lwh"
+  },
+  "name": "Bán thành phẩm đã lắp vỏ nhôm"
+}

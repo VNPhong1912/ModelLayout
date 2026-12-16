@@ -1,0 +1,1969 @@
+// ==========================================================================
+// Quản lý Trạng thái Trung tâm, Undo/Redo, Isolate/X-Ray & Lưu Tự Động
+// ==========================================================================
+
+import { CAD_LAYERS, DEFAULT_PART_CATALOG } from './catalog.js';
+import { createMegaSampleFactory, createBlankFactory, createPartFromTemplate, createProjectFromTemplate, ensureMultiFloorSchema, uid } from './schema.js';
+import { defToTemplate } from './library.js';
+import {
+  contractToTemplate,
+  buildRoutingFromOperators,
+  buildLineRoutingsFromOperators,
+  buildLineZonesIndex,
+  computeTaktSecFromUph,
+  getLineTargetUphAtPoint,
+  applyLineTargetUphToParts,
+  isCycleTimeControllablePart,
+  isTestLikeMachinePart,
+  normalizeLabelKey,
+  isVehicleCapablePart,
+  isOpPartContract,
+  isCrowdGroupPart,
+  isWaypointPinPart,
+  isElevatorPart,
+  isMultiPurposeOpPart
+} from './assetContract.js';
+import { getPartSupportSurfaces, worldToPartLocal2D } from './snap.js';
+import { isPalletLikePart, buildVehicleRoutingFromScene, ensureVehicleRoutingGraph } from '../sim/vehicleFlow.js';
+import { buildCrowdRoutingFromScene, ensureCrowdRoutingGraph } from '../sim/crowdFlow.js';
+
+const STORAGE_KEY = 'web_factory_cad_project_v1';
+const isOpPart = (p) => isOpPartContract(p);
+
+export const BATCH_OP_CATALOG_TEMPLATE = {
+  tplId: 'opr-batch-multi-01',
+  assetId: 'OPR_BATCH_MULTI_01',
+  isBatchOp: true,
+  groupId: 7,
+  domain: 'station',
+  shape: 'operator',
+  name: 'Nhiều OP (Hàng loạt)',
+  shortName: 'Nhiều OP (×N)',
+  l: 560,
+  w: 440,
+  h: 1680,
+  color: '#14b8a6',
+  opRole: 'station',
+  cycleTimeSec: 5,
+  traits: { operator: true, batchSpawner: true }
+};
+
+export class FactoryStore {
+  constructor() {
+    this.layers = CAD_LAYERS.map(l => ({ ...l }));
+    this.library = [];
+    this.libraryById = {};
+    this.libraryTemplates = [];
+    this.assetContracts = [];
+    this.assetById = {};
+    this.assetTemplates = [];
+    this.showClearance = false;
+    this.showPorts = false;
+    this.lastClashes = [];
+    this.factory = this._loadInitialProject();
+
+    // Trạng thái công cụ & giao diện
+    this.activeTool = 'select';       // 'select' | 'pan' | 'place' | 'conveyor' | 'wall' | 'walkway' | 'measure'
+    this.placingTemplate = null;      // Part template hoặc Assembly đang chuẩn bị đặt
+    this.selectedIds = new Set();
+    this.selectedSlabId = null;
+    this.selectedMarkingId = null;
+    this.selectedPathId = null;
+    this.activeZoneId = this.factory.zones[0]?.id || 'zone-a';
+    this.activeLineId = this.factory.lines[0]?.id || 'line-01';
+    this.activeLevelId = this.factory.levels?.[0]?.id || 'lv-1';
+    this.levelViewMode = 'cutaway';   // 'cutaway' (ẩn tầng trên + X-Ray 20% khóa click tầng dưới) | 'solo' (chỉ hiện tầng đang chọn) | 'all' (hiện toàn xưởng)
+    this._explodedLevels = false;     // true = tách giãn khoảng cách cao độ các tầng để xem xuyên
+    this.floorPickerOpen = false;     // true = đang mở chế độ Tách lớp & Chọn tầng 3D tương tác trực tiếp
+    this.explodeProgress = 0;         // 0..1 nội suy mượt 60 FPS khoảng cách tách dọc các tầng
+
+    // Bộ lọc "Muốn Show phần nào thì Show phần đó"
+    this.isolateTarget = null;        // null | { kind: 'zone'|'line'|'part'|'level', id: string }
+    this.xrayMode = true;             // true = các phần khác mờ như kính X-Ray | false = ẩn hẳn
+    let savedGfx = 'studio';
+    let savedProdStyle = 'pcb_psu';
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const gq = localStorage.getItem('fc_gfx_quality');
+        if (gq === 'eco' || gq === 'studio' || gq === 'ultra') savedGfx = gq;
+        const ps = localStorage.getItem('fc_prod_visual');
+        if (ps === 'pcb_psu' || ps === 'pcb_smt' || ps === 'box_finished') savedProdStyle = ps;
+      }
+    } catch (_) {}
+    this.graphicsQuality = savedGfx;  // 'eco' (Siêu nhẹ i5) | 'studio' (PBR + Shadow ×4 + AO + Glow) | 'ultra' (4K Shadow + Trần phòng sạch)
+    this.ecoMode = savedGfx === 'eco';
+    this.productVisualStyle = savedProdStyle; // 'pcb_psu' | 'pcb_smt' | 'box_finished'
+
+    // Bắt điểm CAD & Căn chỉnh thông minh kiểu PowerPoint/Excel
+    this.smartAlign = true;
+    this.cutawayWalls = true;
+    this.hideWalls = false;
+    this.snapGrid = true;
+    this.gridSnapStep = 250;          // 250 mm
+    this.snapOrtho = true;
+    this.snapPort = true;
+
+    // Lịch sử Undo / Redo
+    this.undoStack = [];
+    this.redoStack = [];
+    this.listeners = new Set();
+    this._saveTimer = null;
+  }
+
+  _loadInitialProject() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.parts && parsed.zones) return ensureMultiFloorSchema(parsed);
+      }
+    } catch (_) {
+      // Bỏ qua nếu lỗi parse
+    }
+    return ensureMultiFloorSchema(createMegaSampleFactory(DEFAULT_PART_CATALOG));
+  }
+
+  getAllCatalog() {
+    const hasCnvContract = Boolean(this.assetById?.CNV_BELT_1M_01);
+    const base = hasCnvContract
+      ? DEFAULT_PART_CATALOG.filter(c => c.moduleId !== 'belt_conveyor_1m')
+      : DEFAULT_PART_CATALOG;
+    const merged = [...this.assetTemplates, ...base, ...(this.factory.customCatalog || []), ...this.libraryTemplates];
+    // Chèn đối tượng "Nhiều OP (Hàng loạt)" ngay cạnh OP tiêu chuẩn trong nhóm Nhân sự (Group 7)
+    if (!merged.some(it => it.assetId === 'OPR_BATCH_MULTI_01')) {
+      const opIdx = merged.findIndex(it => it.assetId === 'OPR_OPERATOR_01' || Number(it.groupId) === 7);
+      if (opIdx >= 0) merged.splice(opIdx + 1, 0, BATCH_OP_CATALOG_TEMPLATE);
+      else merged.push(BATCH_OP_CATALOG_TEMPLATE);
+    }
+    return merged;
+  }
+
+  setLibrary(defs) {
+    this.library = defs;
+    this.libraryById = Object.fromEntries(defs.map(d => [d.id, d]));
+    this.libraryTemplates = defs.map(defToTemplate);
+    this.emit('library');
+  }
+
+  setAssetContracts(contracts) {
+    this.assetContracts = contracts || [];
+    this.assetById = Object.fromEntries(this.assetContracts.map(c => [c.asset_id, c]));
+    this.assetTemplates = this.assetContracts.map(contractToTemplate);
+    this.emit('library');
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emit(topic = 'change') {
+    for (const fn of this.listeners) fn(topic, this);
+    if (topic === 'change' || topic === 'geometry') {
+      this._scheduleAutoSave();
+    }
+  }
+
+  _scheduleAutoSave() {
+    clearTimeout(this._saveTimer);
+    this._saveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.factory));
+      } catch (_) {
+        try {
+          const slim = {
+            ...this.factory,
+            floorTiles: (this.factory.floorTiles || []).map(ft => ({ ...ft, dataUrl: '' }))
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+        } catch (__) {
+          // Hạn mức trình duyệt đã đầy hoàn toàn
+        }
+      }
+    }, 500);
+  }
+
+  _packHistoryState() {
+    return JSON.stringify({
+      meta: this.factory.meta,
+      levels: this.factory.levels,
+      slabs: this.factory.slabs,
+      floorMarkings: this.factory.floorMarkings,
+      zones: this.factory.zones,
+      lines: this.factory.lines,
+      parts: this.factory.parts,
+      paths: this.factory.paths,
+      floorTiles: this.factory.floorTiles,
+      routing: this.factory.routing,
+      lineRoutings: this.factory.lineRoutings,
+      vehicleRouting: this.factory.vehicleRouting,
+      crowdRouting: this.factory.crowdRouting
+    });
+  }
+
+  snapshot() {
+    this.undoStack.push(this._packHistoryState());
+    if (this.undoStack.length > 35) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  undo() {
+    if (!this.undoStack.length) return false;
+    this.redoStack.push(this._packHistoryState());
+    const prev = JSON.parse(this.undoStack.pop());
+    Object.assign(this.factory, prev);
+    this.selectedIds.clear();
+    this.selectedSlabId = null;
+    this.selectedMarkingId = null;
+    this.selectedPathId = null;
+    this.emit('geometry');
+    return true;
+  }
+
+  redo() {
+    if (!this.redoStack.length) return false;
+    this.undoStack.push(this._packHistoryState());
+    const next = JSON.parse(this.redoStack.pop());
+    Object.assign(this.factory, next);
+    this.selectedIds.clear();
+    this.selectedSlabId = null;
+    this.selectedMarkingId = null;
+    this.selectedPathId = null;
+    this.emit('geometry');
+    return true;
+  }
+
+  loadProject(projectObj) {
+    this.factory = ensureMultiFloorSchema(projectObj);
+    this.syncVehicleRoutingFromScene(false);
+    this.syncCrowdRoutingFromScene(false);
+    this.selectedIds.clear();
+    this.selectedSlabId = null;
+    this.selectedMarkingId = null;
+    this.selectedPathId = null;
+    this.isolateTarget = null;
+    this.activeZoneId = this.factory.zones[0]?.id || 'zone-a';
+    this.activeLineId = this.factory.lines[0]?.id || 'line-01';
+    this.activeLevelId = this.factory.levels[0]?.id || 'lv-1';
+    this.floorPickerOpen = false;
+    this._explodedLevels = false;
+    this.explodeProgress = 0;
+    this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'cutaway' : 'cutaway';
+    this.undoStack = [];
+    this.redoStack = [];
+    this.emit('geometry');
+  }
+
+  resetMegaSample() {
+    this.loadProject(createMegaSampleFactory(DEFAULT_PART_CATALOG));
+  }
+
+  resetBlankFactory() {
+    this.loadProject(createBlankFactory());
+  }
+
+  newProjectFromTemplate(templateId) {
+    this.loadProject(createProjectFromTemplate(templateId, this.getAllCatalog()));
+  }
+
+  // ==================== QUẢN LÝ TẦNG (LEVELS) & MẶT SÀN (SLABS) ====================
+  get soloActiveLevel() {
+    return this.levelViewMode !== 'all';
+  }
+
+  set soloActiveLevel(val) {
+    this.levelViewMode = val ? 'cutaway' : 'all';
+  }
+
+  get explodedLevels() {
+    return Boolean(this._explodedLevels);
+  }
+
+  set explodedLevels(val) {
+    this._explodedLevels = Boolean(val);
+    if (this._explodedLevels) {
+      this.explodeProgress = 1;
+    } else if (!this.floorPickerOpen) {
+      this.explodeProgress = 0;
+    }
+  }
+
+  getActiveLevel() {
+    return this.factory.levels.find(l => l.id === this.activeLevelId) || this.factory.levels[0];
+  }
+
+  getLevelById(levelId) {
+    return this.factory.levels.find(l => l.id === levelId) || this.factory.levels[0];
+  }
+
+  /**
+   * Cao độ kiến trúc thực của 1 tầng (mm) — không phụ thuộc hiệu ứng trượt tách tầng 3D
+   */
+  getLevelRealElevationMm(levelId) {
+    const lv = this.getLevelById(levelId);
+    return Number(lv?.elevation || 0);
+  }
+
+  /**
+   * Khoảng bù trượt tách dọc 3D hiện tại của tầng (mm), nội suy mượt theo explodeProgress (0..1)
+   */
+  getLevelExplodeOffsetMm(levelId) {
+    const idx = this.factory.levels.findIndex(l => l.id === levelId);
+    if (idx <= 0) return 0;
+    const prog = Math.max(0, Math.min(1, Number(this.explodeProgress || 0)));
+    if (prog <= 1e-4) return 0;
+    return Math.round(idx * 4800 * prog);
+  }
+
+  /**
+   * Cao độ hiển thị 3D của 1 tầng (mm) — cộng khoảng giãn mượt khi mở Tách lớp chọn tầng 3D
+   */
+  getLevelElevationMm(levelId) {
+    return this.getLevelRealElevationMm(levelId) + this.getLevelExplodeOffsetMm(levelId);
+  }
+
+  /**
+   * Chế độ hiển thị thực của 1 tầng khi không tách lớp: 'full' | 'ghost' | 'hidden'
+   */
+  getUnexplodedLevelDisplayMode(levelId) {
+    const lv = this.getLevelById(levelId);
+    if (!lv || lv.visible === false) return 'hidden';
+    if (lv.ghost === true) return 'ghost';
+    const mode = this.levelViewMode || 'cutaway';
+    if (mode === 'all' || mode === 'custom') return 'full';
+    const activeLv = this.getActiveLevel();
+    if (!activeLv || lv.id === activeLv.id) return 'full';
+    const activeElev = Number(activeLv.elevation || 0);
+    const lvElev = Number(lv.elevation || 0);
+    if (lvElev > activeElev + 10) return 'hidden';
+    return mode === 'solo' ? 'hidden' : 'ghost';
+  }
+
+  /**
+   * Chế độ hiển thị của 1 tầng: 'full' (rõ nét) | 'ghost' (X-Ray 20% khóa click xuyên sàn) | 'hidden' (ẩn hoàn toàn)
+   */
+  getLevelDisplayMode(levelId) {
+    const lv = this.getLevelById(levelId);
+    if (!lv) return 'hidden';
+    if (this.floorPickerOpen || this._explodedLevels || (this.explodeProgress || 0) > 0.01) {
+      if (this.levelViewMode === 'custom') {
+        if (lv.visible === false) return 'hidden';
+        if (lv.ghost === true) return 'ghost';
+      }
+      return 'full';
+    }
+    return this.getUnexplodedLevelDisplayMode(levelId);
+  }
+
+  /**
+   * Chụp trạng thái hiển thị hiệu lực hiện tại của tất cả các tầng sang cờ riêng (visible / ghost)
+   * để bật/tắt hiển thị hoặc chạm làm mờ từng tầng độc lập mà không làm nhảy trạng thái các tầng còn lại.
+   */
+  _materializeCustomLevelFlags() {
+    for (const l of this.factory.levels || []) {
+      const cur = this.getUnexplodedLevelDisplayMode(l.id);
+      l.visible = cur !== 'hidden';
+      l.ghost = cur === 'ghost';
+    }
+    this.levelViewMode = 'custom';
+  }
+
+  /**
+   * Bật / Tắt hiển thị độc lập cho một tầng bất kỳ (chọn hiện tầng tùy ý: T1, T2, T3...)
+   */
+  toggleLevelVisible(levelId) {
+    const lv = this.getLevelById(levelId);
+    if (!lv) return 'hidden';
+    const cur = this.getUnexplodedLevelDisplayMode(lv.id);
+    this._materializeCustomLevelFlags();
+    if (cur === 'hidden') {
+      lv.visible = true;
+      lv.ghost = false;
+    } else {
+      lv.visible = false;
+      lv.ghost = false;
+    }
+    this.emit('visibility');
+    return this.getUnexplodedLevelDisplayMode(lv.id);
+  }
+
+  /**
+   * Chạm chuyển làm mờ / bỏ mờ X-Ray 20% cho một tầng bất kỳ (kể cả tầng đang chọn để nhìn & thao tác xuyên sàn)
+   */
+  toggleLevelGhost(levelId) {
+    const lv = this.getLevelById(levelId);
+    if (!lv) return 'hidden';
+    const cur = this.getUnexplodedLevelDisplayMode(lv.id);
+    this._materializeCustomLevelFlags();
+    if (cur === 'ghost') {
+      lv.visible = true;
+      lv.ghost = false;
+    } else {
+      lv.visible = true;
+      lv.ghost = true;
+    }
+    this.emit('visibility');
+    return this.getUnexplodedLevelDisplayMode(lv.id);
+  }
+
+  /**
+   * Áp dụng nhanh chế độ xem tầng: 'all' | 'blur_active' | 'cutaway' | 'solo'
+   */
+  applyLevelViewPreset(preset) {
+    const levels = this.factory.levels || [];
+    const activeLv = this.getActiveLevel();
+    if (preset === 'blur_active' && activeLv) {
+      const wasGhost = this.getLevelDisplayMode(activeLv.id) === 'ghost';
+      this._materializeCustomLevelFlags();
+      if (wasGhost) {
+        activeLv.visible = true;
+        activeLv.ghost = false;
+      } else {
+        activeLv.visible = true;
+        activeLv.ghost = true;
+        const hasOtherClear = levels.some(l => l.id !== activeLv.id && l.visible !== false && !l.ghost);
+        if (!hasOtherClear) {
+          const lower = this.getLowerSupportingLevel(activeLv.id) || levels.find(l => l.id !== activeLv.id);
+          if (lower) {
+            lower.visible = true;
+            lower.ghost = false;
+          }
+        }
+      }
+      this.emit('visibility');
+      return;
+    }
+    for (const l of levels) {
+      l.visible = true;
+      l.ghost = false;
+    }
+    this.levelViewMode = (preset === 'all' || preset === 'solo' || preset === 'cutaway') ? preset : 'cutaway';
+    this.emit('visibility');
+  }
+
+  isLevelShown(levelId) {
+    return this.getLevelDisplayMode(levelId) !== 'hidden';
+  }
+
+  /**
+   * Kiểm tra đối tượng trên tầng có cho phép click chọn / thao tác chuột hay không
+   * (Khóa click hoàn toàn mọi tầng đang ở trạng thái Làm mờ X-Ray để thao tác xuyên sàn chính xác!)
+   */
+  isLevelInteractive(levelId) {
+    if (this.floorPickerOpen) return false;
+    const lvId = levelId || 'lv-1';
+    const mode = this.getLevelDisplayMode(lvId);
+    if (mode !== 'full') return false;
+    const viewMode = this.levelViewMode || 'cutaway';
+    if (viewMode !== 'all' && viewMode !== 'custom' && !this._explodedLevels) {
+      return lvId === (this.activeLevelId || 'lv-1');
+    }
+    return true;
+  }
+
+  addLevel(name, heightFromPrevMm = 4500) {
+    this.snapshot();
+    const sorted = [...this.factory.levels].sort((a, b) => a.elevation - b.elevation);
+    const top = sorted[sorted.length - 1];
+    const stepH = Math.max(2400, Math.round(Number(heightFromPrevMm) || 4500));
+    const nextElev = (top ? top.elevation : 0) + stepH;
+    const lv = {
+      id: uid('lv'),
+      name: name || `Tầng ${this.factory.levels.length + 1}`,
+      elevation: nextElev,
+      height: stepH,
+      visible: true
+    };
+    this.factory.levels.push(lv);
+    this.factory.levels.sort((a, b) => a.elevation - b.elevation);
+    this.activeLevelId = lv.id;
+    this.emit('geometry');
+    return lv;
+  }
+
+  /**
+   * Tính chiều cao đỉnh tường thực tế của 1 tầng (mm) để mặt sàn tầng mới đặt đè khít trực tiếp lên đỉnh tường tầng dưới
+   */
+  computeLevelWallTopStepMm(levelId) {
+    const lv = this.getLevelById(levelId);
+    const lvId = lv?.id || levelId || 'lv-1';
+    const wallsOnLv = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lvId);
+    if (wallsOnLv.length > 0) {
+      const maxWallH = Math.max(...wallsOnLv.map(w => Number(w.height || 3600)));
+      return Math.max(2400, Math.round(maxWallH));
+    }
+    const anyWalls = (this.factory.paths || []).filter(p => p && p.kind === 'wall');
+    if (anyWalls.length > 0) {
+      const maxAnyH = Math.max(...anyWalls.map(w => Number(w.height || 3600)));
+      return Math.max(2400, Math.round(maxAnyH));
+    }
+    return Math.max(2400, Math.round(Number(lv?.height || 3600)));
+  }
+
+  /**
+   * Đồng bộ cao độ các tầng phía trên khi chiều cao tường chịu lực của tầng dưới thay đổi
+   */
+  syncUpperLevelsToWallHeight(levelId) {
+    const lv = this.getLevelById(levelId);
+    if (!lv) return;
+    const stepH = this.computeLevelWallTopStepMm(lv.id);
+    lv.height = stepH;
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      sorted[i].elevation = Number(prev.elevation || 0) + Math.max(2400, Number(prev.height || 3600));
+    }
+    this.factory.levels.sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+  }
+
+  /**
+   * Lấy tầng ngay bên dưới tầng chỉ định (dùng để dựng khung điểm neo đỉnh tường & bắt điểm xuyên tầng)
+   */
+  getLowerSupportingLevel(levelId) {
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const idx = sorted.findIndex(l => l.id === (levelId || this.activeLevelId || 'lv-1'));
+    return idx > 0 ? sorted[idx - 1] : null;
+  }
+
+  /**
+   * Thu thập toàn bộ điểm neo kiến trúc (góc tường, cạnh tường, góc sàn, tim cột) từ tầng hiện tại & đỉnh tường tầng dưới
+   */
+  getStructuralAnchorsForLevel(levelId) {
+    const lvId = levelId || this.activeLevelId || 'lv-1';
+    const lowerLv = this.getLowerSupportingLevel(lvId);
+    const points = [];
+    const segments = [];
+    const rects = [];
+    const seenPt = new Set();
+
+    const pushPt = (x, y, source, fromLower = false) => {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      const k = `${rx},${ry}`;
+      if (seenPt.has(k)) {
+        if (fromLower) {
+          const existing = points.find(p => p.x === rx && p.y === ry);
+          if (existing) existing.hasLowerAnchor = true;
+        }
+        return;
+      }
+      seenPt.add(k);
+      points.push({ x: rx, y: ry, source, fromLower, hasLowerAnchor: Boolean(fromLower) });
+    };
+
+    const collectFromLevel = (targetLvId, fromLower) => {
+      for (const path of this.factory.paths || []) {
+        if (!path || path.kind !== 'wall' || (path.levelId || 'lv-1') !== targetLvId) continue;
+        const pts = path.points || [];
+        for (let i = 0; i < pts.length; i++) {
+          pushPt(pts[i].x, pts[i].y, 'wall_corner', fromLower);
+          if (i < pts.length - 1) {
+            segments.push({
+              ax: Math.round(pts[i].x),
+              ay: Math.round(pts[i].y),
+              bx: Math.round(pts[i + 1].x),
+              by: Math.round(pts[i + 1].y),
+              width: Number(path.width || 200),
+              fromLower
+            });
+          }
+        }
+      }
+      for (const s of this.factory.slabs || []) {
+        if (!s || (s.levelId || 'lv-1') !== targetLvId) continue;
+        const x0 = Math.round(s.x), y0 = Math.round(s.y);
+        const x1 = Math.round(s.x + s.w), y1 = Math.round(s.y + s.d);
+        rects.push({ x: x0, y: y0, w: Math.round(s.w), d: Math.round(s.d), fromLower, id: s.id });
+        pushPt(x0, y0, 'slab_corner', fromLower);
+        pushPt(x1, y0, 'slab_corner', fromLower);
+        pushPt(x1, y1, 'slab_corner', fromLower);
+        pushPt(x0, y1, 'slab_corner', fromLower);
+      }
+      for (const p of this.factory.parts || []) {
+        if (!p || (p.levelId || 'lv-1') !== targetLvId) continue;
+        if (p.lineId === 'line-struct' || p.shape === 'column') {
+          pushPt(p.x, p.y, 'column', fromLower);
+        }
+      }
+    };
+
+    collectFromLevel(lvId, false);
+    if (lowerLv) {
+      collectFromLevel(lowerLv.id, true);
+    }
+    return { levelId: lvId, lowerLevelId: lowerLv?.id || null, points, segments, rects };
+  }
+
+  /**
+   * Bắt từ tính tọa độ chuột vào điểm neo góc tường / góc sàn / cạnh tường của tầng hiện tại & đỉnh tường tầng dưới
+   */
+  snapPointToStructuralAnchors(pt, levelId = null, tolMm = 340, gridStepMm = 500) {
+    const anchors = this.getStructuralAnchorsForLevel(levelId || this.activeLevelId || 'lv-1');
+    let bestCorner = null;
+    let bestCornerD = Infinity;
+    for (const ap of anchors.points) {
+      const d = Math.hypot(ap.x - pt.x, ap.y - pt.y);
+      if (d <= tolMm && d < bestCornerD) {
+        bestCornerD = d;
+        bestCorner = ap;
+      }
+    }
+    if (bestCorner) {
+      return {
+        x: bestCorner.x,
+        y: bestCorner.y,
+        snapped: true,
+        anchorKind: bestCorner.source,
+        fromLower: Boolean(bestCorner.fromLower || bestCorner.hasLowerAnchor),
+        anchorPt: { x: bestCorner.x, y: bestCorner.y },
+        guides: []
+      };
+    }
+
+    let snapX = gridStepMm > 0 ? Math.round(pt.x / gridStepMm) * gridStepMm : Math.round(pt.x);
+    let snapY = gridStepMm > 0 ? Math.round(pt.y / gridStepMm) * gridStepMm : Math.round(pt.y);
+    let bestDx = tolMm + 1;
+    let bestDy = tolMm + 1;
+    let hitX = null;
+    let hitY = null;
+
+    for (const seg of anchors.segments) {
+      if (Math.abs(seg.ax - seg.bx) <= 20) {
+        const minY = Math.min(seg.ay, seg.by) - tolMm;
+        const maxY = Math.max(seg.ay, seg.by) + tolMm;
+        const dx = Math.abs(pt.x - seg.ax);
+        if (pt.y >= minY && pt.y <= maxY && dx < bestDx) {
+          bestDx = dx;
+          snapX = seg.ax;
+          hitX = { x: seg.ax, y1: Math.min(seg.ay, seg.by), y2: Math.max(seg.ay, seg.by), fromLower: seg.fromLower };
+        }
+      }
+      if (Math.abs(seg.ay - seg.by) <= 20) {
+        const minX = Math.min(seg.ax, seg.bx) - tolMm;
+        const maxX = Math.max(seg.ax, seg.bx) + tolMm;
+        const dy = Math.abs(pt.y - seg.ay);
+        if (pt.x >= minX && pt.x <= maxX && dy < bestDy) {
+          bestDy = dy;
+          snapY = seg.ay;
+          hitY = { y: seg.ay, x1: Math.min(seg.ax, seg.bx), x2: Math.max(seg.ax, seg.bx), fromLower: seg.fromLower };
+        }
+      }
+    }
+    for (const r of anchors.rects) {
+      for (const rx of [r.x, r.x + r.w]) {
+        const dx = Math.abs(pt.x - rx);
+        if (pt.y >= r.y - tolMm && pt.y <= r.y + r.d + tolMm && dx < bestDx) {
+          bestDx = dx;
+          snapX = rx;
+          hitX = { x: rx, y1: r.y, y2: r.y + r.d, fromLower: r.fromLower };
+        }
+      }
+      for (const ry of [r.y, r.y + r.d]) {
+        const dy = Math.abs(pt.y - ry);
+        if (pt.x >= r.x - tolMm && pt.x <= r.x + r.w + tolMm && dy < bestDy) {
+          bestDy = dy;
+          snapY = ry;
+          hitY = { y: ry, x1: r.x, x2: r.x + r.w, fromLower: r.fromLower };
+        }
+      }
+    }
+
+    const guides = [];
+    if (hitX) guides.push({ kind: 'align', x1: hitX.x, y1: hitX.y1, x2: hitX.x, y2: hitX.y2 });
+    if (hitY) guides.push({ kind: 'align', x1: hitY.x1, y1: hitY.y, x2: hitY.x2, y2: hitY.y });
+    return {
+      x: snapX,
+      y: snapY,
+      snapped: Boolean(hitX || hitY),
+      anchorKind: (hitX || hitY) ? 'wall_edge' : null,
+      fromLower: Boolean(hitX?.fromLower || hitY?.fromLower),
+      anchorPt: (hitX || hitY) ? { x: snapX, y: snapY } : null,
+      guides
+    };
+  }
+
+  /**
+   * Tạo tầng mới đồng trục 1 chạm (không cần nhập chiều cao): mặc định sao chép nguyên mặt sàn tầng cũ đặt đè khít trực tiếp lên đỉnh tường tầng dưới
+   */
+  addCoaxialLevel(opts = {}) {
+    this.snapshot();
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => a.elevation - b.elevation);
+    const top = sorted[sorted.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
+    const autoWallStepMm = this.computeLevelWallTopStepMm(top.id);
+    const stepH = Math.max(2400, Math.round(Number(opts.heightFromPrevMm || autoWallStepMm)));
+    if (!opts.heightFromPrevMm && top && this.factory.levels?.includes(top)) {
+      top.height = stepH;
+    }
+    const nextNum = sorted.length + 1;
+    const nextElev = Number(top.elevation || 0) + stepH;
+    const lv = {
+      id: uid('lv'),
+      name: opts.name ? String(opts.name).trim() : `Tầng ${nextNum}`,
+      elevation: nextElev,
+      height: stepH,
+      visible: true
+    };
+    this.factory.levels.push(lv);
+    this.factory.levels.sort((a, b) => a.elevation - b.elevation);
+
+    // Sao chép nguyên tấm sàn từ tầng ngay dưới (hoặc bao theo chu vi tường tầng dưới nếu người dùng mới chỉ vẽ tường)
+    let srcSlabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === top.id);
+    if (!srcSlabs.length) {
+      srcSlabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === (sorted[0]?.id || 'lv-1'));
+    }
+    if (srcSlabs.length) {
+      for (const s of srcSlabs) {
+        this.factory.slabs.push({
+          ...s,
+          id: uid('slab'),
+          levelId: lv.id,
+          name: `${lv.name} · ${s.name || 'Sàn'}`
+        });
+      }
+    } else {
+      const lowerWalls = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === top.id);
+      let minWX = Infinity, minWY = Infinity, maxWX = -Infinity, maxWY = -Infinity;
+      for (const w of lowerWalls) {
+        for (const pt of w.points || []) {
+          minWX = Math.min(minWX, pt.x);
+          minWY = Math.min(minWY, pt.y);
+          maxWX = Math.max(maxWX, pt.x);
+          maxWY = Math.max(maxWY, pt.y);
+        }
+      }
+      const hasWallBounds = Number.isFinite(minWX) && (maxWX - minWX) >= 500 && (maxWY - minWY) >= 500;
+      const sx = hasWallBounds ? Math.round(minWX) : 0;
+      const sy = hasWallBounds ? Math.round(minWY) : 0;
+      const defW = hasWallBounds ? Math.round(maxWX - minWX) : Math.max(12000, Math.round(Number(this.factory.meta?.width || 24000)));
+      const defD = hasWallBounds ? Math.round(maxWY - minWY) : Math.max(10000, Math.round(Number(this.factory.meta?.depth || 16000)));
+      this.factory.slabs.push({
+        id: uid('slab'),
+        levelId: lv.id,
+        name: `Sàn ${lv.name}`,
+        x: sx,
+        y: sy,
+        w: defW,
+        d: defD,
+        surface: 'epoxy_esd',
+        tileW: 600,
+        tileL: 600,
+        color: '#cbd5e1',
+        thickness: 160
+      });
+    }
+
+    // Kế thừa hệ cột kết cấu đồng trục (nếu có) để lưới cột xuyên tầng chuẩn kiến trúc nhà xưởng
+    if (opts.inheritColumns !== false) {
+      const srcCols = (this.factory.parts || []).filter(p =>
+        (p.levelId || 'lv-1') === top.id && (p.lineId === 'line-struct' || p.shape === 'column')
+      );
+      for (const col of srcCols) {
+        this.factory.parts.push({
+          ...col,
+          id: uid('part'),
+          levelId: lv.id,
+          h: Math.min(stepH, Number(col.h || 3800))
+        });
+      }
+    }
+
+    if (opts.activateNow !== false && !this.floorPickerOpen) {
+      this.activeLevelId = lv.id;
+    }
+    // Tự động nối các thang máy đặt tại tầng dưới chưa có tầng đích lên tầng mới vừa tạo
+    let linkedElev = false;
+    for (const p of (this.factory.parts || [])) {
+      if (!isElevatorPart(p)) continue;
+      const pLv = p.levelId || 'lv-1';
+      const hasValidTarget = p.targetLevelId && p.targetLevelId !== pLv && (this.factory.levels || []).some(l => l.id === p.targetLevelId);
+      if (!hasValidTarget && pLv === top.id) {
+        p.targetLevelId = lv.id;
+        p.cutsUpperSlab = true;
+        linkedElev = true;
+      }
+    }
+    if (linkedElev) this.syncVehicleRoutingFromScene(false);
+    this.emit('geometry');
+    return lv;
+  }
+
+  resolveElevatorLevels(elevPart) {
+    if (!elevPart) return null;
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    if (!sorted.length) return null;
+    const fromLvId = elevPart.levelId || sorted[0].id || 'lv-1';
+    const fromIdx = Math.max(0, sorted.findIndex(l => l.id === fromLvId));
+    const fromLevel = sorted[fromIdx] || sorted[0];
+    let toLevel = elevPart.targetLevelId
+      ? sorted.find(l => l.id === elevPart.targetLevelId && l.id !== fromLevel.id) || null
+      : null;
+    if (!toLevel && sorted.length > 1) {
+      toLevel = sorted[fromIdx + 1] || sorted[fromIdx - 1] || null;
+    }
+    const toIdx = toLevel ? sorted.findIndex(l => l.id === toLevel.id) : -1;
+    const lowerLevel = (!toLevel || (fromLevel.elevation || 0) <= (toLevel.elevation || 0)) ? fromLevel : toLevel;
+    const upperLevel = (!toLevel || (fromLevel.elevation || 0) <= (toLevel.elevation || 0)) ? toLevel : fromLevel;
+    return {
+      fromLevel,
+      toLevel,
+      lowerLevel,
+      upperLevel,
+      fromIndex: fromIdx + 1,
+      toIndex: toIdx >= 0 ? toIdx + 1 : null
+    };
+  }
+
+  updateLevel(levelId, patch = {}) {
+    const lv = this.factory.levels.find(l => l.id === levelId);
+    if (!lv) return null;
+    this.snapshot();
+    if (patch.name !== undefined) {
+      const clean = String(patch.name).trim();
+      if (clean) lv.name = clean;
+    }
+    if (patch.height !== undefined && Number.isFinite(Number(patch.height))) {
+      const newH = Math.max(2400, Math.min(18000, Math.round(Number(patch.height))));
+      lv.height = newH;
+    }
+    if (patch.elevation !== undefined && Number.isFinite(Number(patch.elevation))) {
+      lv.elevation = Math.max(0, Math.round(Number(patch.elevation)));
+    } else if (patch.storyStepChanged) {
+      // Tự động dồn cao độ các tầng phía trên khi chỉnh chiều cao thông thủy tầng dưới
+      const sorted = [...this.factory.levels].sort((a, b) => a.elevation - b.elevation);
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        sorted[i].elevation = Number(prev.elevation || 0) + Math.max(2400, Number(prev.height || 4500));
+      }
+    }
+    this.factory.levels.sort((a, b) => a.elevation - b.elevation);
+    this.emit('geometry');
+    return lv;
+  }
+
+  removeLevel(levelId) {
+    if ((this.factory.levels?.length || 0) <= 1) return false;
+    const idx = this.factory.levels.findIndex(l => l.id === levelId);
+    if (idx < 0) return false;
+    this.snapshot();
+    this.factory.levels.splice(idx, 1);
+    this.factory.slabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') !== levelId);
+    this.factory.floorMarkings = (this.factory.floorMarkings || []).filter(m => (m.levelId || 'lv-1') !== levelId);
+    this.factory.paths = (this.factory.paths || []).filter(p => (p.levelId || 'lv-1') !== levelId);
+    this.factory.parts = (this.factory.parts || []).filter(p => (p.levelId || 'lv-1') !== levelId);
+    this.selectedIds.clear();
+    this.selectedSlabId = null;
+    this.selectedMarkingId = null;
+    this.selectedPathId = null;
+    if (this.activeLevelId === levelId) {
+      const fallback = this.factory.levels[Math.max(0, idx - 1)] || this.factory.levels[0];
+      this.activeLevelId = fallback?.id || 'lv-1';
+    }
+    this.syncRoutingFromOperators(false);
+    this.syncVehicleRoutingFromScene(false);
+    this.syncCrowdRoutingFromScene(false);
+    this.emit('geometry');
+    return true;
+  }
+
+  addSlab(spec) {
+    this.snapshot();
+    const slab = {
+      id: uid('slab'),
+      levelId: spec.levelId || this.activeLevelId,
+      name: spec.name || 'Sàn mới',
+      x: Math.round(spec.x),
+      y: Math.round(spec.y),
+      w: Math.max(500, Math.round(spec.w)),
+      d: Math.max(500, Math.round(spec.d)),
+      surface: spec.surface || 'tile',
+      tileW: Math.max(100, Math.round(spec.tileW || 600)),
+      tileL: Math.max(100, Math.round(spec.tileL || 600)),
+      color: spec.color || '#cbd5e1',
+      thickness: spec.thickness || 160,
+      ...(spec.floorLabel ? { floorLabel: String(spec.floorLabel).trim() } : {}),
+      ...(spec.floorLabelRot !== undefined ? { floorLabelRot: Number(spec.floorLabelRot) || 0 } : {})
+    };
+    this.factory.slabs.push(slab);
+    // Mở rộng khung dự án nếu vẽ sàn vượt ra ngoài biên hiện tại
+    this.factory.meta.width = Math.max(this.factory.meta.width, slab.x + slab.w + 4000);
+    this.factory.meta.depth = Math.max(this.factory.meta.depth, slab.y + slab.d + 4000);
+    this.selectedSlabId = slab.id;
+    this.selectedIds.clear();
+    this.emit('geometry');
+    return slab;
+  }
+
+  updateSlab(slabId, patch, recordHistory = true) {
+    const s = this.factory.slabs.find(x => x.id === slabId);
+    if (!s) return;
+    if (recordHistory) this.snapshot();
+    Object.assign(s, patch);
+    this.emit('geometry');
+  }
+
+  deleteSlab(slabId) {
+    const idx = this.factory.slabs.findIndex(x => x.id === slabId);
+    if (idx < 0) return false;
+    this.snapshot();
+    this.factory.slabs.splice(idx, 1);
+    if (this.selectedSlabId === slabId) this.selectedSlabId = null;
+    this.emit('geometry');
+    return true;
+  }
+
+  addFloorMarking(spec) {
+    this.snapshot();
+    if (!Array.isArray(this.factory.floorMarkings)) this.factory.floorMarkings = [];
+    const fm = {
+      id: uid('fm'),
+      levelId: spec.levelId || this.activeLevelId,
+      markingType: spec.markingType || 'yellow_zone',
+      label: String(spec.label || '').trim(),
+      targetUph: Math.max(0, Math.round(Number(spec.targetUph) || 0)),
+      name: spec.name || 'Ô Vạch Sàn 5S',
+      x: Math.round(spec.x),
+      y: Math.round(spec.y),
+      w: Math.max(250, Math.round(spec.w)),
+      d: Math.max(250, Math.round(spec.d)),
+      ...(spec.floorLabel ? { floorLabel: String(spec.floorLabel).trim() } : {}),
+      ...(spec.floorLabelRot !== undefined ? { floorLabelRot: Number(spec.floorLabelRot) || 0 } : {})
+    };
+    this.factory.floorMarkings.push(fm);
+    if (fm.targetUph > 0) {
+      const idx = buildLineZonesIndex(this.factory.floorMarkings, this.factory.parts || []);
+      const info = idx.resolvePointLine(fm.x + fm.w * 0.5, fm.y + fm.d * 0.5, fm.levelId, 0);
+      if (info?.lineKey) {
+        applyLineTargetUphToParts(this.factory.parts || [], this.factory.floorMarkings, info.lineKey, fm.targetUph, false);
+      }
+    }
+    this.selectedMarkingId = fm.id;
+    this.selectedSlabId = null;
+    this.selectedPathId = null;
+    this.selectedIds.clear();
+    this.syncRoutingFromOperators(false);
+    this.syncVehicleRoutingFromScene(false);
+    this.emit('geometry');
+    return fm;
+  }
+
+  updateFloorMarking(fmId, patch, recordHistory = true) {
+    const fm = (this.factory.floorMarkings || []).find(x => x.id === fmId);
+    if (!fm) return;
+    if (recordHistory) this.snapshot();
+    if ('targetUph' in patch) {
+      patch = { ...patch, targetUph: Math.max(0, Math.round(Number(patch.targetUph) || 0)) };
+    }
+    Object.assign(fm, patch);
+    if ('targetUph' in patch) {
+      const idx = buildLineZonesIndex(this.factory.floorMarkings, this.factory.parts || []);
+      const info = idx.resolvePointLine(fm.x + fm.w * 0.5, fm.y + fm.d * 0.5, fm.levelId || 'lv-1', 0);
+      if (info?.lineKey) {
+        for (const other of this.factory.floorMarkings || []) {
+          const oInfo = idx.resolvePointLine(other.x + other.w * 0.5, other.y + other.d * 0.5, other.levelId || 'lv-1', 0);
+          if (oInfo?.lineKey === info.lineKey) other.targetUph = fm.targetUph;
+        }
+        if (fm.targetUph > 0) {
+          applyLineTargetUphToParts(this.factory.parts || [], this.factory.floorMarkings, info.lineKey, fm.targetUph, false);
+        }
+      }
+    }
+    this.syncRoutingFromOperators(false);
+    this.syncVehicleRoutingFromScene(false);
+    this.emit('geometry');
+  }
+
+  setLineTargetUph(lineKey, targetUph, recordHistory = true, forceAll = false) {
+    const normKey = normalizeLabelKey(lineKey);
+    const uph = Math.max(0, Math.round(Number(targetUph) || 0));
+    if (!normKey) return 0;
+    if (recordHistory) this.snapshot();
+    const idx = buildLineZonesIndex(this.factory.floorMarkings || [], this.factory.parts || []);
+    const entry = idx.linesByKey.get(normKey);
+    const idSet = new Set(entry?.markingIds || []);
+    for (const fm of this.factory.floorMarkings || []) {
+      if (idSet.has(fm.id)) fm.targetUph = uph;
+    }
+    const updated = uph > 0
+      ? applyLineTargetUphToParts(this.factory.parts || [], this.factory.floorMarkings || [], normKey, uph, forceAll)
+      : 0;
+    this.emit('geometry');
+    return updated;
+  }
+
+  deleteFloorMarking(fmId) {
+    const list = this.factory.floorMarkings || [];
+    const idx = list.findIndex(x => x.id === fmId);
+    if (idx < 0) return false;
+    this.snapshot();
+    list.splice(idx, 1);
+    if (this.selectedMarkingId === fmId) this.selectedMarkingId = null;
+    this.syncRoutingFromOperators(false);
+    this.syncVehicleRoutingFromScene(false);
+    this.emit('geometry');
+    return true;
+  }
+
+  deletePathById(pathId) {
+    const list = this.factory.paths || [];
+    const idx = list.findIndex(x => x.id === pathId);
+    if (idx < 0) return false;
+    this.snapshot();
+    list.splice(idx, 1);
+    if (this.selectedPathId === pathId) this.selectedPathId = null;
+    this.emit('geometry');
+    return true;
+  }
+
+  // ==================== HÍT MÉP & GỘP (MERGE) SÀN, VẠCH 5S, TƯỜNG, LỐI ĐI ====================
+  snapRectToNeighbors(rect, kind = 'slab', excludeId = null, snapTolMm = 240) {
+    const lvId = rect.levelId || this.activeLevelId || 'lv-1';
+    const list = kind === 'marking'
+      ? (this.factory.floorMarkings || [])
+      : (this.factory.slabs || []);
+
+    const siblings = list.filter(item => {
+      if (!item || item.id === excludeId) return false;
+      if ((item.levelId || 'lv-1') !== lvId) return false;
+      if (kind === 'marking') return !rect.markingType || item.markingType === rect.markingType;
+      return !rect.surface || (item.surface || 'tile') === rect.surface;
+    });
+
+    // Trên các tầng trên (T2, T3...): bổ sung biên dạng sàn & khung tường chịu lực của tầng ngay dưới làm điểm neo từ tính (không gộp xuyên tầng)
+    const lowerAnchors = [];
+    const lowerLv = this.getLowerSupportingLevel(lvId);
+    if (lowerLv && kind === 'slab') {
+      for (const ls of this.factory.slabs || []) {
+        if (ls && (ls.levelId || 'lv-1') === lowerLv.id) {
+          lowerAnchors.push({ x: ls.x, y: ls.y, w: ls.w, d: ls.d, isLowerAnchor: true });
+        }
+      }
+      const lWalls = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lowerLv.id);
+      if (lWalls.length) {
+        let wx0 = Infinity, wy0 = Infinity, wx1 = -Infinity, wy1 = -Infinity;
+        for (const w of lWalls) {
+          for (const pt of w.points || []) {
+            wx0 = Math.min(wx0, pt.x); wy0 = Math.min(wy0, pt.y);
+            wx1 = Math.max(wx1, pt.x); wy1 = Math.max(wy1, pt.y);
+          }
+        }
+        if (Number.isFinite(wx0) && (wx1 - wx0) >= 400 && (wy1 - wy0) >= 400) {
+          lowerAnchors.push({ x: Math.round(wx0), y: Math.round(wy0), w: Math.round(wx1 - wx0), d: Math.round(wy1 - wy0), isLowerAnchor: true });
+        }
+      }
+    }
+
+    const snapTargets = [...siblings, ...lowerAnchors];
+
+    let nx = Math.round(rect.x);
+    let ny = Math.round(rect.y);
+    const nw = Math.round(rect.w);
+    const nd = Math.round(rect.d);
+    let bestDx = Infinity;
+    let bestDy = Infinity;
+    let guideX = null;
+    let guideY = null;
+
+    for (const s of snapTargets) {
+      const sx0 = s.x, sx1 = s.x + s.w;
+      const sy0 = s.y, sy1 = s.y + s.d;
+      const yNear = Math.max(ny, sy0) <= Math.min(ny + nd, sy1) + snapTolMm * 2;
+      const xNear = Math.max(nx, sx0) <= Math.min(nx + nw, sx1) + snapTolMm * 2;
+      const lowerBias = s.isLowerAnchor ? 12 : 0;
+
+      if (yNear) {
+        const xCands = [
+          { targetX: sx1, edgeX: sx1, flush: !s.isLowerAnchor },
+          { targetX: sx0 - nw, edgeX: sx0, flush: !s.isLowerAnchor },
+          { targetX: sx0, edgeX: sx0, flush: Boolean(s.isLowerAnchor) },
+          { targetX: sx1 - nw, edgeX: sx1, flush: Boolean(s.isLowerAnchor) }
+        ];
+        for (const c of xCands) {
+          const diff = Math.abs(c.targetX - nx);
+          const score = diff + (c.flush ? 0 : 25) + lowerBias;
+          if (diff <= snapTolMm && score < bestDx) {
+            bestDx = score;
+            nx = c.targetX;
+            guideX = { x: c.edgeX, y1: Math.min(ny, sy0) - 300, y2: Math.max(ny + nd, sy1) + 300 };
+          }
+        }
+      }
+
+      if (xNear) {
+        const yCands = [
+          { targetY: sy1, edgeY: sy1, flush: !s.isLowerAnchor },
+          { targetY: sy0 - nd, edgeY: sy0, flush: !s.isLowerAnchor },
+          { targetY: sy0, edgeY: sy0, flush: Boolean(s.isLowerAnchor) },
+          { targetY: sy1 - nd, edgeY: sy1, flush: Boolean(s.isLowerAnchor) }
+        ];
+        for (const c of yCands) {
+          const diff = Math.abs(c.targetY - ny);
+          const score = diff + (c.flush ? 0 : 25) + lowerBias;
+          if (diff <= snapTolMm && score < bestDy) {
+            bestDy = score;
+            ny = c.targetY;
+            guideY = { y: c.edgeY, x1: Math.min(nx, sx0) - 300, x2: Math.max(nx + nw, sx1) + 300 };
+          }
+        }
+      }
+    }
+
+    const guides = [];
+    if (guideX) guides.push({ kind: 'align', x1: guideX.x, y1: guideX.y1, x2: guideX.x, y2: guideX.y2 });
+    if (guideY) guides.push({ kind: 'align', x1: guideY.x1, y1: guideY.y, x2: guideY.x2, y2: guideY.y });
+
+    // Kiểm tra xem ở tọa độ đã hít có gộp được với đối tượng cùng loại không
+    const willMerge = siblings.some(s => this._canRectsMerge({ ...rect, x: nx, y: ny, w: nw, d: nd }, s, 120, false));
+    return { x: nx, y: ny, w: nw, d: nd, snapped: guides.length > 0, willMerge, guides };
+  }
+
+  _canRectsMerge(a, b, tolMm = 120, allowBoundingUnion = false) {
+    const ax0 = a.x, ax1 = a.x + a.w, ay0 = a.y, ay1 = a.y + a.d;
+    const bx0 = b.x, bx1 = b.x + b.w, by0 = b.y, by1 = b.y + b.d;
+    const xTouch = Math.max(ax0, bx0) <= Math.min(ax1, bx1) + tolMm;
+    const yTouch = Math.max(ay0, by0) <= Math.min(ay1, by1) + tolMm;
+    if (!xTouch || !yTouch) return false;
+    // 1. Nằm gọn bên trong nhau
+    if (
+      (ax0 >= bx0 - tolMm && ax1 <= bx1 + tolMm && ay0 >= by0 - tolMm && ay1 <= by1 + tolMm) ||
+      (bx0 >= ax0 - tolMm && bx1 <= ax1 + tolMm && by0 >= ay0 - tolMm && by1 <= ay1 + tolMm)
+    ) {
+      return true;
+    }
+    // 2. Nối tiếp ngang (cùng chiều cao Y & D)
+    if (Math.abs(ay0 - by0) <= tolMm && Math.abs(ay1 - by1) <= tolMm) return true;
+    // 3. Nối tiếp dọc (cùng bề rộng X & W)
+    if (Math.abs(ax0 - bx0) <= tolMm && Math.abs(ax1 - bx1) <= tolMm) return true;
+    // 4. Người dùng bấm nút Gộp chủ động trên 2 vùng chạm / đè nhau
+    return Boolean(allowBoundingUnion);
+  }
+
+  mergeSlabWithNeighbors(slabId, explicit = false, recordHistory = false, tolMm = 130) {
+    const list = this.factory.slabs || [];
+    const target = list.find(s => s.id === slabId);
+    if (!target) return 0;
+    let mergedCount = 0;
+    let snapTaken = false;
+    let changed = true;
+
+    while (changed) {
+      changed = false;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const other = list[i];
+        if (!other || other.id === target.id) continue;
+        if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if ((other.surface || 'tile') !== (target.surface || 'tile')) continue;
+        if (!this._canRectsMerge(target, other, tolMm, explicit)) continue;
+
+        if (recordHistory && !snapTaken) {
+          this.snapshot();
+          snapTaken = true;
+        }
+        const minX = Math.min(target.x, other.x);
+        const minY = Math.min(target.y, other.y);
+        const maxX = Math.max(target.x + target.w, other.x + other.w);
+        const maxY = Math.max(target.y + target.d, other.y + other.d);
+        target.x = Math.round(minX);
+        target.y = Math.round(minY);
+        target.w = Math.round(maxX - minX);
+        target.d = Math.round(maxY - minY);
+        target.name = `Sàn gộp ${(target.w / 1000).toFixed(1).replace(/\.0$/, '')}×${(target.d / 1000).toFixed(1).replace(/\.0$/, '')}m`;
+        list.splice(i, 1);
+        mergedCount += 1;
+        changed = true;
+        break;
+      }
+    }
+
+    if (mergedCount > 0) {
+      this.selectedSlabId = target.id;
+      this.emit('geometry');
+    }
+    return mergedCount;
+  }
+
+  mergeFloorMarkingWithNeighbors(fmId, explicit = false, recordHistory = false, tolMm = 130) {
+    const list = this.factory.floorMarkings || [];
+    const target = list.find(m => m.id === fmId);
+    if (!target) return 0;
+    let mergedCount = 0;
+    let snapTaken = false;
+    let changed = true;
+
+    while (changed) {
+      changed = false;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const other = list[i];
+        if (!other || other.id === target.id) continue;
+        if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if (other.markingType !== target.markingType) continue;
+        const lblA = String(target.label || '').trim();
+        const lblB = String(other.label || '').trim();
+        if (lblA && lblB && lblA.toUpperCase() !== lblB.toUpperCase() && !explicit) continue;
+        if (!this._canRectsMerge(target, other, tolMm, explicit)) continue;
+
+        if (recordHistory && !snapTaken) {
+          this.snapshot();
+          snapTaken = true;
+        }
+        const minX = Math.min(target.x, other.x);
+        const minY = Math.min(target.y, other.y);
+        const maxX = Math.max(target.x + target.w, other.x + other.w);
+        const maxY = Math.max(target.y + target.d, other.y + other.d);
+        target.x = Math.round(minX);
+        target.y = Math.round(minY);
+        target.w = Math.round(maxX - minX);
+        target.d = Math.round(maxY - minY);
+        if (!lblA && lblB) target.label = lblB;
+        const baseName = String(target.name || 'Ô Vạch 5S').replace(/\s*\[[^\]]*\]$/, '');
+        target.name = `${baseName}${target.label ? ` [${target.label}]` : ''}`;
+        list.splice(i, 1);
+        mergedCount += 1;
+        changed = true;
+        break;
+      }
+    }
+
+    if (mergedCount > 0) {
+      this.selectedMarkingId = target.id;
+      this.syncVehicleRoutingFromScene(false);
+      this.emit('geometry');
+    }
+    return mergedCount;
+  }
+
+  _simplifyCollinearPoints(pts) {
+    if (!Array.isArray(pts) || pts.length <= 2) return pts ? [...pts] : [];
+    const dedup = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const prev = dedup[dedup.length - 1];
+      if (Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y) > 5) {
+        dedup.push({ x: Math.round(pts[i].x), y: Math.round(pts[i].y) });
+      }
+    }
+    if (dedup.length <= 2) return dedup;
+    const out = [dedup[0]];
+    for (let i = 1; i < dedup.length - 1; i++) {
+      const a = out[out.length - 1];
+      const b = dedup[i];
+      const c = dedup[i + 1];
+      const v1x = b.x - a.x, v1y = b.y - a.y;
+      const v2x = c.x - b.x, v2y = c.y - b.y;
+      const l1 = Math.hypot(v1x, v1y) || 1;
+      const l2 = Math.hypot(v2x, v2y) || 1;
+      const cross = Math.abs(v1x * v2y - v1y * v2x) / (l1 * l2);
+      const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+      // Nếu 3 điểm thẳng hàng cùng chiều -> gộp thành 1 đoạn thẳng liên tục
+      if (cross < 0.025 && dot > 0.95) continue;
+      out.push(b);
+    }
+    out.push(dedup[dedup.length - 1]);
+    return out;
+  }
+
+  mergePathWithNeighbors(pathId, tolMm = 250, recordHistory = false) {
+    const list = this.factory.paths || [];
+    const target = list.find(p => p.id === pathId);
+    if (!target || !Array.isArray(target.points) || target.points.length < 2) return 0;
+
+    target.points = this._simplifyCollinearPoints(target.points);
+    let mergedCount = 0;
+    let snapTaken = false;
+    let changed = true;
+
+    while (changed) {
+      changed = false;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const other = list[i];
+        if (!other || other.id === target.id || !Array.isArray(other.points) || other.points.length < 2) continue;
+        if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if (other.kind !== target.kind) continue;
+        if (target.kind === 'aisle_5s' && (other.flowDir || 'bi') !== (target.flowDir || 'bi') && (target.flowDir === 'forward' || other.flowDir === 'forward')) {
+          continue;
+        }
+
+        const tp = target.points;
+        const op = this._simplifyCollinearPoints(other.points);
+        const tStart = tp[0], tEnd = tp[tp.length - 1];
+        const oStart = op[0], oEnd = op[op.length - 1];
+
+        let joined = null;
+        if (Math.hypot(tEnd.x - oStart.x, tEnd.y - oStart.y) <= tolMm) {
+          joined = [...tp, ...op.slice(1)];
+        } else if (Math.hypot(oEnd.x - tStart.x, oEnd.y - tStart.y) <= tolMm) {
+          joined = [...op, ...tp.slice(1)];
+        } else if (target.kind !== 'aisle_5s' || (target.flowDir || 'bi') === 'bi') {
+          if (Math.hypot(tEnd.x - oEnd.x, tEnd.y - oEnd.y) <= tolMm) {
+            joined = [...tp, ...[...op].reverse().slice(1)];
+          } else if (Math.hypot(tStart.x - oStart.x, tStart.y - oStart.y) <= tolMm) {
+            joined = [...[...op].reverse(), ...tp.slice(1)];
+          }
+        }
+
+        // Trường hợp 2 đoạn tường / lối đi thẳng hàng đè / gối lên nhau
+        if (!joined && tp.length === 2 && op.length === 2) {
+          const ux = tp[1].x - tp[0].x, uy = tp[1].y - tp[0].y;
+          const uLen = Math.hypot(ux, uy) || 1;
+          const nx = ux / uLen, ny = uy / uLen;
+          const vx = op[1].x - op[0].x, vy = op[1].y - op[0].y;
+          const vLen = Math.hypot(vx, vy) || 1;
+          const parallel = Math.abs(nx * (vx / vLen) + ny * (vy / vLen));
+          if (parallel > 0.996) {
+            const perp0 = Math.abs((op[0].x - tp[0].x) * ny - (op[0].y - tp[0].y) * nx);
+            const perp1 = Math.abs((op[1].x - tp[0].x) * ny - (op[1].y - tp[0].y) * nx);
+            if (perp0 <= tolMm && perp1 <= tolMm) {
+              const pA0 = 0, pA1 = uLen;
+              const pB0 = (op[0].x - tp[0].x) * nx + (op[0].y - tp[0].y) * ny;
+              const pB1 = (op[1].x - tp[0].x) * nx + (op[1].y - tp[0].y) * ny;
+              const minB = Math.min(pB0, pB1), maxB = Math.max(pB0, pB1);
+              if (Math.max(pA0, minB) <= Math.min(pA1, maxB) + tolMm) {
+                const minP = Math.min(pA0, minB);
+                const maxP = Math.max(pA1, maxB);
+                joined = [
+                  { x: Math.round(tp[0].x + nx * minP), y: Math.round(tp[0].y + ny * minP) },
+                  { x: Math.round(tp[0].x + nx * maxP), y: Math.round(tp[0].y + ny * maxP) }
+                ];
+              }
+            }
+          }
+        }
+
+        if (joined) {
+          if (recordHistory && !snapTaken) {
+            this.snapshot();
+            snapTaken = true;
+          }
+          target.points = this._simplifyCollinearPoints(joined);
+          list.splice(i, 1);
+          mergedCount += 1;
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    if (mergedCount > 0) {
+      this.selectedPathId = target.id;
+      this.emit('geometry');
+    }
+    return mergedCount;
+  }
+
+  // ==================== KIỂM TRA TRẠNG THÁI SHOW / ISOLATE / LAYER ====================
+  isLayerVisible(layerId) {
+    const l = this.layers.find(x => x.id === layerId);
+    return l ? l.visible : true;
+  }
+
+  getPartDisplayState(part) {
+    if (!this.isLayerVisible(part.layer)) return 'hidden';
+    const lvMode = this.getLevelDisplayMode(part.levelId || 'lv-1');
+    if (lvMode === 'hidden') return 'hidden';
+
+    const zone = this.factory.zones.find(z => z.id === part.zoneId);
+    if (zone && zone.visible === false) return 'hidden';
+
+    const line = this.factory.lines.find(l => l.id === part.lineId);
+    if (line && line.visible === false) return 'hidden';
+
+    if (lvMode === 'ghost') return 'ghost';
+
+    if (!this.isolateTarget) {
+      return 'full';
+    }
+
+    const t = this.isolateTarget;
+    let match = false;
+    if (t.kind === 'zone') match = part.zoneId === t.id;
+    else if (t.kind === 'line') match = part.lineId === t.id;
+    else if (t.kind === 'level') match = (part.levelId || 'lv-1') === t.id;
+    else if (t.kind === 'part') match = part.id === t.id || this.selectedIds.has(part.id);
+
+    if (match) return 'full';
+    return this.xrayMode ? 'ghost' : 'hidden';
+  }
+
+  getPathDisplayState(path) {
+    if (!this.isLayerVisible(path.layer)) return 'hidden';
+    const lvMode = this.getLevelDisplayMode(path.levelId || 'lv-1');
+    if (lvMode === 'hidden') return 'hidden';
+    if (lvMode === 'ghost') return 'ghost';
+    if (!this.isolateTarget) return 'full';
+    if (this.isolateTarget.kind === 'zone' && path.zoneId === this.isolateTarget.id) return 'full';
+    if (this.isolateTarget.kind === 'level' && (path.levelId || 'lv-1') === this.isolateTarget.id) return 'full';
+    return this.xrayMode ? 'ghost' : 'hidden';
+  }
+
+  setIsolate(target) {
+    if (
+      target &&
+      this.isolateTarget &&
+      this.isolateTarget.kind === target.kind &&
+      this.isolateTarget.id === target.id
+    ) {
+      this.isolateTarget = null;
+    } else {
+      this.isolateTarget = target;
+    }
+    this.emit('visibility');
+  }
+
+  // ==================== THAO TÁC THÊM / SỬA / XÓA / NHÂN BẢN / XẾP CHỒNG PART ====================
+  syncRoutingFromOperators(force = false, targetLineKey = null) {
+    const forceKey = force ? (targetLineKey || 'ALL') : null;
+    this.factory.lineRoutings = buildLineRoutingsFromOperators(
+      this.factory.parts || [],
+      this.factory.lineRoutings || null,
+      this.factory.floorMarkings || [],
+      this.factory.routing || null,
+      forceKey
+    );
+    if (!force && this.factory.routing?.autoSync === false) return true;
+    const hasOps = (this.factory.parts || []).some(isOpPart);
+    if (!hasOps && !force) return true;
+    this.factory.routing = buildRoutingFromOperators(
+      this.factory.parts || [],
+      this.factory.routing,
+      this.factory.floorMarkings || []
+    );
+    return true;
+  }
+
+  nextSequentialFlowLabel(prefix = 'V') {
+    const upper = String(prefix || 'V').toUpperCase();
+    const used = new Set();
+    for (const p of (this.factory.parts || [])) {
+      const lbl = String(p.flowLabel || p.crowdCode || p.pinCode || '').trim().toUpperCase();
+      if (lbl) used.add(lbl);
+    }
+    let n = 1;
+    while (used.has(`${upper}${n}`)) n += 1;
+    return `${upper}${n}`;
+  }
+
+  syncCrowdRoutingFromScene(force = false) {
+    const prevCr = this.factory.crowdRouting ? ensureCrowdRoutingGraph(this.factory.crowdRouting) : null;
+    this.factory.crowdRouting = buildCrowdRoutingFromScene(this.factory, prevCr, force);
+    return true;
+  }
+
+  syncVehicleRoutingFromScene(force = false) {
+    const prevVr = ensureVehicleRoutingGraph(this.factory.vehicleRouting);
+    if (!force && prevVr.autoSync === false) {
+      this.factory.vehicleRouting = prevVr;
+      return false;
+    }
+    this.factory.vehicleRouting = buildVehicleRoutingFromScene(this.factory, prevVr, force);
+    return true;
+  }
+
+  getPart(id) {
+    return (this.factory.parts || []).find(p => p.id === id) || null;
+  }
+
+  addPart(tpl, overrides = {}) {
+    this.snapshot();
+    this.factory._partSeq = Math.max(Number(this.factory._partSeq || 0), (this.factory.parts || []).length) + 1;
+    const part = createPartFromTemplate(tpl, {
+      zoneId: this.activeZoneId,
+      lineId: this.activeLineId,
+      levelId: this.activeLevelId,
+      createdOrder: this.factory._partSeq,
+      ...overrides
+    });
+    if (isElevatorPart(part)) {
+      if (!String(part.flowLabel || '').trim()) {
+        part.flowLabel = this.nextSequentialFlowLabel('E');
+      }
+      part.cutsUpperSlab = true;
+      const evInfo = this.resolveElevatorLevels(part);
+      if (!part.targetLevelId && evInfo?.toLevel) {
+        part.targetLevelId = evInfo.toLevel.id;
+      }
+      if (!(Number(part.elevSpeedM_s) > 0)) {
+        part.elevSpeedM_s = Number(part.traits?.elevator?.speed_m_s || 0.9);
+      }
+      if (!(Number(part.elevDoorSec) > 0)) {
+        part.elevDoorSec = Number(part.traits?.elevator?.door_time_s || 1.0);
+      }
+    } else if (isVehicleCapablePart(part) && !String(part.flowLabel || '').trim()) {
+      part.flowLabel = this.nextSequentialFlowLabel('V');
+    } else if (isPalletLikePart(part) && !String(part.flowLabel || '').trim()) {
+      part.flowLabel = this.nextSequentialFlowLabel('P');
+    } else if (isCrowdGroupPart(part)) {
+      if (!String(part.crowdCode || '').trim()) {
+        part.crowdCode = String(part.flowLabel || '').trim() || this.nextSequentialFlowLabel('G');
+      }
+      part.flowLabel = part.crowdCode;
+      if (!(Number(part.crowdCount) > 0)) part.crowdCount = 8;
+      if (!(Number(part.crowdSpeedM_s) > 0)) part.crowdSpeedM_s = 1.15;
+      if (!(Number(part.crowdGapSec) > 0)) part.crowdGapSec = 0.85;
+      part.crowdLoop = Boolean(part.crowdLoop);
+    } else if (isWaypointPinPart(part)) {
+      if (!String(part.pinCode || '').trim()) {
+        part.pinCode = String(part.flowLabel || '').trim() || this.nextSequentialFlowLabel('M');
+      }
+      part.flowLabel = part.pinCode;
+      if (!(Number(part.pinRadiusM) > 0)) part.pinRadiusM = 1.5;
+      if (!(Number(part.pinDwellSec) > 0)) part.pinDwellSec = 2.5;
+    }
+    if (
+      isCycleTimeControllablePart(part) &&
+      overrides.manualCycleTime !== true &&
+      overrides.cycleTimeSec === undefined &&
+      overrides.testTimeSec === undefined
+    ) {
+      const lineUphInfo = getLineTargetUphAtPoint(
+        this.factory.floorMarkings || [],
+        part.x,
+        part.y,
+        part.levelId || this.activeLevelId,
+        this.factory.parts || []
+      );
+      if (lineUphInfo.taktSec) {
+        part.cycleTimeSec = lineUphInfo.taktSec;
+        if (isTestLikeMachinePart(part)) {
+          const hSec = Number(part.handlingTimeSec ?? 1.0);
+          part.testTimeSec = Math.max(0.4, Math.round(Math.max(0.4, lineUphInfo.taktSec - Math.min(hSec, lineUphInfo.taktSec * 0.35)) * 10) / 10);
+        }
+        part.manualCycleTime = false;
+      }
+    }
+    this.factory.parts.push(part);
+    this.selectedIds = new Set([part.id]);
+    this.selectedSlabId = null;
+    if (isOpPart(part)) this.syncRoutingFromOperators(false);
+    if (isVehicleCapablePart(part) || isPalletLikePart(part) || isElevatorPart(part)) {
+      this.syncVehicleRoutingFromScene(false);
+    }
+    if (isCrowdGroupPart(part) || isWaypointPinPart(part)) {
+      this.syncCrowdRoutingFromScene(false);
+    }
+    this.emit('geometry');
+    return part;
+  }
+
+  /**
+   * Thêm hàng loạt nhiều đối tượng cùng 1 lần Snapshot (VD: rải Nhiều OP dọc băng tải — 1 lần Undo là hoàn tác cả cụm!).
+   */
+  addPartsBatch(tpl, overridesList = []) {
+    if (!tpl || !Array.isArray(overridesList) || !overridesList.length) return [];
+    this.snapshot();
+    const created = [];
+    for (const overrides of overridesList) {
+      this.factory._partSeq = Math.max(Number(this.factory._partSeq || 0), (this.factory.parts || []).length) + 1;
+      const part = createPartFromTemplate(tpl, {
+        zoneId: this.activeZoneId,
+        lineId: this.activeLineId,
+        levelId: this.activeLevelId,
+        createdOrder: this.factory._partSeq,
+        ...overrides
+      });
+      if (
+        isCycleTimeControllablePart(part) &&
+        overrides.manualCycleTime !== true &&
+        overrides.cycleTimeSec === undefined &&
+        overrides.testTimeSec === undefined
+      ) {
+        const lineUphInfo = getLineTargetUphAtPoint(
+          this.factory.floorMarkings || [],
+          part.x,
+          part.y,
+          part.levelId || this.activeLevelId,
+          this.factory.parts || []
+        );
+        if (lineUphInfo.taktSec) {
+          part.cycleTimeSec = lineUphInfo.taktSec;
+          part.manualCycleTime = false;
+        }
+      }
+      this.factory.parts.push(part);
+      created.push(part);
+    }
+    this.selectedIds = new Set(created.map(p => p.id));
+    this.selectedSlabId = null;
+    if (created.some(isOpPart)) this.syncRoutingFromOperators(false);
+    if (created.some(p => isVehicleCapablePart(p) || isPalletLikePart(p))) {
+      this.syncVehicleRoutingFromScene(false);
+    }
+    this.emit('geometry');
+    return created;
+  }
+
+  /**
+   * Tìm toàn bộ các vật thể đang nằm đè lên trên basePart (Mặt bàn, Thái bản, Rãnh nhỏ, Pallet, Kệ, cọc nhiều tầng)
+   * để khi kéo Pallet / Bàn / Băng tải bên dưới đi thì toàn bộ khay, thùng liệu phía trên đi theo!
+   */
+  getStackedDescendants(basePart) {
+    const result = [];
+    const visited = new Set([basePart.id]);
+    const queue = [basePart];
+
+    while (queue.length) {
+      const curr = queue.shift();
+      const surfaces = getPartSupportSurfaces(curr);
+
+      for (const other of this.factory.parts) {
+        if (visited.has(other.id)) continue;
+        if ((other.levelId || 'lv-1') !== (basePart.levelId || 'lv-1')) continue;
+
+        let onCurr = (other.supportPartId === curr.id && (other.z || 0) > (curr.z || 0) + 20) ||
+          (other.seatPartId === curr.id);
+        if (!onCurr && surfaces.length) {
+          const { lx, lz } = worldToPartLocal2D(curr, other.x, other.y);
+          for (const sf of surfaces) {
+            if (sf.kind === 'seat') continue;
+            if (Math.abs((other.z || 0) - sf.topZ) <= 45) {
+              if (lx >= sf.lxMin - 30 && lx <= sf.lxMax + 30 && lz >= sf.lzMin - 30 && lz <= sf.lzMax + 30) {
+                onCurr = true;
+                break;
+              }
+            }
+          }
+        }
+        if (onCurr) {
+          visited.add(other.id);
+          result.push(other);
+          queue.push(other);
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Chồng thêm 1 bản sao lên thẳng đỉnh cọc đang chứa vật được chọn (1-click Stack +1).
+   * Nếu vật đang nằm trong khoang tầng dưới/giữa của Xe đẩy / Kệ nhiều tầng:
+   * - Còn khoảng hở chiều cao trong khoang -> chồng tiếp trong khoang đó.
+   * - Hết khoảng hở khoang -> tự nhảy sang tầng kế tiếp còn trống trên cùng Xe đẩy / Kệ!
+   */
+  stackOneOnSelected() {
+    const sel = this.getSelectedParts();
+    if (sel.length !== 1) return null;
+    const base = sel[0];
+
+    const parentSup = base.supportPartId
+      ? this.factory.parts.find(p => p.id === base.supportPartId)
+      : null;
+    // Tìm tổ tiên là Xe đẩy / Kệ nhiều tầng (nếu base đặt trực tiếp trên tầng hoặc chồng trên khay khác trong tầng)
+    let rackHost = null;
+    let curSup = parentSup;
+    let guard = 0;
+    while (curSup && guard < 8) {
+      const sfs = getPartSupportSurfaces(curSup);
+      if (sfs.filter(s => s.kind === 'rack_tier').length >= 2) {
+        rackHost = curSup;
+        break;
+      }
+      curSup = curSup.supportPartId ? this.factory.parts.find(p => p.id === curSup.supportPartId) : null;
+      guard += 1;
+    }
+
+    if (rackHost) {
+      const tiers = getPartSupportSurfaces(rackHost)
+        .filter(s => s.kind === 'rack_tier')
+        .sort((a, b) => a.topZ - b.topZ);
+      // Xác định khoang tầng hiện tại chứa base
+      let bayIdx = 0;
+      for (let i = 0; i < tiers.length; i++) {
+        if ((base.z || 0) >= tiers[i].topZ - 35) bayIdx = i;
+      }
+      const bay = tiers[bayIdx];
+      const bayCeil = bay.topZ + (bay.maxItemH || 950);
+
+      let highestInBay = base;
+      for (const p of this.factory.parts) {
+        if (p.id === rackHost.id) continue;
+        if ((p.levelId || 'lv-1') !== (base.levelId || 'lv-1')) continue;
+        if ((p.z || 0) < bay.topZ - 25 || (p.z || 0) >= bayCeil) continue;
+        if (Math.hypot(p.x - base.x, p.y - base.y) <= Math.min(base.l, base.w) * 0.38) {
+          if ((p.z || 0) + p.h > (highestInBay.z || 0) + highestInBay.h) {
+            highestInBay = p;
+          }
+        }
+      }
+
+      const nextStackZ = (highestInBay.z || 0) + highestInBay.h;
+      if (nextStackZ + base.h <= bayCeil) {
+        this.snapshot();
+        const copy = {
+          ...base,
+          id: uid('part'),
+          code: `${base.code.replace(/-S\d+$/, '')}-S${Math.round(nextStackZ / Math.max(1, base.h)) + 1}`,
+          z: nextStackZ,
+          supportPartId: highestInBay.id
+        };
+        this.factory.parts.push(copy);
+        this.selectedIds = new Set([copy.id]);
+        this.emit('geometry');
+        return copy;
+      }
+
+      // Khoang hiện tại đã kịch trần tầng trên -> tự tìm tầng kế tiếp còn trống tại cùng vị trí (x, y)
+      for (let step = 1; step < tiers.length; step++) {
+        const candTier = tiers[(bayIdx + step) % tiers.length];
+        if (base.h > (candTier.maxItemH || 950)) continue;
+        const tierCeil = candTier.topZ + (candTier.maxItemH || 950);
+        const occupied = this.factory.parts.some(p =>
+          p.id !== rackHost.id &&
+          (p.levelId || 'lv-1') === (base.levelId || 'lv-1') &&
+          (p.z || 0) >= candTier.topZ - 25 &&
+          (p.z || 0) < tierCeil &&
+          Math.hypot(p.x - base.x, p.y - base.y) <= Math.min(base.l, base.w) * 0.65
+        );
+        if (!occupied) {
+          this.snapshot();
+          const copy = {
+            ...base,
+            id: uid('part'),
+            code: `${base.code.replace(/-T\d+$/, '')}-T${candTier.tierIndex + 1}`,
+            z: candTier.topZ,
+            supportPartId: rackHost.id
+          };
+          this.factory.parts.push(copy);
+          this.selectedIds = new Set([copy.id]);
+          this.emit('geometry');
+          return copy;
+        }
+      }
+      return null;
+    }
+
+    // Mặc định (ngoài kệ nhiều tầng): tìm vật cao nhất cùng trục tâm (x, y), bỏ qua bàn/kệ đỡ bên dưới
+    let highest = base;
+    for (const p of this.factory.parts) {
+      if (p.id === base.supportPartId) continue;
+      if ((p.levelId || 'lv-1') !== (base.levelId || 'lv-1')) continue;
+      if (Math.hypot(p.x - base.x, p.y - base.y) <= Math.min(base.l, base.w) * 0.35) {
+        if ((p.z || 0) + p.h > (highest.z || 0) + highest.h) {
+          highest = p;
+        }
+      }
+    }
+    this.snapshot();
+    const copy = {
+      ...base,
+      id: uid('part'),
+      code: `${base.code.replace(/-S\d+$/, '')}-S${Math.round(((highest.z || 0) + highest.h) / Math.max(1, base.h)) + 1}`,
+      z: (highest.z || 0) + highest.h,
+      supportPartId: highest.id
+    };
+    this.factory.parts.push(copy);
+    this.selectedIds = new Set([copy.id]);
+    this.emit('geometry');
+    return copy;
+  }
+
+  updatePart(partId, patch, recordHistory = false) {
+    const p = this.factory.parts.find(x => x.id === partId);
+    if (!p) return;
+    if (recordHistory) this.snapshot();
+    const effectivePatch = { ...patch };
+    if (
+      ('cycleTimeSec' in effectivePatch || 'testTimeSec' in effectivePatch) &&
+      !('manualCycleTime' in effectivePatch) &&
+      isCycleTimeControllablePart(p)
+    ) {
+      effectivePatch.manualCycleTime = true;
+    }
+    Object.assign(p, effectivePatch);
+    if (
+      'flowStream' in patch ||
+      'testCode' in patch ||
+      (isOpPart(p) && ('opRole' in patch || 'stationCode' in patch || 'x' in patch || 'y' in patch))
+    ) {
+      this.syncRoutingFromOperators(false);
+    }
+    if (
+      isVehicleCapablePart(p) ||
+      isPalletLikePart(p) ||
+      isElevatorPart(p) ||
+      'flowLabel' in patch ||
+      'targetLevelId' in patch ||
+      'elevSpeedM_s' in patch ||
+      'elevDoorSec' in patch ||
+      'containerRole' in patch ||
+      'code' in patch ||
+      'name' in patch
+    ) {
+      this.syncVehicleRoutingFromScene(false);
+    }
+    if (
+      isCrowdGroupPart(p) ||
+      isWaypointPinPart(p) ||
+      'crowdCode' in patch ||
+      'pinCode' in patch ||
+      'crowdCount' in patch ||
+      'pinRadiusM' in patch ||
+      'pinDwellSec' in patch
+    ) {
+      this.syncCrowdRoutingFromScene(false);
+    }
+    this.emit('geometry');
+  }
+
+  deleteSelected() {
+    if (!this.selectedIds.size) return 0;
+    this.snapshot();
+    const removedIds = new Set(this.selectedIds);
+    const count = removedIds.size;
+    const deletedOp = this.factory.parts.some(p => removedIds.has(p.id) && isOpPart(p));
+    const deletedVehicleFlow = this.factory.parts.some(
+      p => removedIds.has(p.id) && (isVehicleCapablePart(p) || isPalletLikePart(p) || isElevatorPart(p) || Boolean(p.flowLabel))
+    );
+    const deletedCrowdFlow = this.factory.parts.some(
+      p => removedIds.has(p.id) && (isCrowdGroupPart(p) || isWaypointPinPart(p))
+    );
+    this.factory.parts = this.factory.parts.filter(p => !removedIds.has(p.id));
+    for (const p of this.factory.parts) {
+      if (p.linkedOpId && removedIds.has(p.linkedOpId)) delete p.linkedOpId;
+      if (p.supportPartId && removedIds.has(p.supportPartId)) delete p.supportPartId;
+    }
+    this.factory.paths = this.factory.paths.filter(pt => !removedIds.has(pt.id));
+    this.selectedIds.clear();
+    if (deletedOp) this.syncRoutingFromOperators(false);
+    if (deletedVehicleFlow) this.syncVehicleRoutingFromScene(false);
+    if (deletedCrowdFlow) this.syncCrowdRoutingFromScene(false);
+    this.emit('geometry');
+    return count;
+  }
+
+  duplicateSelected(offsetX = 1500, offsetY = 1500) {
+    const sel = this.getSelectedParts();
+    if (!sel.length) return [];
+    this.snapshot();
+    const newIds = [];
+    const idRemap = new Map();
+    const copies = [];
+    let copiedOp = false;
+    let copiedVehicleFlow = false;
+    let copiedCrowdFlow = false;
+    for (const p of sel) {
+      this.factory._partSeq = Math.max(Number(this.factory._partSeq || 0), (this.factory.parts || []).length) + 1;
+      const newId = uid('part');
+      idRemap.set(p.id, newId);
+      const copy = {
+        ...p,
+        accessories: p.accessories ? JSON.parse(JSON.stringify(p.accessories)) : undefined,
+        id: newId,
+        code: `${p.code}-C`,
+        createdOrder: this.factory._partSeq,
+        x: p.x + offsetX,
+        y: p.y + offsetY
+      };
+      if (isOpPart(copy)) copiedOp = true;
+      if (isVehicleCapablePart(copy) || isPalletLikePart(copy) || isElevatorPart(copy)) copiedVehicleFlow = true;
+      if (isCrowdGroupPart(copy) || isWaypointPinPart(copy)) copiedCrowdFlow = true;
+      copies.push(copy);
+      newIds.push(copy.id);
+    }
+    for (const copy of copies) {
+      if (copy.linkedOpId) {
+        // Nếu nhân bản cả cụm (OP + thùng) thì thùng mới link theo OP mới; nếu chỉ nhân bản lẻ thùng thì gỡ link cũ để không tranh thùng!
+        copy.linkedOpId = idRemap.get(copy.linkedOpId) || null;
+      }
+      if (copy.supportPartId) {
+        copy.supportPartId = idRemap.get(copy.supportPartId) || null;
+      }
+      if (isElevatorPart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('E');
+        copy.cutsUpperSlab = true;
+      } else if (isVehicleCapablePart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('V');
+      } else if (isPalletLikePart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('P');
+      } else if (isCrowdGroupPart(copy)) {
+        copy.crowdCode = this.nextSequentialFlowLabel('G');
+        copy.flowLabel = copy.crowdCode;
+      } else if (isWaypointPinPart(copy)) {
+        copy.pinCode = this.nextSequentialFlowLabel('M');
+        copy.flowLabel = copy.pinCode;
+      }
+      this.factory.parts.push(copy);
+    }
+    this.selectedIds = new Set(newIds);
+    if (copiedOp) this.syncRoutingFromOperators(false);
+    if (copiedVehicleFlow) this.syncVehicleRoutingFromScene(false);
+    if (copiedCrowdFlow) this.syncCrowdRoutingFromScene(false);
+    this.emit('geometry');
+    return newIds;
+  }
+
+  linearArraySelected(count, dir, stepMm) {
+    const sel = this.getSelectedParts();
+    if (!sel.length || count < 1) return 0;
+    this.snapshot();
+    const vx = dir === 'x+' ? 1 : dir === 'x-' ? -1 : 0;
+    const vy = dir === 'y+' ? 1 : dir === 'y-' ? -1 : 0;
+    const createdIds = [];
+
+    for (let i = 1; i <= count; i++) {
+      for (const p of sel) {
+        const clone = {
+          ...p,
+          accessories: p.accessories ? JSON.parse(JSON.stringify(p.accessories)) : undefined,
+          id: uid('part'),
+          code: `${p.code.replace(/-\d+$/, '')}-${i + 1}`,
+          x: p.x + vx * stepMm * i,
+          y: p.y + vy * stepMm * i
+        };
+        this.factory.parts.push(clone);
+        createdIds.push(clone.id);
+      }
+    }
+    this.selectedIds = new Set([...this.selectedIds, ...createdIds]);
+    this.emit('geometry');
+    return createdIds.length;
+  }
+
+  saveSelectionAsAssembly(name) {
+    const sel = this.getSelectedParts();
+    if (!sel.length) return null;
+    const cx = sel.reduce((s, p) => s + p.x, 0) / sel.length;
+    const cy = sel.reduce((s, p) => s + p.y, 0) / sel.length;
+    const asm = {
+      id: uid('asm'),
+      name,
+      items: sel.map(p => ({
+        ...p,
+        dx: Math.round(p.x - cx),
+        dy: Math.round(p.y - cy)
+      }))
+    };
+    this.factory.assemblies = this.factory.assemblies || [];
+    this.factory.assemblies.push(asm);
+    this.emit('change');
+    return asm;
+  }
+
+  placeAssembly(asm, worldX, worldY) {
+    this.snapshot();
+    const ids = [];
+    for (const item of asm.items) {
+      const p = {
+        ...item,
+        id: uid('part'),
+        zoneId: this.activeZoneId,
+        lineId: this.activeLineId,
+        x: Math.round(worldX + item.dx),
+        y: Math.round(worldY + item.dy)
+      };
+      delete p.dx;
+      delete p.dy;
+      this.factory.parts.push(p);
+      ids.push(p.id);
+    }
+    this.selectedIds = new Set(ids);
+    this.emit('geometry');
+    return ids;
+  }
+
+  selectOnly(id) {
+    this.selectedIds = id ? new Set([id]) : new Set();
+    this.selectedSlabId = null;
+    this.emit('selection');
+  }
+
+  getSelectedParts() {
+    return this.factory.parts.filter(p => this.selectedIds.has(p.id));
+  }
+}

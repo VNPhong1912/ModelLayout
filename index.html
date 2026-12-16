@@ -1,0 +1,1148 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="cream">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Layout Studio 3D</title>
+  <script>
+    try {
+      var _t = localStorage.getItem('fc_theme');
+      document.documentElement.setAttribute('data-theme', (_t === 'dark' || _t === 'cream') ? _t : 'cream');
+    } catch (_) {
+      document.documentElement.setAttribute('data-theme', 'cream');
+    }
+  </script>
+  <link rel="stylesheet" href="./css/game.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./js/lib/three.module.min.js",
+        "three/addons/": "./js/lib/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="stage" class="stage">
+    <canvas id="threeCanvas"></canvas>
+
+    <!-- Khung quét phóng to (Phím Z) & khung chọn nhiều đối tượng -->
+    <div id="zoomMarquee" class="zoom-marquee hidden"></div>
+    <div id="selMarquee" class="sel-marquee hidden"></div>
+    <div id="holdRipple" class="hold-ripple hidden"></div>
+    <div id="cadDimLayer" class="cad-dim-layer" aria-hidden="true"></div>
+
+    <!-- ĐẢO KÍNH MỜ TRUNG TÂM — CỤM CHÍNH (Thiết kế · Mô phỏng · Trình chiếu) LUÔN CĂN ĐÚNG GIỮA 50% MÀN HÌNH -->
+    <header id="dynamicIsland" class="dynamic-island glass-surface">
+      <div class="di-wing di-wing-left">
+        <div class="menu-anchor cp-proj-wrap">
+          <button id="btnProjectMenu" type="button" class="di-proj-btn" data-i18n-title="project" title="Dự án">
+            <i data-ico="cube" class="ico sm"></i>
+            <span id="btnName" data-i18n="project">Dự án</span>
+            <i data-ico="chevronDown" class="ico xs"></i>
+          </button>
+          <div id="projectMenuPop" class="hud-pop glass-surface hidden">
+            <button type="button" id="btnNewProject"><i data-ico="plus"></i> <span data-i18n="new_project">Dự án mới</span></button>
+            <button type="button" id="btnLoadSmartFactory"><i data-ico="spark"></i> <span data-i18n="smart_factory">Xưởng mẫu 3 chuyền</span></button>
+            <button type="button" id="btnLoadSimDemo"><i data-ico="workflow"></i> <span data-i18n="sample_line">Chuyền mẫu</span></button>
+            <button type="button" id="btnNameEdit"><i data-ico="pencil"></i> <span data-i18n="rename">Đổi tên</span></button>
+            <div class="pop-sep"></div>
+            <button type="button" id="btnOpenImport"><i data-ico="upload"></i> <span data-i18n="import_cad">Nhập CAD / 3D</span></button>
+            <button type="button" id="btnExport"><i data-ico="download"></i> <span data-i18n="export_dxf">Xuất DXF</span></button>
+            <a href="./cad.html"><i data-ico="ruler"></i> <span data-i18n="cad_editor">Trình sửa CAD</span></a>
+          </div>
+        </div>
+        <span class="di-divider"></span>
+        <div class="menu-anchor di-line-picker-wrap">
+          <button type="button" id="btnSimLineFilter" class="di-line-btn" data-i18n-title="all_lines" title="Tất cả chuyền">
+            <i data-ico="layers" class="ico xs"></i>
+            <span id="lblSimLineFilter" data-i18n="all_lines">Tất cả chuyền</span>
+            <i data-ico="chevronDown" class="ico xs"></i>
+          </button>
+          <div id="simLineFilterPop" class="hud-pop di-line-pop glass-surface hidden">
+            <input type="search" id="inpSimLineSearch" class="di-line-search" data-i18n-placeholder="search_line_ph" placeholder="Tìm chuyền…" />
+            <label class="di-line-chk all">
+              <input type="checkbox" id="chkSimLineAll" checked />
+              <span data-i18n="all_lines">Tất cả chuyền</span>
+            </label>
+            <div class="pop-sep"></div>
+            <div id="simLineChecklist" class="di-line-checklist"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Thanh trượt chuyển 3 chế độ: Thiết kế ⇄ Mô phỏng ⇄ Trình chiếu (Khóa cứng giữa màn hình) -->
+      <div class="mode-switch di-mode" id="modeSwitch">
+        <div class="mode-slider-thumb" id="modeSliderThumb"></div>
+        <button type="button" data-ws="furnish" class="active"><i data-ico="layout" class="ico sm"></i> <span data-i18n="design">Thiết kế</span></button>
+        <button type="button" data-ws="sim"><i data-ico="play" class="ico sm"></i> <span data-i18n="simulate">Mô phỏng</span></button>
+        <button type="button" data-ws="present"><i data-ico="eye" class="ico sm"></i> <span data-i18n="present">Trình chiếu</span></button>
+      </div>
+
+      <!-- Cánh phải: Chạy · Lưu trình · Control Panel -->
+      <div class="di-wing di-wing-right">
+        <div class="di-seg di-sim-quick">
+          <button type="button" id="btnSimPlay" class="di-play-btn" title="Space">
+            <i data-ico="play" class="ico sm"></i>
+            <span data-i18n="play">Chạy</span>
+            <em id="lblIslandSpeed" class="di-speed-tag">1×</em>
+          </button>
+        </div>
+
+        <span class="di-divider"></span>
+
+        <div class="di-seg">
+          <button type="button" id="btnSimRouting" class="di-pill-btn" data-i18n-title="flow" title="Lưu trình">
+            <i data-ico="workflow" class="ico sm"></i>
+            <span data-i18n="flow">Lưu trình</span>
+          </button>
+          <button type="button" id="btnLineResources" class="di-pill-btn accent-soft" data-i18n-title="control_panel" title="Control Panel (I)">
+            <i data-ico="sliders" class="ico sm"></i>
+            <span data-i18n="control_panel">Control Panel</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Dải điều khiển phụ Mô phỏng kính mờ -->
+    <div id="simBar" class="sim-sub-island glass-surface hidden">
+      <div class="sim-controls">
+        <button type="button" id="btnSimReset" class="sim-btn" data-i18n-title="reset" title="Đặt lại"><i data-ico="reset" class="ico sm"></i><span data-i18n="reset">Đặt lại</span></button>
+        <div class="sim-speed-drag">
+          <i data-ico="speed" class="ico sm"></i>
+          <input type="range" id="simSpeedSlider" min="0.5" max="4" step="0.5" value="1" />
+          <span id="lblSimSpeedVal" class="sim-speed-badge">1×</span>
+        </div>
+      </div>
+
+      <span class="di-divider sm"></span>
+
+      <div class="sim-kpis">
+        <span class="sim-kpi" id="simKpiTime"><i data-ico="clock" class="ico sm"></i> 0.0s</span>
+        <span class="sim-kpi" id="simKpiWip"><i data-ico="box" class="ico sm"></i> Đang chạy: 0</span>
+        <span class="sim-kpi ok" id="simKpiDone"><i data-ico="check" class="ico sm"></i> Thành phẩm: 0</span>
+        <span class="sim-kpi hidden" id="simKpiBypass"><i data-ico="alert" class="ico sm"></i> Rơi sàn: 0</span>
+        <span class="sim-kpi sim-extra" id="simKpiOp"><i data-ico="user" class="ico sm"></i> Nhân sự: 0</span>
+        <span class="sim-kpi sim-extra" id="simKpiThroughput"><i data-ico="speed" class="ico sm"></i> 0 /h</span>
+        <span class="sim-kpi sim-extra" id="simKpiLinks"><i data-ico="link" class="ico sm"></i> 0 liên kết</span>
+        <button type="button" id="btnSimMoreKpi" class="dock-fold-btn"><i data-ico="sliders" class="ico sm"></i><span data-i18n="more">Thêm</span></button>
+      </div>
+    </div>
+
+    <!-- THANH ICON KÍNH MỜ DỌC SIÊU MẢNH BÊN TRÁI (Gom gọn công cụ · Đã bỏ Undo/Redo/Zoom vì dùng phím tắt) -->
+    <nav id="leftRail" class="left-rail glass-surface" aria-label="Quick Tools">
+      <div class="menu-anchor">
+        <button id="btnLevelToggle" type="button" class="rail-btn rail-level-btn" data-i18n-title="levels" title="Tầng">
+          <i data-ico="layers"></i>
+          <span id="lblActiveLevel" class="rail-lv-tag">T1</span>
+        </button>
+        <aside class="level-bar rail-pop glass-surface hidden" id="levelBar">
+          <div id="levelList" class="level-list"></div>
+          <div id="levelInlineEdit" class="level-inline-edit hidden"></div>
+          <button type="button" id="btnAddLevel" class="level-act primary" data-i18n-title="lv_add_coaxial_title" title="Thêm tầng đồng trục"><i data-ico="plus"></i> <span data-i18n="add_level">Thêm tầng</span></button>
+        </aside>
+      </div>
+
+      <!-- Chuyển nhanh Giao diện Sáng Kem sữa ⇄ Tối Obsidian -->
+      <button class="rail-btn rail-theme-btn" id="btnThemeToggle" type="button" data-i18n-title="theme_toggle" title="Đổi giao diện Sáng / Tối">
+        <i data-ico="moon"></i>
+      </button>
+
+      <!-- Chọn nhanh 3 ngôn ngữ: Tiếng Việt / 中文 / English -->
+      <div class="menu-anchor">
+        <button class="rail-btn rail-lang-btn" id="btnLangToggle" type="button" data-i18n-title="language" title="Ngôn ngữ">
+          <span id="lblActiveLang">VI</span>
+        </button>
+        <div id="langMenuPop" class="hud-pop rail-pop lang-pop glass-surface hidden">
+          <button type="button" class="lang-item" data-lang-pick="vi"><b>VI</b><span>Tiếng Việt</span></button>
+          <button type="button" class="lang-item" data-lang-pick="zh"><b>中文</b><span>简体中文</span></button>
+          <button type="button" class="lang-item" data-lang-pick="en"><b>EN</b><span>English</span></button>
+        </div>
+      </div>
+
+      <div class="menu-anchor">
+        <button class="rail-btn" id="btnOptionsMenu" type="button" data-i18n-title="display_options" title="Tùy chọn hiển thị"><i data-ico="settings"></i></button>
+        <div id="optionsMenuPop" class="hud-pop rail-pop glass-surface hidden">
+          <button type="button" class="pop-toggle active" id="btnToggleViewCube"><i data-ico="cube"></i> <span data-i18n="view_cube">Khối góc nhìn 3D</span></button>
+          <button type="button" class="pop-toggle active" id="btnToggleFloatingLabels"><i data-ico="eye"></i> <span data-i18n="floating_labels">Nhãn nổi đối tượng</span></button>
+          <button type="button" class="pop-toggle active" id="btnGraphicsQuality"><i data-ico="spark"></i> <span data-i18n="graphics_studio">Đồ họa: Studio</span></button>
+          <button type="button" class="pop-toggle active" id="btnProductVisualStyle"><i data-ico="cpu"></i> <span data-i18n="prod_visual_psu">SP: Bo mạch nguồn</span></button>
+          <button type="button" class="pop-toggle" id="btnStudioSnapshot2K"><i data-ico="download"></i> <span data-i18n="studio_snapshot_2k">Chụp ảnh Studio 2K</span></button>
+          <button type="button" class="pop-toggle active" id="btnSmartAlign"><i data-ico="alignCenter"></i> <span data-i18n="smart_align">Căn thẳng tự động</span></button>
+          <button type="button" class="pop-toggle active" id="btnCutaway"><i data-ico="wall"></i> <span data-i18n="low_walls">Hạ thấp tường</span></button>
+          <button type="button" class="pop-toggle" id="btnToggleHideWalls"><i data-ico="eye"></i> <span data-i18n="hide_walls">Ẩn tường</span></button>
+          <button type="button" class="pop-toggle" id="btnTogglePorts"><i data-ico="link"></i> <span data-i18n="snap_ports">Điểm khớp nối</span></button>
+          <button type="button" class="pop-toggle" id="btnTogglePinnedTray"><i data-ico="layers"></i> <span data-i18n="pin_catalog">Ghim danh mục</span></button>
+          <div class="pop-sep"></div>
+          <div class="pop-sec-label" id="viewChipsLabel" data-i18n="zones">Khu vực</div>
+          <nav class="view-chips-pop" id="viewChips"></nav>
+        </div>
+      </div>
+    </nav>
+
+    <!-- KHỐI TỌA ĐỘ 3D VIEWCUBE TỐI GIẢN (Chỉ khối 3D nổi tự do · Bấm trực tiếp 6 mặt · Bật/tắt trong Cài đặt) -->
+    <div id="viewCubeWidget" class="view-cube-widget"></div>
+    <div id="fpsReticle" class="fps-reticle hidden" aria-hidden="true"></div>
+
+    <!-- THẺ THÔNG TIN NỔI 3D KHI RÊ CHUỘT TRÊN MẶT SÀN Ở CHẾ ĐỘ TÁCH TẦNG 3D -->
+    <div id="floorStackCallout" class="floor-stack-callout glass-surface hidden" aria-live="polite">
+      <div class="fsc-top">
+        <span class="fsc-tag" id="fscTag">TẦNG 2</span>
+        <span class="fsc-elev" id="fscElev">+4.5m</span>
+      </div>
+      <div class="fsc-title" id="fscTitle">Tầng 2</div>
+      <div class="fsc-stats" id="fscStats"></div>
+      <div class="fsc-cta" id="fscCta">Nhấp trực tiếp mặt sàn để vào tầng</div>
+    </div>
+
+    <!-- CHẾ ĐỘ TRÌNH CHIẾU: BẢNG DASHBOARD KPI CAO CẤP (C.T · UPH · YIELD), XEM CHỈ-ĐỌC & PLAYLIST CHUYỂN CHUYỀN -->
+    <aside id="presentLineCard" class="present-line-card glass-surface hidden">
+      <div class="plc-top-bar">
+        <span class="plc-status-pill" id="plcStatusPill">
+          <i class="plc-dot"></i>
+          <em id="lblPresStatus" data-i18n="pres_standby">SẴN SÀNG</em>
+        </span>
+        <span class="plc-clock-pill"><i data-ico="clock" class="ico xs"></i> <span id="plcTime">0.0s</span></span>
+      </div>
+
+      <div class="plc-title-row">
+        <span id="lblPresTrackIdx" class="plc-idx">1 / 1</span>
+        <strong id="lblPresLineName" class="plc-name">Toàn xưởng</strong>
+      </div>
+
+      <div class="plc-hero-grid">
+        <div class="plc-hero-tile ct">
+          <span class="plc-hero-lbl" data-i18n="pres_ct">C.T (Chu kỳ)</span>
+          <div class="plc-hero-val"><b id="plcCtVal">—</b><small>s</small></div>
+          <span class="plc-hero-sub" id="plcCtSub">—</span>
+        </div>
+        <div class="plc-hero-tile uph">
+          <span class="plc-hero-lbl" data-i18n="pres_uph">UPH (SP/giờ)</span>
+          <div class="plc-hero-val"><b id="plcUphVal">0</b><small>/h</small></div>
+          <span class="plc-hero-sub" id="plcUphSub">—</span>
+        </div>
+      </div>
+
+      <div class="plc-telemetry">
+        <div><small data-i18n="pres_conveyors">Băng tải</small><b id="plcConvM">0.0 m</b></div>
+        <div><small data-i18n="operators">Nhân sự</small><b id="plcOps">0</b></div>
+        <div><small>Input</small><b id="plcInput">0</b></div>
+        <div class="ok"><small>Output</small><b id="plcOutput">0</b></div>
+      </div>
+
+      <div class="plc-yield-wrap">
+        <div class="plc-yield-meta">
+          <span><em data-i18n="pres_yield">Tỉ lệ đạt</em>: <strong id="plcYieldPct">100%</strong></span>
+          <span class="plc-ng-tag">NG: <b id="plcNg">0</b></span>
+        </div>
+        <div class="plc-yield-track">
+          <div class="plc-yield-fill" id="plcYieldBar" style="width: 100%"></div>
+        </div>
+      </div>
+    </aside>
+
+    <aside id="presentInspectCard" class="present-inspect-card glass-surface hidden">
+      <div class="pic-head">
+        <strong id="lblPresInspectName">—</strong>
+        <button type="button" id="btnClosePresInspect" class="round-btn sm"><i data-ico="x"></i></button>
+      </div>
+      <div id="presInspectBody" class="pic-body"></div>
+    </aside>
+
+    <div id="presentDeck" class="present-deck glass-surface hidden">
+      <!-- Playlist Chuyền (Next / Prev như phát nhạc!) -->
+      <div class="pd-seg pd-playlist">
+        <button type="button" id="btnPresPrev" class="pd-icon-btn" data-i18n-title="pres_prev_line" title="Chuyền trước (←)">⏮</button>
+        <div class="menu-anchor pd-track-wrap">
+          <button type="button" id="btnPresLineMenu" class="pd-track-btn">
+            <em id="lblPresDeckIdx">1/1</em>
+            <span id="lblPresDeckName">Toàn xưởng</span>
+            <i data-ico="chevronDown" class="ico xs"></i>
+          </button>
+          <div id="presLinePop" class="hud-pop pd-line-pop glass-surface hidden"></div>
+        </div>
+        <button type="button" id="btnPresNext" class="pd-icon-btn" data-i18n-title="pres_next_line" title="Chuyền tiếp theo (→)">⏭</button>
+      </div>
+
+      <span class="di-divider sm"></span>
+
+      <!-- Điều khiển chạy mô phỏng -->
+      <div class="pd-seg">
+        <button type="button" id="btnPresPlay" class="pd-play-btn" title="Space">
+          <i data-ico="play" class="ico sm"></i>
+          <span data-i18n="play">Chạy</span>
+        </button>
+        <button type="button" id="btnPresSpeed" class="pd-chip" title="Speed">1×</button>
+      </div>
+
+      <span class="di-divider sm"></span>
+
+      <!-- Chế độ Camera Trình chiếu: Góc tĩnh / Bay dọc chuyền (đa góc mặt OP) / Đi bộ (có va chạm) / Bám theo -->
+      <div class="pd-seg pd-cam-group" id="presCamModes">
+        <button type="button" class="pd-chip active" data-pres-cam="free"><span data-i18n="pres_cam_free">Góc tĩnh</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="tour"><span data-i18n="pres_cam_tour">Bay dọc chuyền</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="walk"><span data-i18n="pres_cam_walk">Đi bộ</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="follow"><span data-i18n="pres_cam_follow">Bám theo</span></button>
+      </div>
+
+      <span class="di-divider sm"></span>
+
+      <!-- Tiện ích trình chiếu: Chỉ chuyền này / Nhãn nổi / Tự chuyển / Thẻ KPI / Chụp PNG / Toàn màn hình / Thoát -->
+      <div class="pd-seg">
+        <button type="button" id="btnPresSolo" class="pd-chip" data-i18n-title="pres_solo" title="Chỉ chuyền này"><span data-i18n="pres_solo">Chỉ chuyền này</span></button>
+        <button type="button" id="btnPresLabels" class="pd-chip active" data-i18n-title="pres_labels" title="Nhãn nổi"><span data-i18n="pres_labels">Nhãn nổi</span></button>
+        <button type="button" id="btnPresWalls" class="pd-chip active" data-i18n-title="hide_walls" title="Ẩn tường"><span data-i18n="hide_walls">Ẩn tường</span></button>
+        <button type="button" id="btnPresAutoNext" class="pd-chip" data-i18n-title="pres_auto_next" title="Tự chuyển"><span data-i18n="pres_auto_next">Tự chuyển</span></button>
+        <button type="button" id="btnPresToggleCard" class="pd-chip active" data-i18n-title="pres_kpi_card" title="Thẻ KPI"><span data-i18n="pres_kpi_card">Thẻ KPI</span></button>
+        <button type="button" id="btnPresSnapshot" class="pd-chip" data-i18n-title="pres_snapshot" title="Chụp PNG"><i data-ico="download" class="ico xs"></i> <span data-i18n="pres_snapshot">Chụp PNG</span></button>
+        <button type="button" id="btnPresFullscreen" class="pd-icon-btn" data-i18n-title="pres_fullscreen" title="Toàn màn hình">⛶</button>
+        <button type="button" id="btnPresExit" class="pd-exit-btn" title="Esc"><i data-ico="x" class="ico xs"></i> <span data-i18n="pres_exit">Thoát</span></button>
+      </div>
+    </div>
+
+    <!-- CONTROL PANEL TRUNG TÂM DẠNG VUÔNG (Thay thế Bảng tài nguyên + Báo cáo sản lượng · Hỗ trợ 100+ chuyền & Line Balance) -->
+    <aside id="lineResourceBoard" class="line-res-board glass-surface hidden" data-cp-modal="1">
+      <div class="lr-head cp-head">
+        <div class="lr-title-group">
+          <div class="lr-title"><i data-ico="sliders" class="ico sm"></i> <span id="lblLineResTitle" data-i18n="control_panel">Control Panel</span></div>
+          <div class="lr-sub" id="lblLineResSub" data-i18n="cp_sub_default">Line Balance · Chuyền · OP · Máy</div>
+        </div>
+        <div class="cp-line-picker-box">
+          <div class="menu-anchor">
+            <button type="button" id="btnCpLineSelect" class="cp-line-select-btn" data-i18n-title="cp_line_select_title" title="Chọn chuyền (hỗ trợ 100+ chuyền)">
+              <i data-ico="layers" class="ico xs"></i>
+              <span id="lblCpLineSelect" data-i18n="all_factory">Toàn xưởng</span>
+              <i data-ico="chevronDown" class="ico xs"></i>
+            </button>
+            <div id="cpLineSelectPop" class="hud-pop cp-line-pop glass-surface hidden">
+              <input type="search" id="inpCpLineSearch" class="di-line-search" data-i18n-placeholder="search_line_100_ph" placeholder="Tìm chuyền (100+)…" />
+              <div id="lineResTabs" class="cp-line-list"></div>
+            </div>
+          </div>
+        </div>
+        <div class="lr-head-acts">
+          <button type="button" id="btnCopyLineResources" class="lr-act-btn" title="Copy"><i data-ico="copy" class="ico sm"></i></button>
+          <button type="button" id="btnExportLineCsv" class="lr-act-btn" title="CSV"><i data-ico="download" class="ico sm"></i></button>
+          <button type="button" id="btnCloseLineResources" class="lr-act-btn close" title="Esc"><i data-ico="x" class="ico sm"></i></button>
+        </div>
+      </div>
+
+      <div class="cp-workbench">
+        <div class="cp-main">
+          <div id="lineResHero" class="cp-kpi-strip"></div>
+          <div id="lineResBody" class="cp-body"></div>
+        </div>
+
+        <!-- Cột Tab Danh mục bên phải — cho phép thu gọn chỉ còn icon cực gọn -->
+        <nav id="cpTabRail" class="cp-tab-rail" aria-label="Control Panel Categories">
+          <button type="button" id="btnCpToggleRail" class="cp-rail-toggle" data-i18n-title="cp_toggle_rail_title" title="Thu gọn / Mở rộng danh mục">
+            <i data-ico="chevronRight" class="ico xs"></i>
+          </button>
+          <button type="button" class="cp-rail-tab active" data-cp-tab="balance" data-i18n-title="cp_tab_balance_title" title="Cân bằng chuyền (Line Balance)">
+            <i data-ico="chart" class="ico sm"></i>
+            <span class="cp-tab-lbl" data-i18n="tab_balance">Cân bằng</span>
+            <em class="cp-tab-badge" id="cpBadgeBalance">—</em>
+          </button>
+          <button type="button" class="cp-rail-tab" data-cp-tab="conveyor" data-i18n-title="cp_tab_conveyor_title" title="Chuyền &amp; Băng tải">
+            <i data-ico="ruler" class="ico sm"></i>
+            <span class="cp-tab-lbl" data-i18n="tab_conveyor">Chuyền</span>
+            <em class="cp-tab-badge" id="cpBadgeConveyor">0m</em>
+          </button>
+          <button type="button" class="cp-rail-tab" data-cp-tab="op" data-i18n-title="cp_tab_op_title" title="Nhân sự OP &amp; C.T">
+            <i data-ico="user" class="ico sm"></i>
+            <span class="cp-tab-lbl" data-i18n="tab_op">OP</span>
+            <em class="cp-tab-badge" id="cpBadgeOp">0</em>
+          </button>
+          <button type="button" class="cp-rail-tab" data-cp-tab="machine" data-i18n-title="cp_tab_machine_title" title="Máy móc &amp; Thiết bị">
+            <i data-ico="cpu" class="ico sm"></i>
+            <span class="cp-tab-lbl" data-i18n="tab_machine">Máy</span>
+            <em class="cp-tab-badge" id="cpBadgeMachine">0</em>
+          </button>
+          <button type="button" class="cp-rail-tab" data-cp-tab="logistics" data-i18n-title="cp_tab_logistics_title" title="Xe vận chuyển, Pallet &amp; Kho">
+            <i data-ico="box" class="ico sm"></i>
+            <span class="cp-tab-lbl" data-i18n="tab_logistics">Xe &amp; Kho</span>
+            <em class="cp-tab-badge" id="cpBadgeLogistics">0</em>
+          </button>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- Gợi ý nhỏ thanh thoát dưới đáy màn hình -->
+    <div id="hudBottomHint" class="hud-bottom-hint glass-surface">
+      <span data-i18n="hint_catalog">Chuột phải: Danh mục</span>
+      <span class="hbh-dot"></span>
+      <span data-i18n="hint_dblclick_edit">Nhấp đúp Sàn/Vạch: Sửa</span>
+      <span class="hbh-dot"></span>
+      <span data-i18n="hint_space">Space: Chạy / Dừng</span>
+    </div>
+
+    <!-- Modal vẽ Lưu trình Flowchart -->
+    <aside id="routingBoard" class="routing-board hidden"></aside>
+
+    <!-- Thanh điều chỉnh nhanh khi đang đặt đối tượng Nhiều OP (Hàng loạt) -->
+    <div id="batchOpHud" class="batch-op-hud glass-surface hidden">
+      <span class="boh-title"><i data-ico="user" class="ico sm"></i> <span data-i18n="batch_op_name">Nhiều OP</span></span>
+      <label class="boh-field">
+        <span data-i18n="cp_col_qty">SL</span>
+        <input type="number" id="inpBatchOpCount" min="2" max="30" step="1" value="4" />
+      </label>
+      <label class="boh-field">
+        <span data-i18n="op_role_lbl">Vai trò</span>
+        <select id="selBatchOpRole">
+          <option value="station" data-i18n="role_station_auto">Công đoạn (A+1)</option>
+          <option value="test">Test (T+1)</option>
+          <option value="input" data-i18n="role_input">Input</option>
+          <option value="output" data-i18n="role_output">Output</option>
+        </select>
+      </label>
+      <label class="boh-field">
+        <span data-i18n="batch_step_lbl">Bước</span>
+        <input type="number" id="inpBatchOpStepM" min="0" max="6" step="0.1" value="0" data-i18n-title="batch_step_tip" title="0 = Tự căn đều tới hết băng tải" />
+        <small data-i18n="batch_step_unit">m (0=Đều)</small>
+      </label>
+      <button type="button" id="btnCancelBatchOp" class="round-btn sm" title="Esc"><i data-ico="x"></i></button>
+    </div>
+
+    <!-- Popup Gọn 2 Tầng (Hỗ trợ chọn 1 hoặc Nhiều đối tượng + Kéo ngang nhãn để chỉnh số) -->
+    <div id="selToolbar" class="sel-toolbar hidden">
+      <div class="sel-head-row">
+        <div class="sel-title" id="selTitle"></div>
+        <button type="button" id="btnSelExpand" class="sel-expand-btn" data-i18n-title="details" title="Chi tiết">
+          <i data-ico="sliders" class="ico sm"></i> <span data-i18n="details">Chi tiết</span>
+        </button>
+      </div>
+
+      <div id="selContractInfo" class="sel-contract-info hidden"></div>
+
+      <!-- Thanh Thao tác Hàng loạt khi chọn nhiều đối tượng -->
+      <div id="selMultiBar" class="sel-multi-bar hidden">
+        <div class="multi-top-row">
+          <span id="lblMultiCount" class="multi-badge">2</span>
+          <div class="multi-align-grp">
+            <button type="button" id="btnAlignLeft" title="Align Left (X)"><i data-ico="alignLeft"></i></button>
+            <button type="button" id="btnAlignCenter" title="Align Center (X)"><i data-ico="alignCenter"></i></button>
+            <button type="button" id="btnAlignY" title="Align Row (Y)"><i data-ico="alignRight"></i></button>
+            <button type="button" id="btnDistributeX" title="Distribute"><i data-ico="distribute"></i></button>
+          </div>
+        </div>
+        <div id="multiSpanRow" class="multi-span-row hidden">
+          <span id="lblMultiSpan" class="multi-span-pill">Σ 0.00m</span>
+          <button type="button" id="btnMultiSpawnReturn" class="sel-smart-btn" data-i18n-title="sel_btn_under_ret_tip" title="Tạo băng tải hồi Jig dưới gầm khớp đúng tổng chiều dài cụm đã chọn">⚡ <span data-i18n="sel_btn_under_ret">Hồi gầm</span></button>
+          <button type="button" id="btnMultiSpawnUpper" class="sel-smart-btn" data-i18n-title="sel_btn_aux_upper_tip" title="Tạo băng tải phụ tầng trên (+11cm) khớp cụm đã chọn">⬆ <span data-i18n="sel_btn_aux_upper">Phụ Trên</span></button>
+          <button type="button" id="btnMultiSpawnLower" class="sel-smart-btn" data-i18n-title="sel_btn_aux_lower_tip" title="Tạo băng tải phụ dưới gầm (-11cm) khớp cụm đã chọn">⬇ <span data-i18n="sel_btn_aux_lower">Phụ Dưới</span></button>
+        </div>
+        <div id="multiBatchEdit" class="multi-batch-row hidden">
+          <span id="lblBatchField" data-i18n="sel_batch_ct">Chu kỳ (s):</span>
+          <input type="number" id="inpBatchVal" step="0.2" min="0.1" />
+          <button type="button" id="btnApplyBatch" data-i18n="apply_all">Áp dụng</button>
+        </div>
+        <div class="sel-actions compact">
+          <button type="button" id="btnMultiRotate"><i data-ico="rotate"></i><span data-i18n="rotate">Xoay</span></button>
+          <button type="button" id="btnMultiCopy"><i data-ico="copy"></i><span data-i18n="duplicate">Nhân bản</span></button>
+          <button type="button" id="btnMultiDelete" class="danger"><i data-ico="trash"></i><span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+
+      <!-- Các hàng thuộc tính đơn (Tầng 1 luôn hiện, Tầng 2 .sel-adv chỉ hiện khi bấm Chi tiết) -->
+      <div id="selSingleBody">
+        <div id="selStretchRow" class="sel-stretch-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpQuickLenM" data-scrub-step="0.2" data-i18n="length">Dài</span>
+          <input type="number" id="inpQuickLenM" step="0.1" min="0.45" />
+          <span>m</span>
+          <button type="button" data-stretch="-500">-0.5</button>
+          <button type="button" data-stretch="500">+0.5</button>
+          <button type="button" id="btnMatchUpperChain" class="sel-smart-btn" data-i18n-title="sel_btn_match_chain_tip" title="Tự khớp tổng chiều dài toàn bộ chuỗi băng tải + lò hàn + máy bên trên">📏 <span data-i18n="sel_btn_match_chain">Khớp tuyến</span></button>
+          <button type="button" id="btnSpawnUpperDeck" class="sel-smart-btn" data-i18n-title="sel_btn_upper_deck" title="Tạo băng tải nằm tầng trên (hoặc hạ xuống sàn)">⬆ <span data-i18n="sel_btn_upper_deck">Phụ Trên/Dưới</span></button>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpQuickWidM" data-scrub-step="0.05" data-i18n="width">Rộng</span>
+          <input type="number" id="inpQuickWidM" class="sel-adv" step="0.05" min="0.28" />
+          <span class="sel-adv">m</span>
+          <button type="button" class="sel-adv" data-stretch="1000">+1m</button>
+        </div>
+
+        <div id="selDimRow" class="sel-dim-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpDimLM" data-scrub-step="0.05" data-i18n="length">Dài</span>
+          <input type="number" id="inpDimLM" step="0.05" min="0.05" max="15" />
+          <span>m</span>
+          <span class="scrub-lbl" data-scrub-target="inpDimWM" data-scrub-step="0.05" data-i18n="width">Rộng</span>
+          <input type="number" id="inpDimWM" step="0.05" min="0.05" max="15" />
+          <span>m</span>
+          <span id="wrapDimH" class="dim-h-wrap hidden">
+            <span class="scrub-lbl" data-scrub-target="inpDimHM" data-scrub-step="0.02" data-i18n="height">Cao</span>
+            <input type="number" id="inpDimHM" step="0.02" min="0.02" max="5" />
+            <span>m</span>
+          </span>
+        </div>
+
+        <div id="selCurveRow" class="sel-curve-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpCurveAngleDeg" data-scrub-step="15" data-i18n="angle">Góc</span>
+          <input type="number" id="inpCurveAngleDeg" step="15" min="30" max="180" style="width:54px;" />
+          <span>°</span>
+          <span class="scrub-lbl" data-scrub-target="inpCurveRadiusM" data-scrub-step="0.1" data-i18n="radius">Bán kính</span>
+          <input type="number" id="inpCurveRadiusM" step="0.1" min="0.45" max="2.5" style="width:54px;" />
+          <span>m</span>
+          <div class="curve-quick-btns">
+            <button type="button" data-curve-angle="45">45°</button>
+            <button type="button" data-curve-angle="90">90°</button>
+            <button type="button" data-curve-angle="135">135°</button>
+            <button type="button" data-curve-angle="180">180°</button>
+          </div>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpCurveBeltW" data-scrub-step="0.05" data-i18n="width">Rộng</span>
+          <input type="number" id="inpCurveBeltW" class="sel-adv" step="0.05" min="0.3" max="1.2" style="width:54px;" />
+          <span class="sel-adv">m</span>
+        </div>
+
+        <div id="selSemiAutoRow" class="sel-semiauto-row hidden">
+          <button type="button" id="btnToggleSemiAuto" data-i18n="semi_auto">Bán tự động</button>
+          <select id="selMachineOpLink">
+            <option value="" data-i18n="no_operator">— Chưa gán OP —</option>
+          </select>
+          <span id="lblMachineOpStatus" class="op-flow-pill" data-i18n="waiting">Đang chờ</span>
+        </div>
+
+        <div id="selSpeedRow" class="sel-speed-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpConvPitchSec" data-scrub-step="0.2"><i data-ico="clock" class="ico sm"></i> <span data-i18n="pitch">Nhịp ô</span></span>
+          <input type="number" id="inpConvPitchSec" step="0.5" min="0.2" max="120" />
+          <span data-i18n="sec_per_slot">s/ô</span>
+          <button type="button" class="sel-adv" data-pitch-delta="-0.5">-0.5</button>
+          <button type="button" class="sel-adv" data-pitch-delta="0.5">+0.5</button>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpConvPitchCm" data-scrub-step="5" data-i18n="slot">Ô</span>
+          <input type="number" id="inpConvPitchCm" class="sel-adv" step="5" min="10" max="200" />
+          <span class="sel-adv">cm</span>
+          <span id="lblConvSpeedInfo" class="speed-mpm">0.15 m/s</span>
+        </div>
+
+        <div id="selOpRow" class="sel-op-row hidden">
+          <select id="selOpRole">
+            <option value="input" data-i18n="role_input">Cấp phôi</option>
+            <option value="station" data-i18n="role_station">Thao tác</option>
+            <option value="test" data-i18n="role_test">Kiểm tra</option>
+            <option value="output" data-i18n="role_output">Đóng gói ra</option>
+            <option value="packing" data-i18n="role_packing">Xếp Pallet</option>
+          </select>
+          <input type="text" id="inpOpStation" maxlength="24" placeholder="A1" />
+          <span data-i18n="stream">Luồng</span>
+          <input type="text" id="inpOpStream" maxlength="16" data-i18n-placeholder="stream_ph" placeholder="Tự động" style="width:66px;" />
+          <span class="scrub-lbl" data-scrub-target="inpOpCt" data-scrub-step="0.2" data-i18n="cycle">Chu kỳ</span>
+          <input type="number" id="inpOpCt" step="0.2" min="0.2" max="120" />
+          <span>s</span>
+          <span id="lblOpFlow" class="op-flow-pill">A0 → A1</span>
+          <button type="button" id="btnOpenRoutingFromOp" data-i18n-title="flow" title="Lưu trình"><i data-ico="workflow" class="ico sm"></i></button>
+
+          <span class="scrub-lbl" data-scrub-target="inpOpEff" data-scrub-step="5" data-i18n="efficiency">Hiệu suất</span>
+          <input type="number" id="inpOpEff" step="5" min="10" max="200" value="100" />
+          <span>%</span>
+          <span class="scrub-lbl" data-scrub-target="inpOpFail" data-scrub-step="1" data-i18n="fail_rate">Tỉ lệ lỗi</span>
+          <input type="number" id="inpOpFail" step="1" min="0" max="100" value="0" />
+          <span>%</span>
+
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpOpPickTime" data-scrub-step="0.1" data-i18n="pick_time">Lấy</span>
+          <input type="number" id="inpOpPickTime" class="sel-adv" step="0.1" min="0.1" max="60" />
+          <span class="sel-adv">s</span>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpOpPlaceTime" data-scrub-step="0.1" data-i18n="place_time">Đặt</span>
+          <input type="number" id="inpOpPlaceTime" class="sel-adv" step="0.1" min="0.1" max="60" />
+          <span class="sel-adv">s</span>
+          <button type="button" id="btnOpSeatToggle"><i data-ico="user" class="ico sm"></i> <span data-i18n="sit_stand">Ngồi</span></button>
+          <button type="button" id="btnOpUseJig" class="sel-adv hidden"><i data-ico="wrench" class="ico sm"></i> Jig: Off</button>
+          <button type="button" id="btnOpReleaseJig" class="sel-adv hidden"><i data-ico="wrench" class="ico sm"></i> Jig</button>
+        </div>
+
+        <div id="selInputRow" class="sel-input-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpAutoInputSec" data-scrub-step="0.5" data-i18n="feed_cycle">Nhịp cấp</span>
+          <input type="number" id="inpAutoInputSec" step="0.5" min="0.4" max="120" />
+          <span>s</span>
+          <span data-i18n="stream">Luồng</span>
+          <input type="text" id="inpAutoInputStream" maxlength="16" data-i18n-placeholder="stream_ph" placeholder="Tự động" style="width:66px;" />
+          <button type="button" id="btnAutoUseJig"><i data-ico="wrench" class="ico sm"></i> Jig</button>
+        </div>
+
+        <div id="selContainerRow" class="sel-container-row hidden">
+          <span data-i18n="label">Nhãn</span>
+          <input type="text" id="inpContainerFlowLabel" maxlength="16" placeholder="P1" style="width:62px;" />
+          <select id="selContainerKind" class="sel-adv">
+            <option value="auto" data-i18n="cnt_auto">Tự động</option>
+            <option value="input" data-i18n="cnt_input">Cấp vào</option>
+            <option value="output" data-i18n="cnt_output">Thành phẩm</option>
+            <option value="product" data-i18n="cnt_product">Bán thành phẩm</option>
+            <option value="jig" data-i18n="cnt_jig">Khay Jig</option>
+          </select>
+          <span class="scrub-lbl" data-scrub-target="inpContainerCap" data-scrub-step="1" data-i18n="capacity">Sức chứa</span>
+          <input type="number" id="inpContainerCap" step="1" min="1" max="9999" />
+          <span data-i18n="pcs">sp</span>
+          <span id="lblContainerFill" class="op-flow-pill">0 / 8</span>
+          <button type="button" id="btnResetContainerFill" data-i18n-title="reset" title="Đặt lại"><i data-ico="refresh" class="ico sm"></i></button>
+        </div>
+
+        <div id="selVehicleRow" class="sel-vehicle-row hidden">
+          <select id="selVehMode">
+            <option value="auto_flow" data-i18n="veh_auto_flow">Tự tìm đường 5S</option>
+            <option value="manual" data-i18n="veh_manual">Tuyến vẽ tay</option>
+          </select>
+          <input type="text" id="inpVehFlowLabel" maxlength="16" placeholder="V1" style="width:52px;" />
+          <span class="scrub-lbl" data-scrub-target="inpVehSpeed" data-scrub-step="0.1" data-i18n="speed">Tốc độ</span>
+          <input type="number" id="inpVehSpeed" step="0.1" min="0.2" max="8" style="width:56px;" />
+          <span>m/s</span>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpVehLoadSec" data-scrub-step="0.2" data-i18n="lift_time">Nâng hạ</span>
+          <input type="number" id="inpVehLoadSec" class="sel-adv" step="0.2" min="0.4" max="60" style="width:52px;" />
+          <span class="sel-adv">s</span>
+          <button type="button" id="btnOpenVehFlowFromSel" data-i18n-title="flow" title="Lưu trình"><i data-ico="workflow" class="ico sm"></i></button>
+        </div>
+
+        <div id="selElevatorRow" class="sel-vehicle-row hidden">
+          <span data-i18n="elev_code">Mã thang</span>
+          <input type="text" id="inpElevFlowLabel" maxlength="16" placeholder="E1" style="width:54px;" />
+          <span data-i18n="elev_connect_to">Nối tới tầng</span>
+          <select id="selElevTargetLevel"></select>
+          <button type="button" id="btnElevAddUpperLevel" class="sel-smart-btn hidden" data-i18n="elev_add_upper_btn">+ Tạo Tầng trên</button>
+          <span class="scrub-lbl" data-scrub-target="inpElevSpeed" data-scrub-step="0.1" data-i18n="elev_speed">Tốc độ nâng</span>
+          <input type="number" id="inpElevSpeed" step="0.1" min="0.2" max="4.0" value="0.9" style="width:54px;" />
+          <span>m/s</span>
+          <span class="scrub-lbl" data-scrub-target="inpElevDoorSec" data-scrub-step="0.1" data-i18n="elev_door_delay">Trễ cửa</span>
+          <input type="number" id="inpElevDoorSec" step="0.1" min="0.2" max="30.0" value="1.0" style="width:52px;" />
+          <span>s</span>
+          <button type="button" id="btnOpenVehFlowFromElev" data-i18n-title="flow" title="Lưu trình"><i data-ico="workflow" class="ico sm"></i></button>
+        </div>
+
+        <div id="selCrowdRow" class="sel-vehicle-row hidden">
+          <span data-i18n="code">Mã</span>
+          <input type="text" id="inpCrowdCode" maxlength="16" placeholder="G1" style="width:52px;" />
+          <span class="scrub-lbl" data-scrub-target="inpCrowdCount" data-scrub-step="1" data-i18n="crowd_count">Số người</span>
+          <input type="number" id="inpCrowdCount" step="1" min="1" max="120" value="8" style="width:56px;" />
+          <span class="scrub-lbl" data-scrub-target="inpCrowdSpeed" data-scrub-step="0.05" data-i18n="crowd_speed">Tốc độ đi</span>
+          <input type="number" id="inpCrowdSpeed" step="0.05" min="0.3" max="3.5" value="1.15" style="width:56px;" />
+          <span>m/s</span>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpCrowdGap" data-scrub-step="0.1" data-i18n="crowd_gap">Giãn cách</span>
+          <input type="number" id="inpCrowdGap" class="sel-adv" step="0.1" min="0.15" max="15" value="0.85" style="width:52px;" />
+          <span class="sel-adv">s</span>
+          <button type="button" id="btnCrowdLoop" class="sel-smart-btn" data-i18n="crowd_loop">Lặp vòng</button>
+          <button type="button" id="btnPlacePinFromCrowd" class="sel-smart-btn" data-i18n="rt_add_pin">+ Đặt Ghim Định Vị</button>
+          <button type="button" id="btnOpenCrowdFlowFromSel" data-i18n-title="crowd_flow_btn" title="Lưu trình đoàn"><i data-ico="workflow" class="ico sm"></i> <span data-i18n="crowd_flow_btn">Lưu trình đoàn</span></button>
+        </div>
+
+        <div id="selPinRow" class="sel-vehicle-row hidden">
+          <span data-i18n="pin_code">Mã ghim</span>
+          <input type="text" id="inpPinCode" maxlength="16" placeholder="M1" style="width:52px;" />
+          <span class="scrub-lbl" data-scrub-target="inpPinRadius" data-scrub-step="0.1" data-i18n="pin_radius">Phạm vi</span>
+          <input type="number" id="inpPinRadius" step="0.1" min="0.4" max="15" value="1.5" style="width:58px;" />
+          <span>m</span>
+          <span class="scrub-lbl" data-scrub-target="inpPinDwell" data-scrub-step="0.5" data-i18n="pin_dwell">Dừng chờ</span>
+          <input type="number" id="inpPinDwell" step="0.5" min="0.2" max="300" value="2.5" style="width:56px;" />
+          <span>s</span>
+          <button type="button" id="btnPlaceNextPin" class="sel-smart-btn" data-i18n="rt_add_pin">+ Đặt Ghim Định Vị</button>
+          <button type="button" id="btnOpenCrowdFlowFromPin" data-i18n-title="crowd_flow_btn" title="Lưu trình đoàn"><i data-ico="workflow" class="ico sm"></i> <span data-i18n="crowd_flow_btn">Lưu trình đoàn</span></button>
+        </div>
+
+        <div id="selTestRow" class="sel-test-row hidden">
+          <select id="selMachineMode" data-i18n-title="sel_machine_mode_tip" title="Chế độ hoạt động máy (Tự động / Trên chuyền / Ngoài chuyền)">
+            <option value="auto" data-i18n="mch_mode_auto">Tự động</option>
+            <option value="inline" data-i18n="mch_mode_inline">Trên chuyền (Inline)</option>
+            <option value="offline" data-i18n="mch_mode_offline">Ngoài chuyền (Offline)</option>
+          </select>
+          <span data-i18n="code">Mã</span>
+          <input type="text" id="inpTestCode" maxlength="24" placeholder="T1 / A1" />
+          <span id="lblTestPair" class="op-flow-pill test" data-i18n="unassigned">Chưa ghép OP</span>
+          <span class="scrub-lbl" data-scrub-target="inpTestEff" data-scrub-step="5" data-i18n="efficiency">Hiệu suất</span>
+          <input type="number" id="inpTestEff" step="5" min="10" max="200" value="100" />
+          <span>%</span>
+          <span class="scrub-lbl" data-scrub-target="inpTestFail" data-scrub-step="1" data-i18n="fail_rate">Tỉ lệ lỗi</span>
+          <input type="number" id="inpTestFail" step="1" min="0" max="100" value="0" />
+          <span>%</span>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpTestHandling" data-scrub-step="0.1" data-i18n="handling">Thao tác</span>
+          <input type="number" id="inpTestHandling" class="sel-adv" step="0.1" min="0.2" max="60" />
+          <span class="sel-adv">s</span>
+          <span class="sel-adv scrub-lbl" data-scrub-target="inpTestTime" data-scrub-step="0.5" data-i18n="test_time">Chu kỳ máy</span>
+          <input type="number" id="inpTestTime" class="sel-adv" step="0.5" min="0.4" max="300" />
+          <span class="sel-adv">s</span>
+          <button type="button" id="btnGlueTankQuick" class="hidden"><i data-ico="sliders" class="ico sm"></i> <span data-i18n="acc_glue_tanks">Bình bơm keo (4 bình trắng)</span></button>
+        </div>
+
+        <div id="selRoofLabelRow" class="sel-roof-row hidden">
+          <span data-i18n="roof_label">Tên nóc</span>
+          <input type="text" id="inpRoofLabel" maxlength="40" data-i18n-placeholder="roof_label_ph" placeholder="Tên máy…" />
+          <input type="number" id="inpRoofLabelRot" step="15" min="0" max="359" value="0" style="width:54px;" />
+          <span>°</span>
+          <button type="button" id="btnRotRoofLabel" data-i18n-title="rotate_text" title="Xoay chữ +90°"><i data-ico="rotate" class="ico sm"></i></button>
+          <button type="button" id="btnClearRoofLabel" class="hidden" title="Clear"><i data-ico="x" class="ico sm"></i></button>
+        </div>
+
+        <!-- 4 nút hay dùng nhất hiện trước; nút ít dùng nằm trong .sel-adv -->
+        <div class="sel-actions">
+          <button data-act="rotate" title="R"><i data-ico="rotate"></i><span data-i18n="rotate">Xoay</span></button>
+          <button data-act="copy" title="Ctrl+D"><i data-ico="copy"></i><span data-i18n="duplicate">Nhân bản</span></button>
+          <button data-act="accessories" id="btnAccessories"><i data-ico="sliders"></i><span data-i18n="accessories">Phụ kiện</span></button>
+          <button data-act="cycle_tier" id="btnCycleTier" class="hidden" title="T"><i data-ico="layers"></i><span data-i18n="tier">Tầng đặt</span></button>
+          <button data-act="stack" id="btnStackUp" class="sel-adv"><i data-ico="stack"></i><span data-i18n="stack">Xếp chồng</span></button>
+          <button data-act="stopper" id="btnToggleSelStopper" class="hidden"><i data-ico="stopper"></i><span data-i18n="stopper">Chặn phôi</span></button>
+          <button data-act="lifter_mode" id="btnToggleLifterMode" class="hidden"><i data-ico="layers"></i><span data-i18n="lifter">Nâng/Hạ</span></button>
+          <button data-act="veh_route" id="btnEditVehPath" class="hidden"><i data-ico="route"></i><span data-i18n="route">Tuyến xe</span></button>
+          <button data-act="veh_route_clear" id="btnClearVehPath" class="sel-adv hidden"><i data-ico="x"></i><span data-i18n="clear">Xóa tuyến</span></button>
+          <button data-act="size" class="sel-adv"><i data-ico="ruler"></i><span data-i18n="size">Kích thước</span></button>
+          <button data-act="elev" class="sel-adv"><i data-ico="move"></i><span data-i18n="elevation">Cao độ</span></button>
+          <button data-act="rename" class="sel-adv"><i data-ico="pencil"></i><span data-i18n="rename">Đổi tên</span></button>
+          <button data-act="delete" class="danger" title="Delete"><i data-ico="trash"></i><span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bảng phụ kiện & thuộc tính chuột phải -->
+    <aside id="accPanel" class="acc-panel hidden">
+      <div class="acc-head">
+        <div class="acc-head-info">
+          <div class="acc-title"><i data-ico="sliders"></i> <span id="accTitleText" data-i18n="accessories">Phụ kiện</span></div>
+          <div class="acc-sub hidden" id="accSubText"></div>
+        </div>
+        <div class="acc-head-acts">
+          <div id="accQuickPresets" class="acc-quick">
+            <button type="button" data-acc-preset="bare" data-i18n="acc_bare">Trơn</button>
+            <button type="button" data-acc-preset="left1" data-i18n="acc_1side">1 mặt</button>
+            <button type="button" data-acc-preset="both2" data-i18n="acc_2sides">2 mặt</button>
+          </div>
+          <button type="button" id="btnSaveAccPreset" class="round-btn sm acc-save-ico" data-i18n-title="acc_save_preset" title="Lưu mẫu vào thư viện">
+            <i data-ico="download"></i>
+          </button>
+          <button type="button" class="round-btn sm" id="btnCloseAcc"><i data-ico="x"></i></button>
+        </div>
+      </div>
+      <div id="accRows" class="acc-rows"></div>
+    </aside>
+
+    <div id="placeHint" class="place-hint hidden"></div>
+
+    <!-- Thanh gọn nổi nhẹ khi ĐANG VẼ (sau khi bấm nút Vẽ và thu gọn bảng Mặt bằng) -->
+    <div id="drawActivePill" class="draw-active-pill glass-surface hidden">
+      <i data-ico="grid" class="ico sm"></i>
+      <span id="lblDrawActiveText">Đang vẽ…</span>
+      <button type="button" id="btnStopDrawTool" class="draw-done-btn"><i data-ico="check" class="ico xs"></i> <span data-i18n="btn_done_draw">Xong (Esc)</span></button>
+    </div>
+
+    <!-- Popup Sửa Mặt bằng gọn gần con trỏ — CHỈ MỞ KHI NHẤP ĐÚP CHUỘT TRÁI LÊN SÀN / TƯỜNG / VẠCH 5S -->
+    <aside id="archEditPop" class="arch-edit-pop glass-surface hidden">
+      <div class="arch-edit-head">
+        <div class="build-head-title">
+          <i data-ico="sliders" class="ico sm"></i>
+          <span id="lblArchEditTitle" data-i18n="edit_slab_title">Sửa Tấm Sàn</span>
+        </div>
+        <button type="button" id="btnCloseArchEdit" class="round-btn sm" title="Esc"><i data-ico="x"></i></button>
+      </div>
+
+      <!-- Chi tiết Sửa Tấm Sàn -->
+      <div id="archEditSlab" class="arch-edit-body hidden">
+        <div class="ae-row">
+          <select id="selEditFloorSurface"></select>
+          <input type="color" id="inpEditFloorColor" value="#cbd5e1" class="floor-color-inp" />
+        </div>
+        <div id="editTileSizeWrap" class="ae-row">
+          <span class="ae-lbl" data-i18n="tile">Ô gạch</span>
+          <input type="number" id="inpEditTileW" value="60" min="5" step="5" style="width:54px;" />
+          <span>×</span>
+          <input type="number" id="inpEditTileL" value="60" min="5" step="5" style="width:54px;" />
+          <span>cm</span>
+        </div>
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="size">Kích thước</span>
+          <input type="number" id="inpEditSlabWM" value="6" min="0.5" step="0.5" style="width:58px;" />
+          <span>×</span>
+          <input type="number" id="inpEditSlabDM" value="4" min="0.5" step="0.5" style="width:58px;" />
+          <span>m</span>
+        </div>
+        <div class="ae-row">
+          <input type="text" id="inpEditSlabText" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+          <button type="button" id="btnRotEditSlabText" class="btool-sub" data-i18n-title="rotate_text" title="Xoay chữ +90°"><i data-ico="rotate"></i></button>
+        </div>
+        <div class="ae-actions">
+          <button type="button" id="btnMergeEditSlab" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnDeleteEditSlab" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+
+      <!-- Chi tiết Sửa Ô Vạch 5S -->
+      <div id="archEditMarking" class="arch-edit-body hidden">
+        <div id="editFiveSSwatches" class="fives-swatches"></div>
+        <div class="ae-row">
+          <select id="selEdit5sType"></select>
+        </div>
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="line_code">Mã chuyền / Ô</span>
+          <input type="text" id="inpEdit5sLabel" maxlength="28" data-i18n-placeholder="line_code_ph" placeholder="VD: L1-ASM" />
+        </div>
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="target_uph">UPH chuyền</span>
+          <input type="number" id="inpEdit5sTargetUph" min="0" max="10000" step="10" placeholder="VD: 180" style="width:74px;" />
+          <span id="lblEdit5sTakt" class="ae-takt-pill">Takt: —</span>
+        </div>
+        <div class="ae-row">
+          <input type="text" id="inpEdit5sText" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+          <button type="button" id="btnRotEdit5sText" class="btool-sub" data-i18n-title="rotate_text" title="Xoay chữ +90°"><i data-ico="rotate"></i></button>
+        </div>
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="size">Kích thước</span>
+          <input type="number" id="inpEdit5sWM" value="2.4" min="0.25" step="0.1" style="width:58px;" />
+          <span>×</span>
+          <input type="number" id="inpEdit5sDM" value="1.8" min="0.25" step="0.1" style="width:58px;" />
+          <span>m</span>
+        </div>
+        <div class="ae-actions">
+          <button type="button" id="btnMergeEdit5s" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnDeleteEdit5s" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+
+      <!-- Chi tiết Sửa Lối đi Vàng -->
+      <div id="archEditAisle" class="arch-edit-body hidden">
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="aisle_dir">Chiều di chuyển</span>
+          <select id="selEditAisleDir">
+            <option value="bi" data-i18n="two_way">2 chiều</option>
+            <option value="forward" data-i18n="one_way">1 chiều</option>
+          </select>
+        </div>
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="width">Rộng</span>
+          <input type="number" id="inpEditAisleWidthM" value="1.5" min="0.6" max="8" step="0.1" style="width:64px;" />
+          <span>m</span>
+        </div>
+        <div class="ae-row">
+          <input type="text" id="inpEditAisleText" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+          <button type="button" id="btnRotEditAisleText" class="btool-sub" data-i18n-title="rotate_text" title="Xoay chữ +90°"><i data-ico="rotate"></i></button>
+        </div>
+        <div class="ae-actions">
+          <button type="button" id="btnMergeEditAisle" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnDeleteEditAisle" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+
+      <!-- Chi tiết Sửa Tường -->
+      <div id="archEditWall" class="arch-edit-body hidden">
+        <div class="ae-row">
+          <span class="ae-lbl" data-i18n="wall_height">Cao tường</span>
+          <input type="number" id="inpEditWallHeightM" value="3.6" min="0.5" max="15" step="0.1" style="width:68px;" />
+          <span>m</span>
+        </div>
+        <div class="ae-actions">
+          <button type="button" id="btnMergeEditWall" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnDeleteEditWall" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- DANH MỤC CHUỘT PHẢI (2 Tab gọn gàng: Thiết bị & Mặt bằng tích hợp sẵn Sàn + Vạch 5S!) -->
+    <footer class="tray hidden" id="tray">
+      <div id="trayDragHandle" class="tray-drag-handle" data-i18n-title="tray_drag_tip" title="Drag to move · Double-click to center">
+        <i data-ico="grip" class="ico sm"></i>
+        <span class="drag-pill"></span>
+      </div>
+      <div class="tray-header">
+        <div class="tray-tabs" id="trayTabs"></div>
+        <div class="tray-tools">
+          <div class="tray-search-wrap" id="traySearchWrap">
+            <i data-ico="search" class="ico sm"></i>
+            <input id="traySearch" type="search" class="tray-search" data-i18n-placeholder="search_equipment" placeholder="Tìm thiết bị…" />
+          </div>
+          <button id="btnTrayImport" type="button" class="import-btn" data-i18n-title="import_cad" title="Nhập CAD / 3D"><i data-ico="plus"></i></button>
+          <button id="btnToggleTray" type="button" class="tray-collapse-btn"><i data-ico="chevronDown"></i> <span data-i18n="collapse">Thu gọn</span></button>
+          <button type="button" class="round-btn sm hidden" id="btnCloseTrayContext" title="Esc"><i data-ico="x"></i></button>
+        </div>
+      </div>
+
+      <!-- Nội dung Tab Thiết bị -->
+      <div class="tray-body-split" id="trayEquipSplit">
+        <div id="groupFilterRow" class="group-filter-row hidden"></div>
+        <div class="tray-items" id="trayItems"></div>
+      </div>
+
+      <!-- Nội dung Tab Mặt bằng (CHỈ GỒM 2 MỤC: Sàn & Vạch 5S — Chọn cấu hình trước, bấm Vẽ mới thu gọn bảng để vẽ!) -->
+      <div id="trayLayoutPane" class="tray-layout-pane hidden">
+        <nav class="layout-nav-list" id="layoutNavList">
+          <button type="button" class="bnav-btn active" data-lcat="floor"><i data-ico="partSlab" class="ico sm"></i><span data-i18n="layout_floor">Sàn</span></button>
+          <button type="button" class="bnav-btn" data-lcat="marking"><i data-ico="grid" class="ico sm"></i><span data-i18n="layout_marking">Vạch 5S</span></button>
+        </nav>
+
+        <div class="layout-detail-pane">
+          <!-- Cấu hình Vẽ Sàn / Tường -->
+          <div id="layoutFloorPane" class="layout-cfg-pane">
+            <div class="layout-toggle-row">
+              <button type="button" id="btnOptDrawFloor" class="layout-opt-btn toggle-on" aria-pressed="true">
+                <i data-ico="partSlab" class="ico sm"></i>
+                <span data-i18n="opt_draw_floor">Vẽ sàn</span>
+              </button>
+              <button type="button" id="btnOptDrawWall" class="layout-opt-btn" aria-pressed="false">
+                <i data-ico="partWall" class="ico sm"></i>
+                <span data-i18n="opt_draw_wall">Vẽ tường</span>
+              </button>
+            </div>
+
+            <div id="layoutFloorOpts" class="layout-fields-grid">
+              <div class="lf-field">
+                <label data-i18n="surface">Mặt sàn</label>
+                <select id="selFloorSurface"></select>
+              </div>
+              <div id="tileSizeWrap" class="lf-field lf-inline">
+                <label data-i18n="tile">Ô gạch</label>
+                <div class="lf-pair">
+                  <input type="number" id="inpTileW" value="60" min="5" step="5" />
+                  <span>×</span>
+                  <input type="number" id="inpTileL" value="60" min="5" step="5" />
+                  <span>cm</span>
+                </div>
+              </div>
+              <div class="lf-field lf-color">
+                <label data-i18n="color">Màu</label>
+                <input type="color" id="inpFloorColor" value="#cbd5e1" class="floor-color-inp" />
+              </div>
+              <div class="lf-field lf-wide">
+                <label data-i18n="floor_text">Chữ mặt sàn</label>
+                <input type="text" id="inpSlabFloorLabel" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+              </div>
+            </div>
+
+            <div id="layoutWallOpts" class="layout-fields-grid hidden">
+              <div class="lf-field lf-inline">
+                <label data-i18n="wall_height">Cao tường</label>
+                <div class="lf-pair">
+                  <input type="number" id="inpWallHeightM" value="3.6" min="0.5" max="15" step="0.1" style="width:68px;" />
+                  <span>m</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="layout-action-row">
+              <button type="button" id="btnStartLayoutDraw" class="layout-draw-cta">
+                <i data-ico="pencil" class="ico sm"></i>
+                <span data-i18n="btn_draw">Vẽ</span>
+              </button>
+              <button type="button" id="btnTypeSlabSize" class="btool-sub">
+                <i data-ico="ruler"></i> <span data-i18n="custom_size">Nhập kích thước</span>
+              </button>
+            </div>
+            <div class="layout-edit-tip" data-i18n="dblclick_edit_tip">Mẹo: Nhấp đúp chuột trái trực tiếp lên Sàn, Tường hoặc Vạch 5S để sửa</div>
+          </div>
+
+          <!-- Cấu hình Vẽ Vạch 5S / Lối đi Vàng -->
+          <div id="layoutMarkingPane" class="layout-cfg-pane hidden">
+            <div class="layout-toggle-row">
+              <button type="button" id="btnOptMarkZone" class="layout-opt-btn toggle-on" aria-pressed="true">
+                <i data-ico="grid" class="ico sm"></i>
+                <span data-i18n="opt_mark_zone">Ô vạch 5S</span>
+              </button>
+              <button type="button" id="btnOptMarkAisle" class="layout-opt-btn" aria-pressed="false">
+                <i data-ico="route" class="ico sm"></i>
+                <span data-i18n="opt_mark_aisle">Lối đi Vàng</span>
+              </button>
+            </div>
+
+            <div id="layoutZoneOpts" class="layout-fields-grid">
+              <div class="lf-field lf-full">
+                <div id="fiveSSwatches" class="fives-swatches"></div>
+              </div>
+              <div class="lf-field lf-wide">
+                <label data-i18n="marking_type">Loại vạch 5S</label>
+                <select id="sel5sType"></select>
+              </div>
+              <div class="lf-field">
+                <label data-i18n="line_code">Mã chuyền / Ô</label>
+                <input type="text" id="inp5sLabel" maxlength="28" data-i18n-placeholder="line_code_ph" placeholder="VD: L1-ASM" />
+              </div>
+              <div class="lf-field lf-inline">
+                <label data-i18n="target_uph">UPH chuyền</label>
+                <div class="lf-pair">
+                  <input type="number" id="inp5sTargetUph" min="0" max="10000" step="10" placeholder="180" style="width:70px;" />
+                  <span id="lbl5sTakt" class="ae-takt-pill">Takt: —</span>
+                </div>
+              </div>
+              <div class="lf-field lf-wide">
+                <label data-i18n="floor_text">Chữ mặt sàn</label>
+                <input type="text" id="inp5sFloorLabel" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+              </div>
+            </div>
+
+            <div id="layoutAisleOpts" class="layout-fields-grid hidden">
+              <div class="lf-field">
+                <label data-i18n="aisle_dir">Chiều di chuyển</label>
+                <select id="selAisleDir">
+                  <option value="bi" data-i18n="two_way">2 chiều</option>
+                  <option value="forward" data-i18n="one_way">1 chiều</option>
+                </select>
+              </div>
+              <div class="lf-field lf-inline">
+                <label data-i18n="width">Rộng</label>
+                <div class="lf-pair">
+                  <input type="number" id="inpAisleWidthM" value="1.5" min="0.6" max="8" step="0.1" style="width:66px;" />
+                  <span>m</span>
+                </div>
+              </div>
+              <div class="lf-field lf-wide">
+                <label data-i18n="floor_text">Chữ mặt sàn</label>
+                <input type="text" id="inpAisleFloorLabel" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
+              </div>
+            </div>
+
+            <div class="layout-action-row">
+              <button type="button" id="btnStartMarkingDraw" class="layout-draw-cta">
+                <i data-ico="pencil" class="ico sm"></i>
+                <span data-i18n="btn_draw">Vẽ</span>
+              </button>
+              <button type="button" id="btnType5sSize" class="btool-sub">
+                <i data-ico="ruler"></i> <span data-i18n="custom_size">Nhập kích thước</span>
+              </button>
+            </div>
+            <div class="layout-edit-tip" data-i18n="dblclick_edit_tip">Mẹo: Nhấp đúp chuột trái trực tiếp lên Sàn, Tường hoặc Vạch 5S để sửa</div>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <div id="fileDropOverlay" class="drop-overlay hidden">
+      <div class="drop-box">
+        <i data-ico="upload" class="ico xl"></i>
+        <div style="font-size:18px; font-weight:700;" data-i18n="drop_cad_title">Thả file CAD / 3D vào đây</div>
+        <div style="color:var(--muted); font-size:13.5px;">DXF, DWG, STEP, GLB, OBJ, STL</div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="engineMsg" class="engine-msg" data-i18n="loading_3d">Đang tải không gian 3D…</div>
+  </div>
+
+  <!-- MODAL 1: NHẬP PART ĐA ĐỊNH DẠNG -->
+  <input
+    type="file"
+    id="inpImportPartFile"
+    accept=".dxf,.dwg,.step,.stp,.iges,.igs,.glb,.gltf,.obj,.stl"
+    class="hidden"
+  />
+
+  <div id="modalImportPart" class="gmodal-backdrop hidden">
+    <div class="gmodal">
+      <div class="gmodal-head">
+        <div>
+          <h3 data-i18n="import_part_title">Nhập Part 2D / 3D</h3>
+          <div id="impStatus" class="imp-status" data-i18n="import_choose_file">Chọn file 2D hoặc 3D</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="pill-btn ghost" type="button" onclick="document.getElementById('inpImportPartFile').click()"><i data-ico="upload"></i> <span data-i18n="change_file">Đổi file</span></button>
+          <button class="round-btn" id="impBtnClose" type="button"><i data-ico="x"></i></button>
+        </div>
+      </div>
+
+      <div class="imp-body">
+        <div class="imp-preview-col">
+          <div class="imp-canvas-box">
+            <canvas id="impPreviewCanvas"></canvas>
+            <button id="impBtnRotX" type="button" class="imp-rot-btn hidden" data-i18n-title="imp_rot_tip" title="Xoay đứng model 90°">
+              <i data-ico="rotate"></i> <span data-i18n="imp_rot_stand">Dựng đứng 90°</span>
+            </button>
+          </div>
+          <div class="imp-hint" data-i18n="imp_preview_hint">Kéo chuột ngang trên hình để xoay xem trước 3D</div>
+        </div>
+
+        <div class="imp-form-col">
+          <div class="gfield-row">
+            <div class="gfield" style="flex:2;">
+              <label data-i18n="imp_lbl_name">Tên Part hiển thị</label>
+              <input type="text" id="impName" data-i18n-placeholder="imp_ph_name" placeholder="VD: Bàn họp 2m4, Máy phay CNC…" />
+            </div>
+            <div class="gfield" style="flex:1;">
+              <label data-i18n="imp_lbl_domain">Lĩnh vực (Nhóm)</label>
+              <select id="impDomain"></select>
+            </div>
+          </div>
+
+          <div id="imp2dRow" class="imp-2d-box hidden">
+            <div class="gfield-row">
+              <div class="gfield" style="flex:2;">
+                <label data-i18n="imp_lbl_block">Chọn Block trong bản vẽ</label>
+                <select id="impDxfBlock"></select>
+              </div>
+              <div class="gfield" style="flex:1;">
+                <label data-i18n="imp_lbl_unit">Đơn vị bản vẽ gốc</label>
+                <select id="impDxfUnit">
+                  <option value="1" data-i18n="imp_unit_mm">Milimet (mm)</option>
+                  <option value="10" data-i18n="imp_unit_cm">Centimet (cm)</option>
+                  <option value="1000" data-i18n="imp_unit_m">Mét (m)</option>
+                  <option value="25.4" data-i18n="imp_unit_in">Inch (in)</option>
+                </select>
+              </div>
+            </div>
+            <div class="gfield-row">
+              <div class="gfield">
+                <label data-i18n="imp_lbl_extrude">Chiều cao đùn khối 3D (mm)</label>
+                <input type="number" id="impExtrudeH" value="750" step="50" min="30" />
+              </div>
+              <div class="gfield">
+                <label data-i18n="imp_lbl_color">Màu khối 3D</label>
+                <input type="color" id="impColor" value="#38bdf8" style="height:36px; padding:3px;" />
+              </div>
+            </div>
+          </div>
+
+          <div class="gfield-row">
+            <div class="gfield">
+              <label data-i18n="imp_lbl_l">Dài L (mm)</label>
+              <input type="number" id="impL" value="1200" step="50" min="20" />
+            </div>
+            <div class="gfield">
+              <label data-i18n="imp_lbl_w">Rộng W (mm)</label>
+              <input type="number" id="impW" value="800" step="50" min="20" />
+            </div>
+            <div class="gfield">
+              <label data-i18n="imp_lbl_h">Cao H (mm)</label>
+              <input type="number" id="impH" value="750" step="50" min="20" />
+            </div>
+          </div>
+
+          <div class="gfield-row">
+            <div class="gfield">
+              <label data-i18n="imp_lbl_mount">Kiểu lắp đặt</label>
+              <select id="impMount"></select>
+            </div>
+            <div class="gfield">
+              <label data-i18n="imp_lbl_elev">Cao độ đặt Z (mm)</label>
+              <input type="number" id="impElevation" value="0" step="100" />
+            </div>
+          </div>
+
+          <div class="gfield-row">
+            <div class="gfield">
+              <label data-i18n="imp_lbl_cat">Nhóm phụ (VD: Bàn, Ghế, Van…)</label>
+              <input type="text" id="impCategory" data-i18n-placeholder="imp_ph_cat" placeholder="Chung" />
+            </div>
+            <div class="gfield">
+              <label data-i18n="imp_lbl_tags">Từ khóa tìm kiếm (phẩy)</label>
+              <input type="text" id="impTags" placeholder="bench, cnc, rack" />
+            </div>
+          </div>
+
+          <div class="gfield-row" style="align-items:center;">
+            <div class="gfield">
+              <label data-i18n="imp_lbl_license">Nguồn / Giấy phép ghi chú</label>
+              <input type="text" id="impLicense" value="Internal" />
+            </div>
+            <label class="imp-check">
+              <input type="checkbox" id="impHasPorts" />
+              <span data-i18n="imp_has_ports">Có khớp nối đầu-cuối (băng tải, ống, máng cáp)</span>
+            </label>
+          </div>
+
+          <div class="gmodal-foot">
+            <button type="button" class="pill-btn" id="impBtnSave"><i data-ico="check"></i> <span data-i18n="save_use_now">Lưu &amp; Dùng ngay</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: TẠO DỰ ÁN MỚI -->
+  <div id="modalNewProject" class="gmodal-backdrop hidden">
+    <div class="gmodal" style="max-width:760px;">
+      <div class="gmodal-head">
+        <div>
+          <h3 data-i18n="new_project">Dự án mới</h3>
+        </div>
+        <button class="round-btn" id="btnCloseNewProj" type="button"><i data-ico="x"></i></button>
+      </div>
+      <div id="projectTplGrid" class="tpl-grid"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/game/game.js"></script>
+</body>
+</html>

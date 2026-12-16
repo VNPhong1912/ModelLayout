@@ -1,0 +1,28 @@
+{
+  "asset_id": "MCH_PALLETIZER_01",
+  "group_id": 6,
+  "display_name": "Robot 6 trục xếp Pallet (Palletizer)",
+  "mesh_url": "./assets/glb/MCH_PALLETIZER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.18,
+      2.198,
+      1.39
+    ],
+    "color": "#f97316"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.7,
+    "left": 0.7,
+    "right": 0.7
+  },
+  "movable_nodes": [],
+  "traits": {
+    "processor": {
+      "cycle_time_s": 5.5
+    }
+  },
+  "name": "Robot 6 trục xếp Pallet (Palletizer)"
+}

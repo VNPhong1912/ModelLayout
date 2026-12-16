@@ -1,0 +1,24 @@
+{
+  "asset_id": "LGC_AGV_CHARGER_01",
+  "group_id": 9,
+  "display_name": "Trạm sạc tự động AGV / AMR",
+  "mesh_url": "./assets/glb/LGC_AGV_CHARGER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.58,
+      0.876,
+      0.465
+    ],
+    "color": "#0ea5e9"
+  },
+  "clearance_m": {
+    "front": 1.2,
+    "back": 0.15,
+    "left": 0.25,
+    "right": 0.25
+  },
+  "movable_nodes": [],
+  "traits": {},
+  "name": "Trạm sạc tự động AGV / AMR"
+}

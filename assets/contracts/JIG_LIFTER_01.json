@@ -1,0 +1,129 @@
+{
+  "asset_id": "JIG_LIFTER_01",
+  "name": "Bàn nâng hạ hồi Jig (0.25m ↔ 0.80m)",
+  "group_id": 4,
+  "mesh_url": "./assets/glb/JIG_LIFTER_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.0,
+      0.85,
+      0.8
+    ],
+    "color": "#f97316"
+  },
+  "clearance_m": {
+    "front": 0.4,
+    "back": 0.4,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [
+    "lifter_platform"
+  ],
+  "mass_kg": 115.0,
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_upper",
+        "type": "inlet",
+        "pos_m": [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_upper",
+        "type": "outlet",
+        "pos_m": [
+          0.5,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "in_lower",
+        "type": "inlet",
+        "pos_m": [
+          0.5,
+          0.25,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_lower",
+        "type": "outlet",
+        "pos_m": [
+          -0.5,
+          0.25,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      }
+    ],
+    "slots": [
+      {
+        "id": "lifter_slot",
+        "pos_m": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "CNT_TOTE_KLT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.5,
+          0.8,
+          0.0
+        ],
+        [
+          0.5,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.5
+    },
+    "lifter": {
+      "upper_y_m": 0.8,
+      "lower_y_m": 0.25,
+      "travel_time_s": 1.4,
+      "default_mode": "down"
+    }
+  },
+  "display_name": "Bàn nâng hạ hồi Jig (0.25m ↔ 0.80m)"
+}

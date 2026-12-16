@@ -1,0 +1,60 @@
+{
+  "asset_id": "VEH_FORKLIFT_ELEC_01",
+  "name": "Xe nâng điện ngồi lái 1.5T",
+  "display_name": "Xe nâng điện ngồi lái 1.5T",
+  "group_id": 2,
+  "mesh_url": "./assets/glb/VEH_FORKLIFT_ELEC_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.12,
+      2.09,
+      2.24
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 1.4,
+    "back": 0.7,
+    "left": 0.35,
+    "right": 0.35
+  },
+  "movable_nodes": [
+    "fork_carriage"
+  ],
+  "mass_kg": 2650.0,
+  "traits": {
+    "locomotion": {
+      "speed_m_s": 1.8,
+      "load_time_s": 2.8,
+      "path_length_m": 6.0
+    },
+    "slots": [
+      {
+        "id": "fork_slot",
+        "pos_m": [
+          0.0,
+          0.18,
+          0.72
+        ],
+        "accepts_asset_ids": [
+          "CNT_PALLET_WOOD_01",
+          "CNT_PALLET_PLASTIC_01",
+          "CNT_PALLET_ESD_01",
+          "CNT_PALLET_CAGE_01",
+          "CNT_TOTE_KLT_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED",
+          "OK",
+          "NG"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

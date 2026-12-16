@@ -1,0 +1,57 @@
+{
+  "asset_id": "JIG_TEST_FIXTURE_01",
+  "group_id": 4,
+  "display_name": "Jig Test chức năng (ICT / FCT Test Fixture)",
+  "name": "Jig Test chức năng (ICT / FCT Test Fixture)",
+  "mesh_url": "./assets/glb/JIG_TEST_FIXTURE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.48,
+      0.095,
+      0.42
+    ],
+    "color": "#475569"
+  },
+  "clearance_m": {
+    "front": 0.05,
+    "back": 0.05,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true,
+    "jig_category": "test_fixture",
+    "editable_size": "lwh",
+    "fits_horiz_return": true,
+    "stackable": {
+      "max_stack": 6,
+      "top_offset_m": 0.09
+    },
+    "slots": [
+      {
+        "id": "test_bed_slot",
+        "pos_m": [
+          0.0,
+          0.058,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "PRD_SUBASM_01"
+        ],
+        "accepts_stages": [
+          "A0",
+          "A1",
+          "A2",
+          "A3",
+          "T1",
+          "T2"
+        ],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

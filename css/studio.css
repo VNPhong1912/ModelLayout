@@ -1,0 +1,796 @@
+/* ==========================================================================
+   Web Factory Studio — Precision Mini-CAD & 3D Digital Twin
+   Industrial Drafting Design System (Dark Blueprint & Light Vellum)
+   ========================================================================== */
+
+:root {
+  --bg-canvas: #0c1017;
+  --bg-panel: #141a24;
+  --bg-elevated: #1b2331;
+  --bg-input: #0f141d;
+  --bg-hover: #232e40;
+  --border-line: #263245;
+  --border-strong: #374863;
+
+  --text-main: #e5ecf4;
+  --text-muted: #8e9db2;
+  --text-dim: #5e6e85;
+
+  --accent-cad: #0ea5e9;
+  --accent-cad-soft: rgba(14, 165, 233, 0.16);
+  --accent-amber: #f59e0b;
+  --accent-amber-soft: rgba(245, 158, 11, 0.16);
+  --accent-snap: #10b981;
+  --accent-snap-soft: rgba(16, 185, 129, 0.18);
+  --accent-danger: #ef4444;
+
+  --font-ui: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --font-mono: Consolas, "Cascadia Mono", "SFMono-Regular", monospace;
+}
+
+html[data-theme="light"] {
+  --bg-canvas: #eef2f7;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f4f7fb;
+  --bg-input: #f8fafc;
+  --bg-hover: #e6edf5;
+  --border-line: #d3dce8;
+  --border-strong: #b2c1d4;
+
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --text-dim: #7c8ba1;
+
+  --accent-cad: #0284c7;
+  --accent-cad-soft: rgba(2, 132, 199, 0.13);
+  --accent-amber: #d97706;
+  --accent-amber-soft: rgba(217, 119, 6, 0.14);
+  --accent-snap: #059669;
+  --accent-snap-soft: rgba(5, 150, 105, 0.14);
+  --accent-danger: #dc2626;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: var(--text-main);
+  background: var(--bg-canvas);
+  user-select: none;
+}
+
+/* Thanh cuộn mảnh chuẩn phần mềm CAD trên laptop 14"-15.6" */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 5px;
+}
+*::-webkit-scrollbar-track {
+  background: var(--bg-panel);
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+
+input, select, textarea, button {
+  font-family: inherit;
+  font-size: 12px;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ================= APP SHELL ================= */
+.studio-shell {
+  display: grid;
+  grid-template-rows: 46px 1fr 28px;
+  width: 100vw;
+  height: 100vh;
+}
+
+/* ================= TOP COMMAND BAR ================= */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 0 8px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-line);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.brand-cluster {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 7px;
+  border-right: 1px solid var(--border-line);
+  white-space: nowrap;
+}
+
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--accent-cad);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 11.5px;
+  display: grid;
+  place-items: center;
+  letter-spacing: -0.5px;
+}
+
+.brand-title {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.2px;
+}
+
+.project-badge {
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-line);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.project-badge:hover {
+  border-color: var(--accent-cad);
+  color: var(--text-main);
+}
+
+.tool-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--border-line);
+  margin: 0 4px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.btn.active {
+  background: var(--accent-cad-soft);
+  border-color: var(--accent-cad);
+  color: var(--accent-cad);
+  font-weight: 600;
+}
+
+.btn-outline {
+  background: var(--bg-elevated);
+  border-color: var(--border-line);
+  color: var(--text-main);
+}
+
+.btn-outline:hover {
+  border-color: var(--border-strong);
+}
+
+.btn-primary {
+  background: var(--accent-cad);
+  border-color: var(--accent-cad);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.08);
+  background: var(--accent-cad);
+  color: #ffffff;
+}
+
+.btn-amber.active {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+  font-weight: 600;
+}
+
+.segmented {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border-line);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.segmented button {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.segmented button.active {
+  background: var(--accent-cad);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* ================= MAIN WORKSPACE ================= */
+.workspace {
+  display: grid;
+  grid-template-columns: 288px 1fr 296px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dock-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dock-left {
+  border-right: 1px solid var(--border-line);
+}
+
+.dock-right {
+  border-left: 1px solid var(--border-line);
+}
+
+.dock-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-bottom: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+}
+
+.dock-tabs.two-cols {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.dock-tab {
+  height: 34px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dock-tab:hover {
+  color: var(--text-main);
+}
+
+.dock-tab.active {
+  color: var(--accent-cad);
+  border-bottom-color: var(--accent-cad);
+  background: var(--bg-panel);
+  font-weight: 600;
+}
+
+.dock-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dock-body.hidden {
+  display: none;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-line);
+}
+
+/* ================= FACTORY TREE & ISOLATE ================= */
+.isolate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: var(--accent-amber-soft);
+  border: 1px solid var(--accent-amber);
+  color: var(--accent-amber);
+  font-size: 12px;
+}
+
+.isolate-banner.hidden {
+  display: none;
+}
+
+.tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tree-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.tree-node:hover {
+  background: var(--bg-hover);
+}
+
+.tree-node.selected {
+  background: var(--accent-cad-soft);
+  border-color: var(--accent-cad);
+}
+
+.tree-node.isolated {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+}
+
+.tree-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tree-label span.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.color-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.tree-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-btn {
+  width: 23px;
+  height: 22px;
+  border-radius: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+}
+
+.icon-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-main);
+}
+
+.icon-btn.solo-on {
+  background: var(--accent-amber);
+  color: #111827;
+  font-weight: 700;
+}
+
+/* ================= PART CATALOG CARDS ================= */
+.catalog-filter {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.chip.active {
+  background: var(--accent-cad-soft);
+  border-color: var(--accent-cad);
+  color: var(--accent-cad);
+  font-weight: 600;
+}
+
+.part-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.part-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 100ms ease;
+}
+
+.part-card:hover {
+  border-color: var(--accent-cad);
+}
+
+.part-card.placing {
+  border-color: var(--accent-snap);
+  background: var(--accent-snap-soft);
+}
+
+.part-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.part-card-title {
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.part-card-dim {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ================= CENTER SPLIT VIEWPORT ================= */
+.viewport-stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-canvas);
+  position: relative;
+}
+
+.viewport-stage[data-layout="2d"] {
+  grid-template-columns: 1fr;
+}
+.viewport-stage[data-layout="2d"] #pane3d {
+  display: none;
+}
+
+.viewport-stage[data-layout="3d"] {
+  grid-template-columns: 1fr;
+}
+.viewport-stage[data-layout="3d"] #pane2d {
+  display: none;
+}
+
+.view-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pane2d {
+  border-right: 1px solid var(--border-line);
+}
+
+.view-pane canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.pane-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-line);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  opacity: 0.92;
+}
+
+.pane-badge strong {
+  color: var(--text-main);
+}
+
+.pane-overlay-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  display: flex;
+  gap: 4px;
+}
+
+.mini-btn {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mini-btn:hover {
+  color: var(--text-main);
+  border-color: var(--accent-cad);
+}
+
+.hud-callout {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 10;
+  max-width: 340px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  pointer-events: none;
+  opacity: 0.95;
+}
+
+.hud-callout.hidden {
+  display: none;
+}
+
+/* ================= RIGHT INSPECTOR FORMS ================= */
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.form-grid.three-cols {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.field.full {
+  grid-column: 1 / -1;
+}
+
+.field label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.field input,
+.field select,
+.field textarea {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-input);
+  color: var(--text-main);
+  width: 100%;
+}
+
+.field textarea {
+  height: 52px;
+  padding: 5px 7px;
+  resize: vertical;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  outline: none;
+  border-color: var(--accent-cad);
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+  font-size: 12px;
+}
+
+.layer-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* ================= STATUS BAR ================= */
+.statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-line);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.status-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.snap-pill {
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-input);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.snap-pill.on {
+  border-color: var(--accent-snap);
+  color: var(--accent-snap);
+  background: var(--accent-snap-soft);
+  font-weight: 600;
+}
+
+/* ================= MODALS ================= */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(5, 9, 16, 0.72);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.modal-backdrop.hidden {
+  display: none;
+}
+
+.modal-box {
+  width: min(760px, 96vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-line);
+}
+
+.modal-header h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.dewarp-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 320px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.dewarp-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.toast {
+  position: fixed;
+  bottom: 38px;
+  right: 16px;
+  z-index: 200;
+  padding: 8px 12px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-cad);
+  color: var(--text-main);
+  font-size: 12.5px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  transition: opacity 200ms ease;
+}
+
+.toast.hidden {
+  display: none;
+}

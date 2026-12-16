@@ -1,0 +1,53 @@
+{
+  "asset_id": "CNT_PALLET_PLASTIC_01",
+  "name": "Pallet Nhựa tải nặng HDPE (1.2×1m)",
+  "display_name": "Pallet Nhựa tải nặng HDPE (1.2×1m)",
+  "group_id": 1,
+  "mesh_url": "./assets/glb/CNT_PALLET_PLASTIC_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.2,
+      0.15,
+      1.0
+    ],
+    "color": "#1d63d2"
+  },
+  "clearance_m": {
+    "front": 0.15,
+    "back": 0.15,
+    "left": 0.12,
+    "right": 0.12
+  },
+  "movable_nodes": [],
+  "mass_kg": 18.5,
+  "traits": {
+    "grabbable": true,
+    "stackable": true,
+    "max_stack": 8,
+    "slots": [
+      {
+        "id": "pallet_load_slot",
+        "pos_m": [
+          0.0,
+          0.15,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "PRD_PCBA_UNIT_01",
+          "CNT_TOTE_KLT_01",
+          "CNT_ESD_TRAY_01"
+        ],
+        "accepts_stages": [
+          "RAW",
+          "PCBA",
+          "ASSEMBLED",
+          "TESTED",
+          "OK"
+        ],
+        "capacity": 24,
+        "trigger_level": 0
+      }
+    ]
+  }
+}
