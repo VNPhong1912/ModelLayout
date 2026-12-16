@@ -137,7 +137,8 @@
           <span id="lblActiveLevel" class="rail-lv-tag">T1</span>
         </button>
         <aside class="level-bar rail-pop glass-surface hidden" id="levelBar">
-          <div class="level-scope-switch" id="levelScopeSwitch" role="tablist">
+          <div class="level-scope-switch" id="levelScopeSwitch" data-active-scope="level" role="tablist">
+            <div class="lss-thumb" id="levelScopeThumb" aria-hidden="true"></div>
             <button type="button" class="lss-btn active" data-scope-mode="level" data-i18n="scope_by_level">Theo tầng</button>
             <button type="button" class="lss-btn" data-scope-mode="workshop" data-i18n="scope_by_workshop">Theo xưởng</button>
           </div>

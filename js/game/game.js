@@ -253,6 +253,7 @@ function partAtPointer(clientX, clientY) {
   scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
   const hits = scene3d.raycaster.intersectObjects(scene3d.pickables, false);
   for (const h of hits) {
+    if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const id = h.object?.userData?.partId;
     const p = store.factory.parts.find(x => x.id === id);
     if (p && store.isPartInteractive(p)) return p;
@@ -270,6 +271,7 @@ function slabAtPointer(clientX, clientY) {
   scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
   const hits = scene3d.raycaster.intersectObjects(scene3d.slabPickables || [], false);
   for (const h of hits) {
+    if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const sid = h.object?.userData?.slabId;
     const s = (store.factory.slabs || []).find(x => x.id === sid);
     if (s && store.isSlabInteractive(s)) return s;
@@ -287,6 +289,7 @@ function markingAtPointer(clientX, clientY) {
   scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
   const hits = scene3d.raycaster.intersectObjects(scene3d.markingPickables || [], false);
   for (const h of hits) {
+    if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const mid = h.object?.userData?.markingId;
     const m = (store.factory.floorMarkings || []).find(x => x.id === mid);
     if (m && store.isMarkingInteractive(m)) return m;
@@ -304,6 +307,7 @@ function aisleAtPointer(clientX, clientY) {
   scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
   const hits = scene3d.raycaster.intersectObjects(scene3d.aislePickables || [], false);
   for (const h of hits) {
+    if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const pid = h.object?.userData?.pathId;
     const p = (store.factory.paths || []).find(x => x.id === pid);
     if (p && store.isPathInteractive(p)) return p;
@@ -321,6 +325,7 @@ function wallAtPointer(clientX, clientY) {
   scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
   const hits = scene3d.raycaster.intersectObjects(scene3d.wallPickables || [], false);
   for (const h of hits) {
+    if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const pid = h.object?.userData?.pathId;
     const p = (store.factory.paths || []).find(x => x.id === pid);
     if (p && store.isPathInteractive(p)) return p;
@@ -4139,6 +4144,43 @@ function syncLevelContextPill() {
 }
 
 let editingWorkshopId = null;
+let _levelBarCloseTimer = null;
+
+function showLevelBarSmooth() {
+  const el = document.getElementById('levelBar');
+  if (!el) return;
+  if (_levelBarCloseTimer) {
+    clearTimeout(_levelBarCloseTimer);
+    _levelBarCloseTimer = null;
+  }
+  el.classList.remove('hidden', 'is-closing');
+  requestAnimationFrame(() => {
+    el.classList.add('is-open');
+  });
+}
+
+function hideLevelBarSmooth(immediate = false) {
+  const el = document.getElementById('levelBar');
+  if (!el) return;
+  if (_levelBarCloseTimer) {
+    clearTimeout(_levelBarCloseTimer);
+    _levelBarCloseTimer = null;
+  }
+  el.classList.remove('is-open');
+  if (immediate || el.classList.contains('hidden')) {
+    el.classList.remove('is-closing');
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.add('is-closing');
+  _levelBarCloseTimer = setTimeout(() => {
+    _levelBarCloseTimer = null;
+    if (!store.floorPickerOpen) {
+      el.classList.remove('is-closing');
+      el.classList.add('hidden');
+    }
+  }, 210);
+}
 
 function openFloorStackPicker3D() {
   if (workspaceMode === 'present') return;
@@ -4153,12 +4195,11 @@ function openFloorStackPicker3D() {
   editingWorkshopId = null;
   store.emit('visibility');
   renderLevelsBar();
-  document.getElementById('levelBar')?.classList.remove('hidden');
+  showLevelBarSmooth();
   document.getElementById('btnLevelToggle')?.classList.add('active', 'picker-open');
   syncLevelContextPill();
 
-  scene3d.flyToFloorStackOverview?.(460);
-  scene3d.animateExplodeProgress?.(1.0, 400);
+  scene3d.flyToFloorStackOverview?.(560);
   hint(store.spatialScopeMode === 'workshop' ? t('ws_picker_hint') : t('lv_picker_hint'));
 }
 
@@ -4209,7 +4250,7 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
   editingLevelId = null;
   editingWorkshopId = null;
   scene3d.setFloorPickerHover?.(null);
-  document.getElementById('levelBar')?.classList.add('hidden');
+  hideLevelBarSmooth();
   document.getElementById('btnLevelToggle')?.classList.remove('active', 'picker-open');
   hint(null);
 
@@ -4221,23 +4262,13 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
     }
   };
 
-  if (!store.floorPickerOpen && (store.explodeProgress || 0) <= 0.005) {
-    store._explodedLevels = false;
-    syncGroundPlaneToActiveLevel();
-    store.emit('visibility');
-    renderLevelsBar();
-    flyToChosen(420);
-    return;
-  }
-
-  flyToChosen(440);
-  scene3d.animateExplodeProgress?.(0.0, 360, () => {
-    store.floorPickerOpen = false;
-    store._explodedLevels = false;
-    syncGroundPlaneToActiveLevel();
-    store.emit('visibility');
-    renderLevelsBar();
-  });
+  // Hạ trạng thái tách lớp NGAY LẬP TỨC để bộ lò xo 60 FPS đồng thời thu tầng/xưởng + hòa trộn độ mờ X-Ray/ẩn (0 khựng, 0 giật biến mất!)
+  store.floorPickerOpen = false;
+  store._explodedLevels = false;
+  syncGroundPlaneToActiveLevel();
+  store.emit('visibility');
+  renderLevelsBar();
+  flyToChosen(560);
 
   if (isWsMode && targetWorkshopId && chosenWs) {
     const multiLv = (store.factory.levels?.length || 1) > 1;
@@ -4365,6 +4396,7 @@ function renderLevelsBar() {
   const isWsMode = store.spatialScopeMode === 'workshop';
   const scopeSw = document.getElementById('levelScopeSwitch');
   if (scopeSw) {
+    scopeSw.dataset.activeScope = isWsMode ? 'workshop' : 'level';
     scopeSw.querySelectorAll('[data-scope-mode]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.scopeMode === (isWsMode ? 'workshop' : 'level'));
     });
@@ -4582,8 +4614,7 @@ document.getElementById('levelScopeSwitch')?.addEventListener('click', (e) => {
   syncGroundPlaneToActiveLevel();
   renderLevelsBar();
   if (store.floorPickerOpen) {
-    scene3d.flyToFloorStackOverview?.(420);
-    scene3d.animateExplodeProgress?.(1.0, 340);
+    scene3d.flyToFloorStackOverview?.(540);
     hint(nextMode === 'workshop' ? t('ws_picker_hint') : t('lv_picker_hint'));
   }
 });
@@ -4600,16 +4631,13 @@ document.getElementById('btnAddLevel')?.addEventListener('click', (e) => {
     return;
   }
   const wasPicker = Boolean(store.floorPickerOpen);
-  if (wasPicker) store.explodeProgress = 1;
   const lv = store.addCoaxialLevel({ activateNow: !wasPicker });
   if (wasPicker) {
-    store.explodeProgress = 1;
-    store.emit('visibility');
-    scene3d.flyToFloorStackOverview?.(400);
+    scene3d.flyToFloorStackOverview?.(540);
   } else {
     store.applyLevelViewPreset('cutaway');
     syncGroundPlaneToActiveLevel();
-    scene3d.flyToLevelFocus?.(lv.id, 420);
+    scene3d.flyToLevelFocus?.(lv.id, 540);
   }
   renderLevelsBar();
   toast(t('lv_added_toast', { name: localizeLevelName(lv.name), elev: fmtM(lv.elevation) }));
@@ -6318,17 +6346,16 @@ window.addEventListener('pointerup', (e) => {
     if (fpStart && e.button === 0 && e.target === canvas && Math.hypot(e.clientX - fpStart.x, e.clientY - fpStart.y) <= 6) {
       const fpHit = scene3d.floorPickerAtPointer?.(e.clientX, e.clientY);
       if (fpHit?.kind === 'add_level') {
-        store.explodeProgress = 1;
         const lv = store.addCoaxialLevel({ activateNow: false });
-        store.explodeProgress = 1;
-        store.emit('visibility');
         renderLevelsBar();
-        scene3d.flyToFloorStackOverview?.(400);
+        scene3d.flyToFloorStackOverview?.(520);
         toast(t('lv_added_toast', { name: localizeLevelName(lv.name), elev: fmtM(lv.elevation) }));
       } else if (fpHit?.kind === 'workshop') {
         closeFloorStackPicker3D(fpHit.levelId, null, fpHit.workshopId);
       } else if (fpHit?.kind === 'level') {
         closeFloorStackPicker3D(fpHit.levelId);
+      } else {
+        closeFloorStackPicker3D(null);
       }
     }
     return;
