@@ -8550,10 +8550,16 @@ export class FactorySimEngine {
         }
         const phase = ((sNode.beltScrollM % pitchM) + pitchM) % pitchM;
         const marks = mNodes.belt_pitch_marks.children;
-        for (let i = 0; i < marks.length; i++) {
-          const mx = -halfSpan + phase + (i - 1) * pitchM;
-          marks[i].position.x = mx;
-          marks[i].visible = mx >= -halfSpan && mx <= halfSpan;
+        if (marks.length === 1 && (marks[0].userData?.isMergedPitchMarks || mNodes.belt_pitch_marks.userData?.isMergedPitchMarks)) {
+          const maxSlide = mNodes.belt_pitch_marks.userData?.maxSlideHalfM ?? (pitchM * 0.5);
+          marks[0].position.x = Math.max(-maxSlide, Math.min(maxSlide, phase - pitchM * 0.5));
+          marks[0].visible = true;
+        } else {
+          for (let i = 0; i < marks.length; i++) {
+            const mx = -halfSpan + phase + (i - 1) * pitchM;
+            marks[i].position.x = mx;
+            marks[i].visible = mx >= -halfSpan && mx <= halfSpan;
+          }
         }
       }
       if (mNodes.end_sensor_led?.material) {

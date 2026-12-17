@@ -14,6 +14,7 @@ import {
   isWaypointPinPart,
   isElevatorPart,
   isMultiPurposeOpPart,
+  isChairPart,
   buildLineZonesIndex,
   getRoutingForLine
 } from '../core/assetContract.js';
@@ -22,7 +23,7 @@ import { LibraryModelCache } from './modelCache.js';
 import { FloorMaterialSystem } from './floorMaterials.js';
 import { getStudioPbrTextures } from './pbrStudioTextures.js';
 import { getParametricModuleForPart } from '../parts/registry.js';
-import { BELT_CONVEYOR_1M_MODULE } from '../parts/beltConveyor1m.js';
+import { BELT_CONVEYOR_1M_MODULE, mergeConveyorStaticMeshes } from '../parts/beltConveyor1m.js';
 import { isStraightConveyorPart, buildConveyorAccessoriesStandalone } from '../parts/conveyorAccessories.js';
 import { FLOOR_MARKING_BY_ID, FLOOR_MARKING_TYPES, isPalletLikePart } from '../sim/vehicleFlow.js';
 import { formatLineLabel, t } from '../core/i18n.js';
@@ -159,6 +160,20 @@ export class FactoryScene3D {
     this.renderer.shadowMap.enabled = !this.store.ecoMode;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
+
+    // Tự động nhận diện GPU tích hợp trên máy Core i5 văn phòng (Intel UHD / Iris Xe / RAM chia sẻ) để tối ưu DPR & ShadowMap
+    this._isIntegratedGpu = false;
+    try {
+      const gl = this.renderer.getContext?.();
+      const dbg = gl?.getExtension?.('WEBGL_debug_renderer_info');
+      const gpuStr = String((dbg && gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) || gl?.getParameter?.(gl.RENDERER) || '');
+      const hasDiscrete = /rtx|gtx|radeon\s+rx|quadro|arc\s+a\d/i.test(gpuStr);
+      const isIgpuName = /intel|uhd|iris|hd\s*graphics|mali|adreno|swiftshader|basic\s*render/i.test(gpuStr);
+      const lowSysMem = typeof navigator !== 'undefined' && Number(navigator.deviceMemory || 16) <= 8;
+      this._isIntegratedGpu = !hasDiscrete && (isIgpuName || lowSysMem);
+    } catch (_) {
+      this._isIntegratedGpu = false;
+    }
 
     this.scene = new THREE.Scene();
     try {
@@ -442,6 +457,91 @@ export class FactoryScene3D {
     g.add(sh);
   }
 
+  _getPickProxyMat(THREE) {
+    if (this._pickProxyMat) return this._pickProxyMat;
+    const mat = new THREE.MeshBasicMaterial({ visible: false });
+    mat.userData = { _sharedCached: true };
+    this._pickProxyMat = mat;
+    return mat;
+  }
+
+  _attachPartPickProxy(THREE, g, L, H, W, part) {
+    if (!part || part.id === '__ghost__') return null;
+    const proxy = new THREE.Mesh(this.unitBox, this._getPickProxyMat(THREE));
+    const aid = String(part.assetId || '');
+    const sx = Math.max(0.24, L);
+    const sz = Math.max(0.24, W);
+    let sy = Math.max(0.18, H);
+    let py = sy * 0.5;
+    const isBench = aid.startsWith('STN_') || part.shape === 'workstation';
+    const isElevatedMainConv = (aid.startsWith('CNV_') || part.shape === 'conveyor' || part.moduleId === 'belt_conveyor_1m')
+      && H >= 0.55
+      && aid !== 'CNV_JIG_RETURN_01'
+      && !part.traits?.is_return_conveyor;
+    if (isBench && H > 0.90) {
+      // Giới hạn hộp chạm bàn thao tác ở mặt bàn (<= 0.82m) để các thùng/khay/vật tư đặt trên bàn luôn click chọn trực tiếp được
+      sy = 0.82;
+      py = sy * 0.5;
+    } else if (isElevatedMainConv) {
+      // Bo gọn hộp chạm băng tải ở dải mặt băng trên cùng để băng tải hồi Jig đặt dưới gầm (0..0.25m) luôn click chọn trực tiếp được
+      sy = 0.24;
+      py = H - sy * 0.5;
+    }
+    proxy.scale.set(sx, sy, sz);
+    proxy.position.set(0, py, 0);
+    proxy.castShadow = false;
+    proxy.receiveShadow = false;
+    proxy.userData.partId = part.id;
+    proxy.userData.isPickProxy = true;
+    proxy.updateMatrix();
+    proxy.matrixAutoUpdate = false;
+    g.add(proxy);
+    this.pickables.push(proxy);
+    return proxy;
+  }
+
+  _syncMultiFloorShadowCasters() {
+    if (this.mode !== 'three' || !this.partGroups?.size || !this.store) return;
+    const levels = this.store.factory?.levels || [];
+    const isExploded = Boolean(this.store.floorPickerOpen || (this.store.explodeProgress || 0) > 0.05 || this.store._explodedLevels);
+    let topVisibleElevMm = -Infinity;
+    let visibleCount = 0;
+    if (levels.length > 1 && !isExploded) {
+      for (const lv of levels) {
+        const disp = this.store.getUnexplodedLevelDisplayMode
+          ? this.store.getUnexplodedLevelDisplayMode(lv.id)
+          : 'full';
+        if (disp === 'hidden') continue;
+        visibleCount++;
+        const elev = this.store.getLevelRealElevationMm ? this.store.getLevelRealElevationMm(lv.id) : Number(lv.elevation || 0);
+        if (elev > topVisibleElevMm) topVisibleElevMm = elev;
+      }
+    }
+    const cullCoveredFloors = levels.length > 1 && visibleCount > 1 && !isExploded && Number.isFinite(topVisibleElevMm);
+    const sig = `${cullCoveredFloors ? topVisibleElevMm : 'ALL'}|${this._getGraphicsTier()}`;
+    if (this._lastShadowCullSig === sig) return;
+    this._lastShadowCullSig = sig;
+
+    for (const entry of this.partGroups.values()) {
+      if (!entry?.group || !entry?.part) continue;
+      const pLvId = entry.part.levelId || 'lv-1';
+      const pElev = this.store.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(pLvId)
+        : Number(levels.find(l => l.id === pLvId)?.elevation || 0);
+      const allowDirShadow = !cullCoveredFloors || (pElev >= topVisibleElevMm - 200) || isElevatorPart(entry.part);
+      entry.group.traverse((obj) => {
+        if (!obj.isMesh || obj.userData?.isPickProxy || obj.userData?.isContactShadow) return;
+        if (obj.userData._canCastShadow === undefined) {
+          obj.userData._canCastShadow = Boolean(obj.castShadow);
+        }
+        obj.castShadow = allowDirShadow ? Boolean(obj.userData._canCastShadow) : false;
+      });
+    }
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   _getGraphicsTier() {
     const q = String(this.store.graphicsQuality || (this.store.ecoMode ? 'eco' : 'studio')).toLowerCase();
     if (q === 'eco' || this.store.ecoMode) return 'eco';
@@ -500,9 +600,11 @@ export class FactoryScene3D {
     this.keyLight.castShadow = shadowsOn;
     if (!shadowsOn) return;
 
-    // Giữ ShadowMap thời gian thực 2048px ổn định 60fps trên mọi cấu hình (chỉ bật 4096px khi xuất ảnh Studio 2K!)
+    // Tự động hạ ShadowMap xuống 1024px trên GPU tích hợp i5 hoặc nhà máy quy mô lớn (>= 220 thiết bị) ở chế độ Studio để tiết kiệm băng thông GPU
     const maxTex = this.renderer.capabilities?.maxTextureSize || 2048;
-    const wantSize = (highResExport && maxTex >= 4096) ? 4096 : 2048;
+    const isHeavyMultiFloor = (this.store?.factory?.parts?.length || 0) >= 220;
+    const useCompactShadow = !highResExport && tier === 'studio' && (this._isIntegratedGpu || isHeavyMultiFloor);
+    const wantSize = (highResExport && maxTex >= 4096) ? 4096 : (useCompactShadow ? 1024 : 2048);
     if (this.keyLight.shadow.mapSize.width !== wantSize) {
       this.keyLight.shadow.mapSize.set(wantSize, wantSize);
       if (this.keyLight.shadow.map) {
@@ -796,25 +898,49 @@ export class FactoryScene3D {
 
     const tex = new THREE.CanvasTexture(cvs);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
     return { mat, scaleX };
   }
 
-  _createBadgeSprite(THREE, text, accentHex = '#38bdf8', yPos = 1.94) {
+  _getOrCreateCachedBadge(THREE, text, accentHex = '#38bdf8') {
     if (!this._opLabelCache) this._opLabelCache = new Map();
     const key = `B|${text}|${accentHex}`;
     let cached = this._opLabelCache.get(key);
-    if (!cached) {
-      const built = this._buildBadgeCanvasMaterial(THREE, text, accentHex);
-      built.mat.userData = built.mat.userData || {};
-      built.mat.userData._sharedCached = true;
-      if (built.mat.map) {
-        built.mat.map.userData = built.mat.map.userData || {};
-        built.mat.map.userData._sharedCached = true;
-      }
-      cached = built;
+    if (cached) {
+      this._opLabelCache.delete(key);
       this._opLabelCache.set(key, cached);
+      return cached;
     }
+    const built = this._buildBadgeCanvasMaterial(THREE, text, accentHex);
+    built.mat.userData = built.mat.userData || {};
+    built.mat.userData._sharedCached = true;
+    if (built.mat.map) {
+      built.mat.map.userData = built.mat.map.userData || {};
+      built.mat.map.userData._sharedCached = true;
+    }
+    // Giới hạn bộ đệm LRU <= 220 nhãn để không phình bộ nhớ khi mô phỏng dài giờ
+    while (this._opLabelCache.size >= 220) {
+      const oldestKey = this._opLabelCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldRec = this._opLabelCache.get(oldestKey);
+      this._opLabelCache.delete(oldestKey);
+      if (oldRec?.mat) {
+        if (oldRec.mat.map) {
+          oldRec.mat.map.userData._sharedCached = false;
+          oldRec.mat.map.dispose?.();
+        }
+        oldRec.mat.userData._sharedCached = false;
+        oldRec.mat.dispose?.();
+      }
+    }
+    this._opLabelCache.set(key, built);
+    return built;
+  }
+
+  _createBadgeSprite(THREE, text, accentHex = '#38bdf8', yPos = 1.94) {
+    const cached = this._getOrCreateCachedBadge(THREE, text, accentHex);
     const mat = cached.mat || cached;
     const scaleX = cached.scaleX || 0.82;
     const sp = new THREE.Sprite(mat);
@@ -836,7 +962,7 @@ export class FactoryScene3D {
     const liveKey = `${text}|${accentHex}`;
 
     if (!sp) {
-      const built = this._buildBadgeCanvasMaterial(THREE, text, accentHex);
+      const built = this._getOrCreateCachedBadge(THREE, text, accentHex);
       sp = new THREE.Sprite(built.mat);
       sp.position.set(0, yPos, 0);
       sp.scale.set(built.scaleX, 0.25, 1);
@@ -861,7 +987,7 @@ export class FactoryScene3D {
       sp.material.dispose?.();
     }
 
-    const built = this._buildBadgeCanvasMaterial(THREE, text, accentHex);
+    const built = this._getOrCreateCachedBadge(THREE, text, accentHex);
     sp.material = built.mat;
     sp.scale.set(built.scaleX, 0.25, 1);
     sp.userData.liveBadgeKey = liveKey;
@@ -1033,63 +1159,62 @@ export class FactoryScene3D {
         });
       } else {
         const cvs = document.createElement('canvas');
-        cvs.width = 1024;
-        cvs.height = 512;
+        cvs.width = 512;
+        cvs.height = 256;
         const ctx = cvs.getContext('2d');
 
-        // Mặt bảng phẳng công nghiệp sắc nét nằm áp trực tiếp trên nóc máy
+        // Mặt bảng phẳng công nghiệp 512x256 tối ưu 80% VRAM trên GPU tích hợp mà vẫn sắc nét
         ctx.fillStyle = 'rgba(11, 19, 34, 0.96)';
         ctx.beginPath();
-        ctx.roundRect(14, 14, 996, 484, 34);
+        ctx.roundRect(7, 7, 498, 242, 17);
         ctx.fill();
 
-        ctx.lineWidth = 10;
+        ctx.lineWidth = 5;
         ctx.strokeStyle = accentHex;
         ctx.stroke();
 
-        // 4 chốt tán góc bảng tên kim loại trên nóc máy
         ctx.fillStyle = accentHex;
-        for (const [rx, ry] of [[48, 48], [976, 48], [48, 464], [976, 464]]) {
+        for (const [rx, ry] of [[24, 24], [488, 24], [24, 232], [488, 232]]) {
           ctx.beginPath();
-          ctx.arc(rx, ry, 8, 0, Math.PI * 2);
+          ctx.arc(rx, ry, 4, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Tự động co cỡ chữ để tên dài hay ngắn đều rõ nét tối đa trên mặt nóc máy
-        let titleFontPx = infoLine ? 124 : 148;
+        let titleFontPx = infoLine ? 62 : 74;
         ctx.font = `800 ${titleFontPx}px "Segoe UI", Arial, sans-serif`;
-        while (titleFontPx > 54 && ctx.measureText(roofName).width > 900) {
-          titleFontPx -= 6;
+        while (titleFontPx > 27 && ctx.measureText(roofName).width > 450) {
+          titleFontPx -= 3;
           ctx.font = `800 ${titleFontPx}px "Segoe UI", Arial, sans-serif`;
         }
 
         ctx.fillStyle = '#f8fafc';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(roofName, 512, infoLine ? 196 : 256);
+        ctx.fillText(roofName, 256, infoLine ? 98 : 128);
 
         if (infoLine) {
-          // Đường phân tách & dòng thông tin vận hành căn chỉnh thẳng hàng ngay trên cùng mặt phẳng nóc máy
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-          ctx.lineWidth = 4;
+          ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(96, 314);
-          ctx.lineTo(928, 314);
+          ctx.moveTo(48, 157);
+          ctx.lineTo(464, 157);
           ctx.stroke();
 
-          let subFontPx = 62;
+          let subFontPx = 31;
           ctx.font = `700 ${subFontPx}px "Segoe UI", Arial, sans-serif`;
-          while (subFontPx > 34 && ctx.measureText(infoLine).width > 900) {
-            subFontPx -= 4;
+          while (subFontPx > 17 && ctx.measureText(infoLine).width > 450) {
+            subFontPx -= 2;
             ctx.font = `700 ${subFontPx}px "Segoe UI", Arial, sans-serif`;
           }
           ctx.fillStyle = accentHex;
-          ctx.fillText(infoLine, 512, 396);
+          ctx.fillText(infoLine, 256, 198);
         }
 
         const tex = new THREE.CanvasTexture(cvs);
         tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = 4;
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
+        tex.anisotropy = 2;
         mat = new THREE.MeshBasicMaterial({
           map: tex,
           transparent: true,
@@ -1105,12 +1230,17 @@ export class FactoryScene3D {
       this._roofPlaqueCache.set(cacheKey, mat);
     }
 
-    const geo = new THREE.PlaneGeometry(plaqueW, plaqueH);
-    const mesh = new THREE.Mesh(geo, mat);
+    if (!this.unitPlane) {
+      this.unitPlane = new THREE.PlaneGeometry(1, 1);
+      this.unitPlane.rotateX(-Math.PI / 2);
+      this.unitPlane.userData._sharedCached = true;
+    }
+    const mesh = new THREE.Mesh(this.unitPlane, mat);
+    mesh.scale.set(plaqueW, 1, plaqueH);
     mesh.position.set(0, roofTopY + 0.012, 0);
-    mesh.rotation.order = 'YXZ';
-    mesh.rotation.x = -Math.PI * 0.5;
     mesh.rotation.y = finalRotY;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
     mesh.renderOrder = 4;
     mesh.userData = {
       partId: part.id,
@@ -1120,9 +1250,8 @@ export class FactoryScene3D {
       alignedAlongZ: alignAlongZ,
       roofLabelRot: userRotDeg
     };
-    if (state === 'full' && part.id !== '__ghost__' && Array.isArray(this.pickables)) {
-      this.pickables.push(mesh);
-    }
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
     return mesh;
   }
 
@@ -3031,11 +3160,13 @@ export class FactoryScene3D {
     }
 
     this._lastVisBuildSig = this._computeNonSpatialVisSig();
+    this._lastShadowCullSig = '';
 
     // 5b & 5c. Lớp phủ 3D Tách lớp & Đồng bộ vị trí/độ mờ không gian mượt 60 FPS
     this._rebuildFloorPickerOverlay();
     const keepPickerAnimated = Boolean(this._spatialRaf || (this.store.floorPickerOpen && this._spatialLvState?.size > 0));
     this.syncSpatialVisualState({ immediate: !keepPickerAnimated });
+    this._syncMultiFloorShadowCasters();
 
     // 6. Lớp phủ Cổng nối & Dẫn hướng xe nâng + Căn khung bóng đổ mềm Studio
     this.rootGroup.updateMatrixWorld(true);
@@ -3057,7 +3188,17 @@ export class FactoryScene3D {
       : (this.store.getLevelRealElevationMm ? this.store.getLevelRealElevationMm(part.levelId || 'lv-1') : this.store.getLevelElevationMm(part.levelId || 'lv-1'));
     const baseZ = (lvElevMm + (part.z || 0)) * MM_TO_M;
     const canPick = state === 'full' && Boolean(isInteractive) && part.id !== '__ghost__';
-    const targetPickables = canPick ? this.pickables : null;
+    const aidPick = String(part.assetId || '');
+    const isHollowPickPart = aidPick.startsWith('STR_')
+      || aidPick === 'FAC_OFFICE_BOOTH_01'
+      || aidPick === 'STN_ESD_TABLE_01'
+      || aidPick === 'CNT_PALLET_CAGE_01'
+      || part.moduleId === 'material_shelf_rack'
+      || part.shape === 'rack'
+      || part.shape === 'shelf'
+      || part.shape === 'cart'
+      || isElevatorPart(part);
+    const targetPickables = (canPick && isHollowPickPart) ? this.pickables : null;
 
     g.position.set(part.x * MM_TO_M, baseZ, part.y * MM_TO_M);
     g.rotation.y = -degToRad(part.rotDeg || 0);
@@ -3147,13 +3288,16 @@ export class FactoryScene3D {
           if (canPick) {
             if (obj.userData?.railDevice) {
               this.railDevicePickables.push(obj);
-            } else {
+            } else if (isHollowPickPart) {
               this.pickables.push(obj);
             }
           }
         }
       });
       g.add(built);
+      if (canPick && !isHollowPickPart) {
+        this._attachPartPickProxy(THREE, g, L, Math.max(0.25, H), W, part);
+      }
       this._attachContactShadow(THREE, g, L, W, part);
       this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, H, built, state);
       if (part.id !== '__ghost__') this.partGroups.set(part.id, { group: g, movableNodes, part });
@@ -3192,6 +3336,15 @@ export class FactoryScene3D {
       const isOpDualPose = !isCrowdGroupPart(part) && !isMultiPurposeOpPart(part) && (part.groupId === 7 || part.shape === 'operator' || String(part.assetId || '').startsWith('OPR_'));
       if (isOpDualPose) {
         const isSeatedInit = Boolean(part.seated || part.seatPartId || part.assetId === 'OPR_OPERATOR_SEATED_01');
+        // Chỉ khởi tạo thêm mô hình Ngồi (OPR_OPERATOR_SEATED_01) khi công nhân có ghế ESD đi kèm, cắt giảm 50% đa giác & RAM nhân sự cho toàn bộ OP đứng!
+        const pLv = part.levelId || 'lv-1';
+        const needsSeatedPose = isSeatedInit || Boolean(
+          (this.store?.factory?.parts || []).some(cp =>
+            cp && isChairPart(cp) &&
+            (cp.levelId || 'lv-1') === pLv &&
+            Math.hypot((cp.x || 0) - (part.x || 0), (cp.y || 0) - (part.y || 0)) <= 1650
+          )
+        );
         const standingUrl = part.assetId === 'OPR_OPERATOR_SEATED_01' ? './assets/glb/OPR_OPERATOR_01.glb' : cleanUrl;
         const seatedUrl = './assets/glb/OPR_OPERATOR_SEATED_01.glb';
         const standingMovList = Array.from(new Set([
@@ -3205,24 +3358,25 @@ export class FactoryScene3D {
           { x: 0.56, y: 1.68, z: 0.44 },
           part.id,
           isSel,
-          targetPickables,
+          null,
           () => this._scheduleRebuild(),
           standingMovList
         );
-        const seatedRes = this.modelCache.instantiateFromUrl(
-          THREE,
-          'OPR_OPERATOR_SEATED_01',
-          seatedUrl,
-          { x: 0.53, y: 1.34, z: 0.57 },
-          part.id,
-          isSel,
-          targetPickables,
-          () => this._scheduleRebuild(),
-          ['op_torso', 'op_head', 'op_arm_left', 'op_arm_right']
-        );
+        const seatedRes = needsSeatedPose
+          ? this.modelCache.instantiateFromUrl(
+              THREE,
+              'OPR_OPERATOR_SEATED_01',
+              seatedUrl,
+              { x: 0.53, y: 1.34, z: 0.57 },
+              part.id,
+              isSel,
+              null,
+              () => this._scheduleRebuild(),
+              ['op_torso', 'op_head', 'op_arm_left', 'op_arm_right']
+            )
+          : null;
         const primaryRes = isSeatedInit ? (seatedRes || standingRes) : (standingRes || seatedRes);
         if (primaryRes) {
-          // Nâng cấp họa tiết vải đồng phục phòng sạch ESD kẻ caro xanh lên áo & tay công nhân GLB
           const esdTex = getStudioPbrTextures(THREE).esdCoatBlueMap;
           const applyEsdFabric = (poseObj) => {
             if (!poseObj || !esdTex) return;
@@ -3233,7 +3387,6 @@ export class FactoryScene3D {
                 if (!m || !m.color || m.map) continue;
                 const hsl = {};
                 m.color.getHSL(hsl);
-                // Nhận diện chính xác vùng áo/mũ xanh phòng sạch ESD (hue vùng cyan/blue ~0.52..0.66, độ sáng trung bình-cao)
                 if (hsl.h >= 0.50 && hsl.h <= 0.67 && hsl.s >= 0.25 && hsl.l >= 0.30 && hsl.l <= 0.78) {
                   m.map = esdTex;
                   m.roughness = 0.68;
@@ -3247,7 +3400,6 @@ export class FactoryScene3D {
             applyEsdFabric(seatedRes?.object);
           }
           if (seatedRes) {
-            // Đẩy nhẹ +0.08m về phía trước để hông OP ngồi chuẩn giữa mặt đệm ghế ESD & không chạm tựa lưng!
             seatedRes.object.position.z = 0.08;
             seatedRes.object.visible = isSeatedInit;
             g.add(seatedRes.object);
@@ -3255,6 +3407,9 @@ export class FactoryScene3D {
           if (standingRes) {
             standingRes.object.visible = !isSeatedInit || !seatedRes;
             g.add(standingRes.object);
+          }
+          if (canPick) {
+            this._attachPartPickProxy(THREE, g, 0.58, (isSeatedInit && seatedRes) ? 1.36 : 1.70, 0.52, part);
           }
           this._attachContactShadow(THREE, g, L, W, part);
           const badgeH = (isSeatedInit && seatedRes) ? 1.34 : H;
@@ -3284,9 +3439,13 @@ export class FactoryScene3D {
       );
       if (realRes) {
         g.add(realRes.object);
+        if (canPick && !isHollowPickPart) {
+          this._attachPartPickProxy(THREE, g, L, H, W, part);
+        }
         // Gắn trọn bộ phụ kiện băng tải thẳng (Thái bản, Rãnh 10cm, Thanh treo SOP/Đèn/Vít/Hộp ESD, Cảm biến, Nút START trượt) cho băng tải thẳng dạng GLB (VD: Con lăn CNV_ROLLER_2M_01)!
         if (isStraightConveyorPart(part)) {
           const accGrp = buildConveyorAccessoriesStandalone(THREE, part);
+          mergeConveyorStaticMeshes(THREE, accGrp);
           accGrp.traverse(obj => {
             if (obj.name === 'end_sensor_led') {
               if (obj.material) {
@@ -3304,12 +3463,8 @@ export class FactoryScene3D {
               obj.castShadow = !isAuxShadow;
               obj.receiveShadow = !isAuxShadow;
               obj.userData.partId = part.id;
-              if (canPick) {
-                if (obj.userData?.railDevice) {
-                  this.railDevicePickables.push(obj);
-                } else {
-                  this.pickables.push(obj);
-                }
+              if (canPick && obj.userData?.railDevice) {
+                this.railDevicePickables.push(obj);
               }
             }
           });
@@ -3329,7 +3484,8 @@ export class FactoryScene3D {
           tankGrp.traverse(obj => {
             if (obj.isMesh) {
               obj.userData.partId = part.id;
-              if (canPick) this.pickables.push(obj);
+              obj.updateMatrix();
+              obj.matrixAutoUpdate = false;
             }
           });
           g.add(tankGrp);
@@ -5802,6 +5958,7 @@ export class FactoryScene3D {
 
     this._targetOverlayAlpha = this.store.floorPickerOpen ? 1.0 : 0.0;
     this._targetSpatialProg = isExploded ? 1.0 : 0.0;
+    this._syncMultiFloorShadowCasters();
     if (onDone) {
       if (!this._spatialDoneCbs) this._spatialDoneCbs = [];
       this._spatialDoneCbs.push(onDone);
@@ -5932,6 +6089,7 @@ export class FactoryScene3D {
           this._disposeOverlayGroup(this.floorPickerGroup);
           this.floorPickerGroup.visible = false;
         }
+        this._syncMultiFloorShadowCasters();
         this._flushSpatialDoneCbs();
       }
     };
@@ -6281,7 +6439,9 @@ export class FactoryScene3D {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const tier = this._getGraphicsTier();
-    const maxDpr = tier === 'eco' ? 1.15 : (tier === 'ultra' ? 1.75 : 1.5);
+    const isHeavyMultiFloor = (this.store?.factory?.parts?.length || 0) >= 220;
+    const i5Cap = (this._isIntegratedGpu || isHeavyMultiFloor) ? 1.18 : 1.5;
+    const maxDpr = tier === 'eco' ? 1.12 : (tier === 'ultra' ? 1.75 : i5Cap);
     const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
 
     if (this.mode === 'three' && this.renderer) {
@@ -6402,7 +6562,7 @@ export class FactoryScene3D {
       if (this.mode === 'three' && this.renderer) {
         if (this.renderer.shadowMap.enabled) {
           this._simShadowFrame = (this._simShadowFrame || 0) + 1;
-          const shadowMod = this._getGraphicsTier() === 'ultra' ? 6 : 8;
+          const shadowMod = this._getGraphicsTier() === 'ultra' ? 6 : (this._isIntegratedGpu ? 12 : 8);
           if (this._simShadowFrame % shadowMod === 0) {
             this.renderer.shadowMap.needsUpdate = true;
           }

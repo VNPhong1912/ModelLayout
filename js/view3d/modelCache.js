@@ -4,8 +4,360 @@
 // ==========================================================================
 
 import { resolveGlbUrl, ensureGlbBlobUrlIdb } from '../io/idbAssetStore.js';
+import { mergeGeometries, deinterleaveGeometry } from '../lib/BufferGeometryUtils.js';
 
 const IDB_GLB_PREFIX = 'idb://glb/';
+
+const MOVABLE_SCOPE_NAMES = new Set([
+  'fork_carriage', 'lifter_platform', 'stopper_pin', 'roller_group', 'door_panel',
+  'op_torso', 'op_head', 'op_arm_left', 'op_arm_right', 'op_leg_left', 'op_leg_right',
+  'lane_y1', 'lane_y2', 'lane_y_center', 'gantry_x_head',
+  'elevator_cabin', 'elevator_gate_front', 'elevator_gate_back',
+  'cooling_fan_1', 'cooling_fan_2', 'cooling_fan_3', 'cooling_fan_4',
+  'static_demo_jigs', 'end_sensor_led', 'andon_green', 'andon_amber', 'andon_red'
+]);
+
+const NO_MERGE_EXACT_NAMES = new Set([
+  'andon_green', 'andon_amber', 'andon_red',
+  'end_sensor_led', 'static_demo_jigs', 'door_panel'
+]);
+
+const _sharedVColMatCache = new WeakMap();
+
+function _getSharedVertexColorMaterial(THREE, isMetal, side = 0) {
+  let byKey = _sharedVColMatCache.get(THREE);
+  if (!byKey) {
+    byKey = new Map();
+    _sharedVColMatCache.set(THREE, byKey);
+  }
+  const key = `${isMetal ? 'metal' : 'matte'}|${side}`;
+  let mat = byKey.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: isMetal ? 0.34 : 0.50,
+      metalness: isMetal ? 0.76 : 0.10,
+      envMapIntensity: isMetal ? 0.82 : 0.44,
+      side
+    });
+    mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+    byKey.set(key, mat);
+  }
+  return mat;
+}
+
+function _isOperatorBlueEsdCoat(m, isOperatorAsset) {
+  if (!isOperatorAsset || !m?.color?.getHSL) return false;
+  const hsl = { h: 0, s: 0, l: 0 };
+  m.color.getHSL(hsl);
+  return hsl.h >= 0.50 && hsl.h <= 0.67 && hsl.s >= 0.25 && hsl.l >= 0.30 && hsl.l <= 0.78;
+}
+
+function _isEligibleVertexColorStandardMat(m, isOperatorAsset) {
+  if (!m || !(m.isMeshStandardMaterial || m.type === 'MeshStandardMaterial') || m.isMeshPhysicalMaterial) {
+    return false;
+  }
+  if (m.map || m.alphaMap || m.emissiveMap || m.aoMap) {
+    return false;
+  }
+  if (m.transparent || (m.opacity ?? 1) < 0.98 || m.depthWrite === false) {
+    return false;
+  }
+  const emSum = (m.emissive?.r || 0) + (m.emissive?.g || 0) + (m.emissive?.b || 0);
+  if (emSum >= 0.08) {
+    return false;
+  }
+  if (_isOperatorBlueEsdCoat(m, isOperatorAsset)) {
+    return false;
+  }
+  return true;
+}
+
+function _isNoMergeNodeName(name) {
+  if (!name) return false;
+  return NO_MERGE_EXACT_NAMES.has(name) || name.startsWith('cooling_fan_');
+}
+
+function _flipNonIndexedWinding(geo) {
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  const vCount = pos.count;
+  for (const attr of Object.values(geo.attributes)) {
+    if (!attr || !attr.itemSize) continue;
+    const itemSize = attr.itemSize;
+    for (let v = 0; v + 2 < vCount; v += 3) {
+      for (let c = 0; c < itemSize; c++) {
+        const b = attr.getComponent(v + 1, c);
+        const d = attr.getComponent(v + 2, c);
+        attr.setComponent(v + 1, c, d);
+        attr.setComponent(v + 2, c, b);
+      }
+    }
+    attr.needsUpdate = true;
+  }
+}
+
+function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
+  const isOperatorAsset = /OPR_/i.test(String(cacheKey || '')) || Boolean(holder.getObjectByName?.('op_torso'));
+
+  // 1. Khử trùng lặp Material đơn không chứa Texture (giữ nguyên mã màu Hex chính xác cho áo ESD xanh)
+  const matBySig = new Map();
+  const replacedMats = new Set();
+  holder.traverse(obj => {
+    if (!obj.isMesh || !obj.material || Array.isArray(obj.material)) return;
+    const m = obj.material;
+    if (m.map || m.normalMap || m.roughnessMap || m.metalnessMap || m.bumpMap || m.alphaMap || m.emissiveMap || m.aoMap) {
+      return;
+    }
+    const sig = `${m.type}|${m.color?.getHexString?.() || ''}|${Number(m.roughness ?? 0.5).toFixed(3)}|${Number(m.metalness ?? 0).toFixed(3)}|${Number(m.opacity ?? 1).toFixed(3)}|${m.transparent ? 1 : 0}|${m.emissive?.getHexString?.() || '000000'}|${Number(m.emissiveIntensity ?? 1).toFixed(3)}|${m.side ?? 0}|${m.flatShading ? 1 : 0}|${m.vertexColors ? 1 : 0}|${m.depthWrite === false ? 0 : 1}`;
+    const existing = matBySig.get(sig);
+    if (existing) {
+      if (existing !== m) {
+        replacedMats.add(m);
+        obj.material = existing;
+      }
+    } else {
+      matBySig.set(sig, m);
+    }
+  });
+
+  // 2. Gộp các Mesh tĩnh cùng phạm vi chuyển động (scopeAnchor):
+  //    - Các MeshStandardMaterial đặc, không Texture, không phát sáng (trừ áo ESD xanh của OP) -> gộp vào 2 nhóm vertexColors (matte / metal)
+  //    - Các Mesh còn lại -> gộp theo đúng Material và chữ ký thuộc tính (uv/color)
+  holder.updateMatrixWorld(true);
+  const bucketsByAnchor = new Map();
+  const totalVColCounts = new Map();
+  const matIds = new Map();
+  let nextMatId = 1;
+
+  holder.traverse(obj => {
+    if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+    if (obj.isSkinnedMesh || obj.isInstancedMesh || obj.visible === false) return;
+    if (obj.morphTargetInfluences?.length) return;
+    const morphKeys = obj.geometry.morphAttributes ? Object.keys(obj.geometry.morphAttributes) : [];
+    if (morphKeys.some(k => obj.geometry.morphAttributes[k]?.length > 0)) return;
+    if (obj.name && (MOVABLE_SCOPE_NAMES.has(obj.name) || _isNoMergeNodeName(obj.name))) return;
+
+    const posAttr = obj.geometry.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) return;
+
+    let scopeAnchor = null;
+    let blocked = false;
+    let cur = obj.parent;
+    while (cur) {
+      if (cur.visible === false || _isNoMergeNodeName(cur.name)) {
+        blocked = true;
+        break;
+      }
+      if (!scopeAnchor && cur.name && MOVABLE_SCOPE_NAMES.has(cur.name)) {
+        scopeAnchor = cur;
+      }
+      if (cur === holder) break;
+      cur = cur.parent;
+    }
+    if (blocked) return;
+    if (!scopeAnchor) scopeAnchor = holder;
+
+    let anchorBuckets = bucketsByAnchor.get(scopeAnchor);
+    if (!anchorBuckets) {
+      anchorBuckets = new Map();
+      bucketsByAnchor.set(scopeAnchor, anchorBuckets);
+    }
+
+    const m = obj.material;
+    if (_isEligibleVertexColorStandardMat(m, isOperatorAsset)) {
+      const isMetal = (m.metalness ?? 0) >= 0.45;
+      const side = m.side ?? 0;
+      const bucketKey = `vcol|${isMetal ? 'metal' : 'matte'}|${side}`;
+      totalVColCounts.set(bucketKey, (totalVColCounts.get(bucketKey) || 0) + 1);
+      let bucket = anchorBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          isVertexColor: true,
+          vColKey: bucketKey,
+          material: _getSharedVertexColorMaterial(THREE, isMetal, side),
+          hasUv: false,
+          hasCol: true,
+          meshes: []
+        };
+        anchorBuckets.set(bucketKey, bucket);
+      }
+      bucket.meshes.push(obj);
+      return;
+    }
+
+    const uvAttr = obj.geometry.getAttribute('uv');
+    const colAttr = obj.geometry.getAttribute('color');
+    const uvArrName = uvAttr ? (uvAttr.data?.array?.constructor?.name || uvAttr.array?.constructor?.name || 'F32') : '';
+    const colArrName = colAttr ? (colAttr.data?.array?.constructor?.name || colAttr.array?.constructor?.name || 'F32') : '';
+    const attrSig = `uv:${uvAttr ? `${uvAttr.itemSize}:${uvAttr.normalized ? 1 : 0}:${uvArrName}` : '0'}|col:${colAttr ? `${colAttr.itemSize}:${colAttr.normalized ? 1 : 0}:${colArrName}` : '0'}`;
+
+    let mId = matIds.get(m);
+    if (!mId) {
+      mId = nextMatId++;
+      matIds.set(m, mId);
+    }
+    const bucketKey = `mat|${mId}|${attrSig}`;
+    let bucket = anchorBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = { isVertexColor: false, material: m, hasUv: Boolean(uvAttr), hasCol: Boolean(colAttr), meshes: [] };
+      anchorBuckets.set(bucketKey, bucket);
+    }
+    bucket.meshes.push(obj);
+  });
+
+  const removedGeos = new Set();
+  const relMat = new THREE.Matrix4();
+
+  for (const [scopeAnchor, anchorBuckets] of bucketsByAnchor.entries()) {
+    const invAnchor = scopeAnchor.matrixWorld.clone().invert();
+    for (const bucket of anchorBuckets.values()) {
+      const minMeshes = (bucket.isVertexColor && (totalVColCounts.get(bucket.vColKey) || 0) >= 2) ? 1 : 2;
+      if (bucket.meshes.length < minMeshes) continue;
+      const geos = [];
+      let failed = false;
+      for (const srcMesh of bucket.meshes) {
+        let srcGeo = srcMesh.geometry;
+        let deinterleavedClone = null;
+        if (Object.values(srcGeo.attributes).some(a => a?.isInterleavedBufferAttribute)) {
+          deinterleavedClone = srcGeo.clone();
+          deinterleaveGeometry(deinterleavedClone);
+          srcGeo = deinterleavedClone;
+        }
+        const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+        if (deinterleavedClone && deinterleavedClone !== g) deinterleavedClone.dispose();
+
+        if (bucket.isVertexColor && srcMesh.material?.flatShading) {
+          g.deleteAttribute('normal');
+        }
+        if (!g.getAttribute('normal')) g.computeVertexNormals();
+
+        if (bucket.isVertexColor) {
+          const pos = g.getAttribute('position');
+          const vCount = pos ? pos.count : 0;
+          const srcMat = srcMesh.material;
+          const cr = srcMat?.color ? srcMat.color.r : 1;
+          const cg = srcMat?.color ? srcMat.color.g : 1;
+          const cb = srcMat?.color ? srcMat.color.b : 1;
+          const oldCol = g.getAttribute('color');
+          const colArr = new Float32Array(vCount * 3);
+          if (oldCol && oldCol.count === vCount) {
+            for (let vi = 0; vi < vCount; vi++) {
+              colArr[vi * 3] = oldCol.getX(vi) * cr;
+              colArr[vi * 3 + 1] = oldCol.getY(vi) * cg;
+              colArr[vi * 3 + 2] = oldCol.getZ(vi) * cb;
+            }
+          } else {
+            for (let vi = 0; vi < vCount; vi++) {
+              colArr[vi * 3] = cr;
+              colArr[vi * 3 + 1] = cg;
+              colArr[vi * 3 + 2] = cb;
+            }
+          }
+          g.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
+          for (const attrName of Object.keys(g.attributes)) {
+            if (attrName === 'position' || attrName === 'normal' || attrName === 'color') continue;
+            g.deleteAttribute(attrName);
+          }
+        } else {
+          for (const attrName of Object.keys(g.attributes)) {
+            if (attrName === 'position' || attrName === 'normal') continue;
+            if (attrName === 'uv' && bucket.hasUv) continue;
+            if (attrName === 'color' && bucket.hasCol) continue;
+            g.deleteAttribute(attrName);
+          }
+        }
+
+        if (g.morphAttributes) {
+          for (const mk of Object.keys(g.morphAttributes)) delete g.morphAttributes[mk];
+        }
+        relMat.multiplyMatrices(invAnchor, srcMesh.matrixWorld);
+        g.applyMatrix4(relMat);
+        if (relMat.determinant() < 0) _flipNonIndexedWinding(g);
+        if (!g.getAttribute('position') || !g.getAttribute('normal')) {
+          failed = true;
+        }
+        geos.push(g);
+      }
+
+      const merged = !failed
+        ? (geos.length === 1 ? geos[0] : (geos.length >= 2 ? mergeGeometries(geos, false) : null))
+        : null;
+      for (const g of geos) {
+        if (g !== merged) g.dispose();
+      }
+      if (!merged) continue;
+
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+      merged.userData = { _sharedCached: true };
+      const mergedMesh = new THREE.Mesh(merged, bucket.material);
+      scopeAnchor.add(mergedMesh);
+
+      for (const srcMesh of bucket.meshes) {
+        if (srcMesh.geometry) removedGeos.add(srcMesh.geometry);
+        if (srcMesh.material && !Array.isArray(srcMesh.material)) replacedMats.add(srcMesh.material);
+        srcMesh.parent?.remove(srcMesh);
+      }
+    }
+  }
+
+  // Dọn các Group trung gian rỗng không tên (bảo toàn mọi node có tên trong MOVABLE_SCOPE_NAMES)
+  const pruneEmptyGroups = (node) => {
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      pruneEmptyGroups(node.children[i]);
+    }
+    if (
+      node !== holder &&
+      node.parent &&
+      node.children.length === 0 &&
+      !node.isMesh &&
+      !node.isLight &&
+      !node.isCamera &&
+      !node.isSprite &&
+      !node.name
+    ) {
+      node.parent.remove(node);
+    }
+  };
+  pruneEmptyGroups(holder);
+
+  if (removedGeos.size > 0 || replacedMats.size > 0) {
+    const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+    const activeGeos = new Set();
+    const activeMats = new Set();
+    holder.traverse(obj => {
+      if (obj.geometry) activeGeos.add(obj.geometry);
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m && activeMats.add(m));
+        else activeMats.add(obj.material);
+      }
+    });
+    const activeTexs = new Set();
+    for (const am of activeMats) {
+      for (const tk of texSlots) {
+        if (am[tk]) activeTexs.add(am[tk]);
+      }
+    }
+    for (const oldGeo of removedGeos) {
+      if (!activeGeos.has(oldGeo) && !oldGeo.userData?._sharedCached) oldGeo.dispose?.();
+    }
+    const disposedTexs = new Set();
+    for (const oldMat of replacedMats) {
+      if (!activeMats.has(oldMat) && !oldMat.userData?._sharedCached) {
+        for (const tk of texSlots) {
+          const tex = oldMat[tk];
+          if (tex && !activeTexs.has(tex) && !disposedTexs.has(tex) && !tex.userData?._sharedCached) {
+            disposedTexs.add(tex);
+            tex.dispose?.();
+          }
+        }
+        oldMat.dispose?.();
+      }
+    }
+  }
+}
 
 function _normalizeModelInputUrl(url) {
   if (typeof url !== 'string') return url;
@@ -27,6 +379,12 @@ export class LibraryModelCache {
       this._loaderPromise = import('../lib/GLTFLoader.js').then(m => new m.GLTFLoader());
     }
     return this._loaderPromise;
+  }
+
+  optimizePrototypeScene(THREE, holder, cacheKey = '') {
+    if (!THREE || !holder) return holder;
+    _optimizeGlbPrototype(THREE, holder, cacheKey);
+    return holder;
   }
 
   _startLoadUrl(THREE, cacheKey, url, normalizeOrigin = true) {
@@ -66,6 +424,7 @@ export class LibraryModelCache {
 
         const holder = new THREE.Group();
         holder.add(scene);
+        this.optimizePrototypeScene(THREE, holder, cacheKey);
         // Đánh dấu mọi Geometry/Material/Texture trong prototype GLB là tài nguyên dùng chung (không dispose khi rebuildScene!)
         holder.traverse(obj => {
           if (obj.geometry) {
@@ -134,16 +493,9 @@ export class LibraryModelCache {
     const movableNodes = {};
     const wanted = new Set(movableNames || []);
 
-    const MOVABLE_KNOWN = new Set([
-      'fork_carriage', 'lifter_platform', 'stopper_pin', 'roller_group', 'door_panel',
-      'op_torso', 'op_head', 'op_arm_left', 'op_arm_right', 'op_leg_left', 'op_leg_right',
-      'lane_y1', 'lane_y2', 'lane_y_center', 'gantry_x_head',
-      'cooling_fan_1', 'cooling_fan_2', 'cooling_fan_3', 'cooling_fan_4',
-      'static_demo_jigs', 'end_sensor_led', 'andon_green', 'andon_amber', 'andon_red'
-    ]);
-
     inst.traverse(obj => {
-      if (obj.name && (wanted.has(obj.name) || MOVABLE_KNOWN.has(obj.name))) {
+      const isMovableSelf = Boolean(obj.name && (wanted.has(obj.name) || MOVABLE_SCOPE_NAMES.has(obj.name)));
+      if (isMovableSelf) {
         movableNodes[obj.name] = obj;
         if (!obj.userData._basePos) {
           obj.userData._basePos = { x: obj.position.x, y: obj.position.y, z: obj.position.z };
@@ -220,6 +572,10 @@ export class LibraryModelCache {
         obj.castShadow = !isGlass && !isEmissiveOnly && !isTinyDetail;
         obj.receiveShadow = !isEmissiveOnly;
         obj.userData.partId = partId;
+        if (!isMovableSelf) {
+          obj.updateMatrix();
+          obj.matrixAutoUpdate = false;
+        }
         if (pickablesOut) pickablesOut.push(obj);
       }
     });

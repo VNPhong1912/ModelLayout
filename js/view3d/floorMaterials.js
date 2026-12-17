@@ -12,7 +12,7 @@ import { degToRad } from '../core/snap.js';
 import { isElevatorPart } from '../core/assetContract.js';
 
 const MM = 0.001;
-const MAX_FLOOR_CACHE_ENTRIES = 24;
+const MAX_FLOOR_CACHE_ENTRIES = 12;
 
 function _tagSharedGpu(obj) {
   if (!obj) return obj;
@@ -39,7 +39,7 @@ export class FloorMaterialSystem {
     }
 
     const THREE = this.THREE;
-    const S = 512;
+    const S = 256;
     const c = document.createElement('canvas');
     c.width = S;
     c.height = S;
@@ -61,7 +61,7 @@ export class FloorMaterialSystem {
     rg.fillRect(0, 0, S, S);
 
     // Tạo hạt vân vi mô PBR xác định (deterministic) để bề mặt sàn có độ sâu như bê tông/epoxy thật!
-    const paintMicroGrain = (ctx2, bumpCtx, roughCtx, count, alphaDark, alphaLight, maxR = 2.4) => {
+    const paintMicroGrain = (ctx2, bumpCtx, roughCtx, count, alphaDark, alphaLight, maxR = 1.4) => {
       let seed = 1337;
       const rnd = () => {
         seed = (seed * 16807) % 2147483647;
@@ -70,7 +70,7 @@ export class FloorMaterialSystem {
       for (let i = 0; i < count; i++) {
         const x = rnd() * S;
         const y = rnd() * S;
-        const r = 0.7 + rnd() * maxR;
+        const r = 0.5 + rnd() * maxR;
         const isLight = rnd() > 0.5;
         ctx2.fillStyle = isLight ? `rgba(255,255,255,${alphaLight})` : `rgba(8,14,24,${alphaDark})`;
         ctx2.fillRect(x, y, r, r);
@@ -104,21 +104,21 @@ export class FloorMaterialSystem {
       grad.addColorStop(0.5, 'rgba(0,0,0,0.025)');
       grad.addColorStop(1, 'rgba(255,255,255,0.04)');
       g.fillStyle = grad;
-      g.fillRect(10, 10, S - 20, S - 20);
-      paintMicroGrain(g, null, rg, 550, 0.018, 0.020, 1.5);
+      g.fillRect(5, 5, S - 10, S - 10);
+      paintMicroGrain(g, null, rg, 220, 0.018, 0.020, 1.0);
 
       g.strokeStyle = darkCss;
-      g.lineWidth = 10;
+      g.lineWidth = 5;
       g.strokeRect(0, 0, S, S);
 
       bg.fillStyle = '#dcdcdc';
-      bg.fillRect(8, 8, S - 16, S - 16);
+      bg.fillRect(4, 4, S - 8, S - 8);
       bg.strokeStyle = '#1e1e1e';
-      bg.lineWidth = 12;
+      bg.lineWidth = 6;
       bg.strokeRect(0, 0, S, S);
 
       rg.strokeStyle = '#ececec'; // Ron gạch nhám lì hoàn toàn
-      rg.lineWidth = 14;
+      rg.lineWidth = 7;
       rg.strokeRect(0, 0, S, S);
 
       matProps = { roughness: 0.60, metalness: 0.04, normalScale: 0.45, envMapIntensity: 0.46 };
@@ -129,29 +129,29 @@ export class FloorMaterialSystem {
       rg.fillStyle = '#9c9c9c';
       rg.fillRect(0, 0, S, S);
 
-      const sheen = g.createRadialGradient(S * 0.35, S * 0.35, 20, S * 0.5, S * 0.5, S * 0.72);
+      const sheen = g.createRadialGradient(S * 0.35, S * 0.35, 10, S * 0.5, S * 0.5, S * 0.72);
       sheen.addColorStop(0, 'rgba(255, 255, 255, 0.035)');
       sheen.addColorStop(1, 'rgba(0, 0, 0, 0.025)');
       g.fillStyle = sheen;
       g.fillRect(0, 0, S, S);
 
       // Biến thiên độ nhám rất êm nhẹ để mặt sàn tự nhiên, không gương lóa
-      const rVar = rg.createRadialGradient(S * 0.3, S * 0.4, 24, S * 0.5, S * 0.5, S * 0.72);
+      const rVar = rg.createRadialGradient(S * 0.3, S * 0.4, 12, S * 0.5, S * 0.5, S * 0.72);
       rVar.addColorStop(0, 'rgba(128, 128, 128, 0.24)');
       rVar.addColorStop(1, 'rgba(176, 176, 176, 0.20)');
       rg.fillStyle = rVar;
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, null, rg, 700, 0.012, 0.012, 1.3);
+      paintMicroGrain(g, null, rg, 280, 0.012, 0.012, 0.9);
 
       // Khe giãn nở mảnh chuẩn nhà xưởng điện tử
       g.strokeStyle = 'rgba(15, 23, 42, 0.24)';
-      g.lineWidth = 2.5;
-      g.strokeRect(1.5, 1.5, S - 3, S - 3);
+      g.lineWidth = 1.5;
+      g.strokeRect(1, 1, S - 2, S - 2);
 
       // Lưới đồng tiếp địa ESD siêu mảnh tinh tế
       g.strokeStyle = 'rgba(226, 232, 240, 0.06)';
-      g.setLineDash([12, 16]);
-      g.lineWidth = 1.2;
+      g.setLineDash([6, 8]);
+      g.lineWidth = 1.0;
       g.beginPath();
       g.moveTo(S * 0.5, 0); g.lineTo(S * 0.5, S);
       g.moveTo(0, S * 0.5); g.lineTo(S, S * 0.5);
@@ -159,12 +159,12 @@ export class FloorMaterialSystem {
       g.setLineDash([]);
 
       bg.strokeStyle = '#383838';
-      bg.lineWidth = 4;
-      bg.strokeRect(1.5, 1.5, S - 3, S - 3);
+      bg.lineWidth = 2;
+      bg.strokeRect(1, 1, S - 2, S - 2);
 
       rg.strokeStyle = '#ececec';
-      rg.lineWidth = 6;
-      rg.strokeRect(1.5, 1.5, S - 3, S - 3);
+      rg.lineWidth = 3;
+      rg.strokeRect(1, 1, S - 2, S - 2);
 
       matProps = { roughness: 0.60, metalness: 0.03, normalScale: 0.24, envMapIntensity: 0.42 };
     } else if (surface === 'checker_metal') {
@@ -182,26 +182,26 @@ export class FloorMaterialSystem {
         ctx2.rotate(angle);
         ctx2.fillStyle = col;
         ctx2.beginPath();
-        ctx2.ellipse(0, 0, 38, 11, 0, 0, Math.PI * 2);
+        ctx2.ellipse(0, 0, 19, 5.5, 0, 0, Math.PI * 2);
         ctx2.fill();
         ctx2.restore();
       };
 
-      const step = 128;
-      for (let y = 64; y < S; y += step) {
-        for (let x = 64; x < S; x += step) {
+      const step = 64;
+      for (let y = 32; y < S; y += step) {
+        for (let x = 32; x < S; x += step) {
           const odd = (((x / step) | 0) + ((y / step) | 0)) % 2 === 0;
           const ang = odd ? Math.PI / 4 : -Math.PI / 4;
-          drawLug(g, x - 12, y - 12, ang, lightCss);
-          drawLug(g, x + 12, y + 12, ang, lightCss);
-          drawLug(bg, x - 12, y - 12, ang, '#ffffff');
-          drawLug(bg, x + 12, y + 12, ang, '#ffffff');
-          drawLug(rg, x - 12, y - 12, ang, '#303030');
-          drawLug(rg, x + 12, y + 12, ang, '#303030');
+          drawLug(g, x - 6, y - 6, ang, lightCss);
+          drawLug(g, x + 6, y + 6, ang, lightCss);
+          drawLug(bg, x - 6, y - 6, ang, '#ffffff');
+          drawLug(bg, x + 6, y + 6, ang, '#ffffff');
+          drawLug(rg, x - 6, y - 6, ang, '#303030');
+          drawLug(rg, x + 6, y + 6, ang, '#303030');
         }
       }
       g.strokeStyle = darkCss;
-      g.lineWidth = 5;
+      g.lineWidth = 2.5;
       g.strokeRect(0, 0, S, S);
 
       matProps = { roughness: 0.48, metalness: 0.78, normalScale: 0.95, envMapIntensity: 0.95 };
@@ -210,18 +210,18 @@ export class FloorMaterialSystem {
       g.fillRect(0, 0, S, S);
       rg.fillStyle = '#7c7c7c';
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, bg, rg, 900, 0.04, 0.03, 3.0);
+      paintMicroGrain(g, bg, rg, 360, 0.04, 0.03, 1.8);
       g.fillStyle = darkCss;
-      g.fillRect(0, 0, 8, S);
-      g.fillRect(S * 0.5, 0, 6, S);
-      g.fillRect(0, S * 0.5, S * 0.5, 5);
-      g.fillRect(S * 0.5, S - 6, S * 0.5, 6);
+      g.fillRect(0, 0, 4, S);
+      g.fillRect(S * 0.5, 0, 3, S);
+      g.fillRect(0, S * 0.5, S * 0.5, 2.5);
+      g.fillRect(S * 0.5, S - 3, S * 0.5, 3);
       bg.strokeStyle = '#222222';
-      bg.lineWidth = 8;
+      bg.lineWidth = 4;
       bg.strokeRect(0, 0, S * 0.5, S * 0.5);
       bg.strokeRect(S * 0.5, S * 0.5, S * 0.5, S * 0.5);
       rg.strokeStyle = '#e0e0e0';
-      rg.lineWidth = 10;
+      rg.lineWidth = 5;
       rg.strokeRect(0, 0, S * 0.5, S * 0.5);
       rg.strokeRect(S * 0.5, S * 0.5, S * 0.5, S * 0.5);
       matProps = { roughness: 0.62, metalness: 0.04, normalScale: 0.50, envMapIntensity: 0.65 };
@@ -231,15 +231,15 @@ export class FloorMaterialSystem {
       g.fillRect(0, 0, S, S);
       rg.fillStyle = '#a4a4a4';
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, bg, rg, 2200, 0.05, 0.04, 3.0);
+      paintMicroGrain(g, bg, rg, 800, 0.05, 0.04, 1.8);
       g.strokeStyle = 'rgba(10, 16, 26, 0.36)';
-      g.lineWidth = 5;
+      g.lineWidth = 2.5;
       g.strokeRect(0, 0, S, S);
       bg.strokeStyle = '#262626';
-      bg.lineWidth = 6;
+      bg.lineWidth = 3;
       bg.strokeRect(0, 0, S, S);
       rg.strokeStyle = '#ececec';
-      rg.lineWidth = 8;
+      rg.lineWidth = 4;
       rg.strokeRect(0, 0, S, S);
       matProps = { roughness: 0.74, metalness: 0.05, normalScale: 0.52, envMapIntensity: 0.62 };
     }
@@ -338,7 +338,7 @@ export class FloorMaterialSystem {
   }
 
   /**
-   * Tạo vật liệu cho 1 tấm sàn (Slab) qua bộ đệm LRU giới hạn <= 24 mục,
+   * Tạo vật liệu cho 1 tấm sàn (Slab) qua bộ đệm LRU giới hạn <= 12 mục,
    * đánh dấu _sharedCached = true và giải phóng mục bị loại sạch VRAM.
    */
   createSlabMaterial(slab = {}, isSelected = false, isExtrudedMmUV = false) {

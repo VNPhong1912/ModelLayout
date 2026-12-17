@@ -35,9 +35,38 @@ export class StudioThumbRenderer {
     this._renderer = null;
     this._scene = null;
     this._cam = null;
-    this._width = 192;
-    this._height = 144;
+    this._width = 160;
+    this._height = 120;
     this._disabled = false;
+    this._idleReleaseTimer = null;
+    this._webpSupported = null;
+  }
+
+  _disposeRenderer() {
+    if (this._idleReleaseTimer) {
+      clearTimeout(this._idleReleaseTimer);
+      this._idleReleaseTimer = null;
+    }
+    if (!this._renderer) return;
+    try {
+      this._renderer.renderLists?.dispose?.();
+      this._renderer.forceContextLoss?.();
+      this._renderer.dispose?.();
+    } catch (_) { /* ignore */ }
+    this._renderer = null;
+    this._scene = null;
+    this._cam = null;
+  }
+
+  _scheduleIdleContextRelease() {
+    if (this._idleReleaseTimer) clearTimeout(this._idleReleaseTimer);
+    if (!this._renderer || this._queue.length > 0) return;
+    this._idleReleaseTimer = setTimeout(() => {
+      this._idleReleaseTimer = null;
+      if (this._queue.length === 0) {
+        this._disposeRenderer();
+      }
+    }, 1200);
   }
 
   _ensureRenderer(THREE) {
@@ -150,11 +179,16 @@ export class StudioThumbRenderer {
   }
 
   _scheduleFlush() {
+    if (this._idleReleaseTimer) {
+      clearTimeout(this._idleReleaseTimer);
+      this._idleReleaseTimer = null;
+    }
     if (this._rafId || typeof requestAnimationFrame !== 'function') return;
     this._rafId = requestAnimationFrame(() => {
       this._rafId = 0;
       this._processBatch(3);
       if (this._queue.length) this._scheduleFlush();
+      else this._scheduleIdleContextRelease();
     });
   }
 
@@ -355,9 +389,30 @@ export class StudioThumbRenderer {
 
     this._renderer.setClearColor(0x000000, 0);
     this._renderer.render(this._scene, this._cam);
-    const dataUrl = this._renderer.domElement.toDataURL('image/png');
+    let dataUrl = '';
+    if (this._webpSupported !== false) {
+      dataUrl = this._renderer.domElement.toDataURL('image/webp', 0.84);
+      if (this._webpSupported === null) {
+        this._webpSupported = typeof dataUrl === 'string' && dataUrl.startsWith('data:image/webp');
+      }
+    }
+    if (!this._webpSupported) {
+      dataUrl = this._renderer.domElement.toDataURL('image/png');
+    }
 
     this._scene.remove(holder);
+    // Giải phóng ngay các Geometry/Material tạm không nằm trong bộ đệm dùng chung (_sharedCached)
+    holder.traverse((node) => {
+      if (node.geometry && !node.geometry.userData?._sharedCached) {
+        node.geometry.dispose?.();
+      }
+      const mats = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
+      for (const m of mats) {
+        if (m && !m.userData?._sharedCached) {
+          m.dispose?.();
+        }
+      }
+    });
     return dataUrl;
   }
 

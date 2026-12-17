@@ -13,11 +13,14 @@ import {
   buildConveyorAccessories3D,
   buildConveyorAccessories2D
 } from './conveyorAccessories.js';
+import { mergeGeometries } from '../lib/BufferGeometryUtils.js';
 
 const MM = 0.001;
+const MAX_BELT_GEO_CACHE = 48;
 
 // Cache các BufferGeometry chi tiết cố định (bánh răng/cánh tản nhiệt/gối bi) để đặt 100 băng tải vẫn siêu nhẹ
 const _geoCache = new WeakMap();
+const _beltGeoCache = new WeakMap();
 
 function getSharedPartsGeo(THREE) {
   let g = _geoCache.get(THREE);
@@ -60,9 +63,22 @@ function getSharedPartsGeo(THREE) {
 
 /**
  * Tạo Geometry dải băng tải PVC khép kín ôm vòng tròn 180° quanh 2 lô tang trống đầu-cuối
- * Không bị méo bán kính lô khi kéo dài L từ 0.5m lên 15m!
+ * Không bị méo bán kính lô khi kéo dài L từ 0.5m lên 15m! (Bộ đệm LRU <= 48 mục dùng chung)
  */
 function buildContinuousBeltGeometry(THREE, spanCentersM, drumRadiusM, beltWidthM, thicknessM = 0.006) {
+  let cache = _beltGeoCache.get(THREE);
+  if (!cache) {
+    cache = new Map();
+    _beltGeoCache.set(THREE, cache);
+  }
+  const key = `${spanCentersM.toFixed(3)}|${drumRadiusM.toFixed(4)}|${beltWidthM.toFixed(3)}|${thicknessM.toFixed(4)}`;
+  if (cache.has(key)) {
+    const hit = cache.get(key);
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+
   const halfSpan = Math.max(0.08, spanCentersM * 0.5);
   const rOut = drumRadiusM + thicknessM;
   const rIn = drumRadiusM;
@@ -101,7 +117,292 @@ function buildContinuousBeltGeometry(THREE, spanCentersM, drumRadiusM, beltWidth
   });
   // Căn tâm chiều rộng dây băng về Z = 0
   geo.translate(0, 0, -beltWidthM * 0.5);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  geo.userData = { ...(geo.userData || {}), _sharedCached: true };
+
+  while (cache.size >= MAX_BELT_GEO_CACHE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = cache.get(oldestKey);
+    cache.delete(oldestKey);
+    if (evicted?.userData) evicted.userData._sharedCached = false;
+  }
+  cache.set(key, geo);
   return geo;
+}
+
+function _isPreservedConveyorNode(obj) {
+  if (!obj) return false;
+  if (obj.userData?.railDevice || obj.userData?.isMountedAcc) return true;
+  const nm = obj.name;
+  if (!nm) return false;
+  return (
+    nm === 'roller_group' ||
+    nm === 'end_sensor_led' ||
+    nm === 'end_sensor_beam' ||
+    nm.startsWith('rail_dev_') ||
+    nm.startsWith('andon_') ||
+    nm.startsWith('pth_cooling_fan_') ||
+    nm.startsWith('led_wash_')
+  );
+}
+
+function _flipNonIndexedWinding(geo) {
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  const vCount = pos.count;
+  for (const attr of Object.values(geo.attributes)) {
+    if (!attr || !attr.itemSize) continue;
+    const itemSize = attr.itemSize;
+    for (let v = 0; v + 2 < vCount; v += 3) {
+      for (let c = 0; c < itemSize; c++) {
+        const b = attr.getComponent(v + 1, c);
+        const d = attr.getComponent(v + 2, c);
+        attr.setComponent(v + 1, c, d);
+        attr.setComponent(v + 2, c, b);
+      }
+    }
+    attr.needsUpdate = true;
+  }
+}
+
+function _bakeTransformedNonIndexedGeo(srcGeo, relMat, keepUv, keepCol) {
+  const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  if (!g.getAttribute('normal')) g.computeVertexNormals();
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName === 'position' || attrName === 'normal') continue;
+    if (attrName === 'uv' && keepUv) continue;
+    if (attrName === 'color' && keepCol) continue;
+    g.deleteAttribute(attrName);
+  }
+  g.applyMatrix4(relMat);
+  if (relMat.determinant() < 0) _flipNonIndexedWinding(g);
+  return g;
+}
+
+/**
+ * Gộp toàn bộ Mesh tĩnh trên băng tải theo từng Material (bảo toàn 100% node chuyển động, đèn LED, Andon, quạt PTH & phụ kiện kéo trượt).
+ * Tuân thủ nghiêm ngặt Luật B: Geometry gộp riêng cho từng băng tải phải đặt userData = { _sharedCached: false }.
+ */
+export function mergeConveyorStaticMeshes(THREE, root) {
+  if (!THREE || !root) return root;
+  root.updateMatrixWorld(true);
+
+  const candidateDisposeGeos = new Set();
+  const relMat = new THREE.Matrix4();
+
+  // 1. Gộp các vạch chia ô trong Group 'belt_pitch_marks' thành 1 Mesh duy nhất bên trong Group này
+  let pitchGrp = null;
+  root.traverse(obj => {
+    if (!pitchGrp && obj !== root && obj.name === 'belt_pitch_marks' && !obj.isMesh) {
+      pitchGrp = obj;
+    }
+  });
+  if (pitchGrp) {
+    const pitchMeshes = pitchGrp.children.filter(
+      ch => ch && ch.isMesh && ch.geometry && ch.material && !Array.isArray(ch.material) && ch.visible !== false
+    );
+    const hiddenPitchMeshes = pitchGrp.children.filter(ch => ch && ch.isMesh && ch.visible === false);
+    for (const hm of hiddenPitchMeshes) {
+      if (hm.geometry) candidateDisposeGeos.add(hm.geometry);
+      pitchGrp.remove(hm);
+    }
+    if (pitchMeshes.length >= 2) {
+      const invPitch = pitchGrp.matrixWorld.clone().invert();
+      const hasUv = pitchMeshes.every(m => Boolean(m.geometry.getAttribute('uv')));
+      const hasCol = pitchMeshes.every(m => Boolean(m.geometry.getAttribute('color')));
+      const pGeos = [];
+      for (const pm of pitchMeshes) {
+        relMat.multiplyMatrices(invPitch, pm.matrixWorld);
+        pGeos.push(_bakeTransformedNonIndexedGeo(pm.geometry, relMat, hasUv, hasCol));
+      }
+      const mergedPitchGeo = mergeGeometries(pGeos, false);
+      for (const pg of pGeos) pg.dispose();
+      if (mergedPitchGeo) {
+        mergedPitchGeo.computeBoundingBox();
+        mergedPitchGeo.computeBoundingSphere();
+        mergedPitchGeo.userData = { _sharedCached: false };
+        const mergedPitchMesh = new THREE.Mesh(mergedPitchGeo, pitchMeshes[0].material);
+        mergedPitchMesh.castShadow = false;
+        mergedPitchMesh.receiveShadow = false;
+        mergedPitchMesh.userData = { isMergedPitchMarks: true };
+        for (const pm of pitchMeshes) {
+          if (pm.geometry) candidateDisposeGeos.add(pm.geometry);
+          pitchGrp.remove(pm);
+        }
+        pitchGrp.add(mergedPitchMesh);
+        pitchGrp.userData = { ...(pitchGrp.userData || {}), isMergedPitchMarks: true };
+      }
+    } else if (pitchMeshes.length === 1) {
+      pitchMeshes[0].userData = { ...(pitchMeshes[0].userData || {}), isMergedPitchMarks: true };
+      pitchGrp.userData = { ...(pitchGrp.userData || {}), isMergedPitchMarks: true };
+    }
+  }
+
+  // 1b. Gộp 8 chi tiết cánh + bầu quạt bên trong từng Group rotor 'pth_cooling_fan_*' thành 1 Mesh duy nhất (giữ nguyên Group quay quanh trục Y)
+  const fanRotorGroups = [];
+  root.traverse(obj => {
+    if (obj !== root && !obj.isMesh && obj.name && obj.name.startsWith('pth_cooling_fan_')) {
+      fanRotorGroups.push(obj);
+    }
+  });
+  for (const rotorGrp of fanRotorGroups) {
+    const bladeMeshes = [];
+    rotorGrp.traverse(sub => {
+      if (sub.isMesh && sub.geometry && sub.material && !Array.isArray(sub.material) && sub.visible !== false) {
+        bladeMeshes.push(sub);
+      }
+    });
+    if (bladeMeshes.length >= 2) {
+      const firstMat = bladeMeshes[0].material;
+      if (bladeMeshes.every(m => m.material === firstMat)) {
+        const invRotor = rotorGrp.matrixWorld.clone().invert();
+        const hasUv = bladeMeshes.every(m => Boolean(m.geometry.getAttribute('uv')));
+        const hasCol = bladeMeshes.every(m => Boolean(m.geometry.getAttribute('color')));
+        const rGeos = [];
+        for (const bm of bladeMeshes) {
+          relMat.multiplyMatrices(invRotor, bm.matrixWorld);
+          rGeos.push(_bakeTransformedNonIndexedGeo(bm.geometry, relMat, hasUv, hasCol));
+        }
+        const mergedRotorGeo = mergeGeometries(rGeos, false);
+        for (const rg of rGeos) rg.dispose();
+        if (mergedRotorGeo) {
+          mergedRotorGeo.computeBoundingBox();
+          mergedRotorGeo.computeBoundingSphere();
+          mergedRotorGeo.userData = { _sharedCached: false };
+          const mergedRotorMesh = new THREE.Mesh(mergedRotorGeo, firstMat);
+          mergedRotorMesh.castShadow = false;
+          mergedRotorMesh.receiveShadow = true;
+          mergedRotorMesh.updateMatrix();
+          mergedRotorMesh.matrixAutoUpdate = false;
+          while (rotorGrp.children.length > 0) {
+            const ch = rotorGrp.children[0];
+            ch.traverse?.(s => { if (s.geometry) candidateDisposeGeos.add(s.geometry); });
+            rotorGrp.remove(ch);
+          }
+          rotorGrp.add(mergedRotorMesh);
+        }
+      }
+    }
+  }
+
+  // 2. Thu thập các Mesh tĩnh còn lại dưới root theo (material, depthWriteFlag, attrSig)
+  const matIds = new Map();
+  let nextMatId = 1;
+  const buckets = new Map();
+
+  root.traverse(obj => {
+    if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+    if (obj.visible === false) return;
+
+    let cur = obj;
+    let skip = false;
+    while (cur && cur !== root) {
+      if (cur.visible === false || cur.name === 'belt_pitch_marks' || _isPreservedConveyorNode(cur)) {
+        skip = true;
+        break;
+      }
+      cur = cur.parent;
+    }
+    if (skip) return;
+
+    let mId = matIds.get(obj.material);
+    if (!mId) {
+      mId = nextMatId++;
+      matIds.set(obj.material, mId);
+    }
+    const depthWriteFlag = obj.material.depthWrite === false ? 0 : 1;
+    const uvAttr = obj.geometry.getAttribute('uv');
+    const colAttr = obj.geometry.getAttribute('color');
+    const attrSig = `${uvAttr ? uvAttr.itemSize : 0}|${colAttr ? colAttr.itemSize : 0}`;
+    const bKey = `${mId}|${depthWriteFlag}|${attrSig}`;
+
+    let bucket = buckets.get(bKey);
+    if (!bucket) {
+      bucket = {
+        material: obj.material,
+        depthWriteFlag,
+        hasUv: Boolean(uvAttr),
+        hasCol: Boolean(colAttr),
+        meshes: []
+      };
+      buckets.set(bKey, bucket);
+    }
+    bucket.meshes.push(obj);
+  });
+
+  const invRoot = root.matrixWorld.clone().invert();
+  for (const bucket of buckets.values()) {
+    if (bucket.meshes.length === 1) {
+      const onlyMesh = bucket.meshes[0];
+      onlyMesh.updateMatrix();
+      onlyMesh.matrixAutoUpdate = false;
+      continue;
+    }
+    const geos = [];
+    for (const srcMesh of bucket.meshes) {
+      relMat.multiplyMatrices(invRoot, srcMesh.matrixWorld);
+      geos.push(_bakeTransformedNonIndexedGeo(srcMesh.geometry, relMat, bucket.hasUv, bucket.hasCol));
+    }
+    const mergedGeo = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!mergedGeo) continue;
+
+    mergedGeo.computeBoundingBox();
+    mergedGeo.computeBoundingSphere();
+    mergedGeo.userData = { _sharedCached: false };
+
+    const mergedMesh = new THREE.Mesh(mergedGeo, bucket.material);
+    mergedMesh.castShadow = bucket.depthWriteFlag !== 0 && bucket.meshes.some(m => m.castShadow !== false);
+    mergedMesh.receiveShadow = bucket.depthWriteFlag !== 0 && bucket.meshes.some(m => m.receiveShadow !== false);
+    mergedMesh.updateMatrix();
+    mergedMesh.matrixAutoUpdate = false;
+    root.add(mergedMesh);
+
+    for (const srcMesh of bucket.meshes) {
+      if (srcMesh.geometry) candidateDisposeGeos.add(srcMesh.geometry);
+      srcMesh.parent?.remove(srcMesh);
+    }
+  }
+
+  // 3. Dọn các Group trung gian rỗng không thuộc nhóm bảo toàn & khóa ma trận các Group tĩnh còn lại
+  const pruneStaticGroups = (node, insidePreserved = false) => {
+    const preservedHere = insidePreserved || node.name === 'belt_pitch_marks' || _isPreservedConveyorNode(node);
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      pruneStaticGroups(node.children[i], preservedHere);
+    }
+    if (node === root || preservedHere) return;
+    if (
+      node.parent &&
+      node.children.length === 0 &&
+      !node.isMesh &&
+      !node.isSprite &&
+      !node.isLine &&
+      !node.isLight
+    ) {
+      node.parent.remove(node);
+    } else if (!node.isMesh && !node.isSprite) {
+      node.updateMatrix();
+      node.matrixAutoUpdate = false;
+    }
+  };
+  pruneStaticGroups(root, false);
+
+  // 4. Giải phóng sạch các BufferGeometry tạm thời (chỉ dispose khi !_sharedCached và không còn gắn trên cây)
+  if (candidateDisposeGeos.size > 0) {
+    const stillUsedGeos = new Set();
+    root.traverse(obj => {
+      if (obj.geometry) stillUsedGeos.add(obj.geometry);
+    });
+    for (const geo of candidateDisposeGeos) {
+      if (geo && !geo.userData?._sharedCached && !stillUsedGeos.has(geo)) {
+        geo.dispose?.();
+      }
+    }
+  }
+
+  return root;
 }
 
 export const BELT_CONVEYOR_1M_MODULE = {
@@ -195,17 +496,24 @@ export const BELT_CONVEYOR_1M_MODULE = {
     const pitchM = pitchCm * 0.01;
     const markSpan = Math.max(0.16, drumSpan - 0.015);
     const markHalf = markSpan * 0.5;
-    const markCount = Math.ceil(markSpan / pitchM) + 2;
+    const safeHalf = Math.max(0, markHalf - pitchM * 0.5);
+    const markCount = Math.max(1, Math.floor((safeHalf * 2) / pitchM) + 1);
+    const firstMarkX = -((markCount - 1) * 0.5) * pitchM;
     const markMat = isLowReturn ? mats.pitchMarkReturn : mats.pitchMarkWhite;
     const pitchMarksGrp = new THREE.Group();
     pitchMarksGrp.name = 'belt_pitch_marks';
-    pitchMarksGrp.userData = { pitchM, halfSpan: markHalf, beltY: H + 0.0014, markMat };
+    pitchMarksGrp.userData = {
+      pitchM,
+      halfSpan: markHalf,
+      maxSlideHalfM: Math.min(pitchM * 0.5, markHalf),
+      beltY: H + 0.0014,
+      markMat
+    };
     for (let i = 0; i < markCount; i++) {
-      const mx = -markHalf + i * pitchM;
+      const mx = firstMarkX + i * pitchM;
       const bar = new THREE.Mesh(geos.unitBox, markMat);
       bar.scale.set(0.0055, 0.0018, Math.max(0.06, beltW - 0.056));
       bar.position.set(mx, H + 0.0014, 0);
-      bar.visible = mx >= -markHalf && mx <= markHalf;
       bar.castShadow = false;
       bar.receiveShadow = false;
       pitchMarksGrp.add(bar);
@@ -469,6 +777,7 @@ export const BELT_CONVEYOR_1M_MODULE = {
     // 7. CÁC PHỤ KIỆN LẮP KÈM (THÁI BẢN, RÃNH 10CM, ĐÈN, SOP, VÍT, HỘP ESD, KHAY, NÚT START)
     // ======================================================================
     buildConveyorAccessories3D(THREE, part, acc, { addBox, addCylX, addCylZ, root, geos, hasOwnGuide: true });
+    mergeConveyorStaticMeshes(THREE, root);
 
     return root;
   },

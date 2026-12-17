@@ -10,6 +10,7 @@
 
 import { getMechanicalMaterials } from './materials.js';
 import { buildConveyorAccessoriesStandalone } from './conveyorAccessories.js';
+import { mergeConveyorStaticMeshes } from './beltConveyor1m.js';
 
 const MM = 0.001;
 
@@ -133,6 +134,7 @@ export const PTH_CHAIN_MODULE = {
     addBox(THREE, g, 0.11, 0.018, railZ * 2 + 0.02, motX, isSlim ? 0.042 : Hm - 0.125, 0, mats.bearingCast);
     addCyl(THREE, g, isSlim ? 0.032 : 0.056, isSlim ? 0.14 : 0.21, motX, isSlim ? 0.032 : Hm - 0.185, 0, mats.motorBody, 'z', 16);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };
@@ -183,6 +185,7 @@ export const WHEEL_MANUAL_MODULE = {
       }
     }
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };
@@ -223,6 +226,7 @@ export const JIG_RETURN_HORIZ_MODULE = {
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, motX, Hm - 0.12, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, motX, Hm - 0.172, 0, mats.motorBody, 'z', 14);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };
@@ -274,6 +278,7 @@ export const JIG_XFER_CROSS_MODULE = {
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, 0, Hm - 0.125, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, 0, Hm - 0.178, 0, mats.motorBody, 'z', 14);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };
@@ -341,6 +346,7 @@ export const BALL_TRANSFER_MODULE = {
       }
     }
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };
@@ -534,6 +540,7 @@ export const CURVED_CONVEYOR_MODULE = {
     // 6. Động cơ giảm tốc treo gọn dưới cung giữa
     const midA = spec.a0 + spec.theta * 0.5;
     addCyl(THREE, arcGroup, 0.056, 0.20, spec.radiusM * Math.cos(midA), spec.hM - 0.18, spec.radiusM * Math.sin(midA), mats.motorBody, 'y', 14);
+    mergeConveyorStaticMeshes(THREE, g);
     return g;
   }
 };

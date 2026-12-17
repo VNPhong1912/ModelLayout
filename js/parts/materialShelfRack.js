@@ -4,6 +4,7 @@
 // ==========================================================================
 
 import { getMechanicalMaterials } from './materials.js';
+import { mergeConveyorStaticMeshes } from './beltConveyor1m.js';
 
 const MM = 0.001;
 
@@ -219,6 +220,7 @@ export const MATERIAL_SHELF_RACK_MODULE = {
       }
     }
 
+    mergeConveyorStaticMeshes(THREE, root);
     return root;
   },
 
