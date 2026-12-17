@@ -520,14 +520,14 @@ export class FlowchartRoutingEditor {
         this.selectedEdgeId = null;
         this.pan = { x: 24, y: 28 };
         this.zoom = 1;
-        this.onCommit?.(t('fc_toast_sync_crowd'));
+        this.onCommit?.();
       } else if (this.flowMode === 'vehicle') {
         this.store.syncVehicleRoutingFromScene(true);
         this.selectedNodeId = null;
         this.selectedEdgeId = null;
         this.pan = { x: 24, y: 28 };
         this.zoom = 1;
-        this.onCommit?.(t('fc_toast_sync_veh'));
+        this.onCommit?.();
       } else {
         const lineKey = this.activeLineKey;
         this.store.syncRoutingFromOperators(true, lineKey);
@@ -535,7 +535,7 @@ export class FlowchartRoutingEditor {
         this.selectedEdgeId = null;
         this.pan = { x: 24, y: 28 };
         this.zoom = 1;
-        this.onCommit?.(t('fc_toast_sync_op'));
+        this.onCommit?.();
       }
       this.render();
     });
@@ -546,11 +546,11 @@ export class FlowchartRoutingEditor {
       if (this.flowMode === 'crowd') {
         this.store.factory.crowdRouting = createDefaultCrowdRouting();
         this.store.syncCrowdRoutingFromScene(true);
-        this.onCommit?.(t('fc_reset'));
+        this.onCommit?.();
       } else if (this.flowMode === 'vehicle') {
         this.store.factory.vehicleRouting = createDefaultVehicleRouting();
         this.store.syncVehicleRoutingFromScene(true);
-        this.onCommit?.(t('fc_reset'));
+        this.onCommit?.();
       } else {
         const map = ensureLineRoutings(this.store.factory);
         const lk = this.activeLineKey || DEFAULT_LINE_KEY;
@@ -566,7 +566,7 @@ export class FlowchartRoutingEditor {
         if (this.store?.factory?.routing && Object.keys(map).length <= 1) {
           this.store.factory.routing.autoSync = false;
         }
-        this.onCommit?.(t('fc_reset'));
+        this.onCommit?.();
       }
       this.selectedNodeId = null;
       this.selectedEdgeId = null;
@@ -582,7 +582,7 @@ export class FlowchartRoutingEditor {
       rt.initialLabel = val;
       const inNode = rt.nodes.find(n => n.type === 'input');
       if (inNode) inNode.outputLabel = val;
-      this.onCommit?.(t('fc_toast_init_lbl', { val }));
+      this.onCommit?.();
       this.render();
     });
 
@@ -786,7 +786,7 @@ export class FlowchartRoutingEditor {
               toPort: targetPort,
               branch: d.branch
             });
-            this.onCommit?.(t('fc_toast_link_added'));
+            this.onCommit?.();
           }
         }
         this.render();
@@ -852,7 +852,7 @@ export class FlowchartRoutingEditor {
         this.store.snapshot();
         this._markManualEdit(rt);
         edge.branch = edge.branch === 'ng' ? 'ok' : 'ng';
-        this.onCommit?.(edge.branch === 'ng' ? t('fc_toast_branch_ng') : t('fc_toast_branch_ok'));
+        this.onCommit?.();
         this.render();
         return;
       }
@@ -967,7 +967,7 @@ export class FlowchartRoutingEditor {
           this.store.emit('geometry');
         }
       }
-      this.onCommit?.(t('fc_toast_node_upd'));
+      this.onCommit?.();
       this.render();
     });
 
@@ -1007,7 +1007,7 @@ export class FlowchartRoutingEditor {
         rt.nodes = rt.nodes.filter(n => n.id !== nd.id);
         rt.edges = rt.edges.filter(ed => ed.from !== nd.id && ed.to !== nd.id);
         this.selectedNodeId = rt.nodes[0]?.id || null;
-        this.onCommit?.(t('fc_toast_node_del'));
+        this.onCommit?.();
         this.render();
       }
     });
@@ -1022,7 +1022,7 @@ export class FlowchartRoutingEditor {
     this._markManualEdit(rt);
     rt.edges = rt.edges.filter(x => x.id !== eid);
     if (this.selectedEdgeId === eid) this.selectedEdgeId = null;
-    this.onCommit?.(t('fc_toast_edge_del'));
+    this.onCommit?.();
     this.render();
     return true;
   }
@@ -1077,7 +1077,7 @@ export class FlowchartRoutingEditor {
     };
     rt.nodes.push(newNode);
     this.selectedNodeId = newNode.id;
-    this.onCommit?.(t('fc_toast_node_add'));
+    this.onCommit?.();
     this.render();
   }
 
@@ -1120,7 +1120,7 @@ export class FlowchartRoutingEditor {
     }
     this.pan = { x: 24, y: 28 };
     this.zoom = 1;
-    this.onCommit?.(t('fc_toast_layout_done'));
+    this.onCommit?.();
     this.render();
   }
 

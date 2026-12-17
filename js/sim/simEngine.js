@@ -2524,6 +2524,25 @@ export class FactorySimEngine {
         cnt.carriedByOpId = null;
       }
     }
+
+    // Bảo đảm vị trí gốc (homePos / curPos) của toàn bộ OP nằm ngoài thành băng tải ở trạng thái nghỉ ban đầu
+    for (const op of this.operators) {
+      const lvId = op.part?.levelId || 'lv-1';
+      const pushedHome = this._pushOutAndSlideOpFromObstacles(op.homePos.x, op.homePos.z, op.homePos.x, op.homePos.z, null, null, lvId);
+      op.homePos.x = pushedHome.x;
+      op.homePos.z = pushedHome.z;
+      if (this.simTime <= 0) {
+        op.curPos.x = pushedHome.x;
+        op.curPos.z = pushedHome.z;
+      } else {
+        const pushedCur = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.curPos.x, op.curPos.z, null, null, lvId);
+        op.curPos.x = pushedCur.x;
+        op.curPos.z = pushedCur.z;
+      }
+    }
+
+    // Sau khi hoàn tất phát hiện điểm nạp / chuyển tiếp (3b), cấp đúng 1 chiếc Jig đầu tiên tại đoạn băng tải đầu chặng
+    this._dispenseHeadLoopJigsIfClear(true);
   }
 
   _collectLoopConnectedNodes(seedId) {
@@ -2574,7 +2593,11 @@ export class FactorySimEngine {
       nd.lineJigType = null;
       nd.lineJigCount = 0;
       nd.lineJigGroupId = null;
+      nd.jigBeltPaused = false;
     }
+
+    const prevGroups = this.lineJigGroups instanceof Map ? this.lineJigGroups : new Map();
+    this.lineJigGroups = new Map();
 
     const processedNodeIds = new Set();
     let groupSeq = 1;
@@ -2610,101 +2633,149 @@ export class FactorySimEngine {
         m.lineJigGroupId = groupId;
         m.virtualLoopHeadId = null;
       }
-      // Nếu vòng Jig không lắp băng tải hồi vật lý (Lifter/SMT Return) -> cho phép Jig trống tự hồi tuần hoàn ngầm về đầu chặng (không kẹt chết ở đuôi băng!)
+
+      // Xác định đúng đoạn băng tải đầu tiên (headNode) của chặng làm việc chính để cấp Jig từng chiếc 1
+      const validUpper = (m) => m && !m.isReturnConveyor && !m.isCrossTransfer && !m.isLifter && !m.isStopper && !m.isLoader && !m.isUnloader && m.lengthM >= 0.35;
+      const upperMembers = members.filter(validUpper);
+      const upperIds = new Set(upperMembers.map(m => m.part.id));
+      const pointedInUpper = new Set();
+      for (const m of upperMembers) {
+        if (m.nextPartId && upperIds.has(m.nextPartId)) pointedInUpper.add(m.nextPartId);
+      }
+      const enabledUpperSet = new Set(enabledSources.map(es => es.node.part.id));
+      const headNode =
+        upperMembers.find(m => !pointedInUpper.has(m.part.id) && enabledUpperSet.has(m.part.id)) ||
+        upperMembers.find(m => !pointedInUpper.has(m.part.id)) ||
+        enabledSources.map(es => es.node).find(validUpper) ||
+        upperMembers[0] ||
+        enabledSources[0]?.node ||
+        members[0];
+
+      // Nếu vòng Jig không lắp băng tải hồi vật lý (Lifter/SMT Return) -> cho phép Jig trống sau khi dỡ cuối chuyền hồi tuần hoàn về đầu chặng
       const hasPhysicalReturn = members.some(m =>
         m.isReturnConveyor || m.isCrossTransfer || m.isLifter || Boolean(m.horizReturnEntryId)
       );
-      if (!hasPhysicalReturn) {
+      if (!hasPhysicalReturn && headNode) {
         const memberIds = new Set(members.map(m => m.part.id));
-        const pointedByMember = new Set();
         for (const m of members) {
-          if (m.nextPartId && memberIds.has(m.nextPartId)) pointedByMember.add(m.nextPartId);
-        }
-        const headMember = members.find(m => !pointedByMember.has(m.part.id) && !m.isLifter && !m.isStopper) || members[0];
-        if (headMember) {
-          for (const m of members) {
-            if (!m.nextPartId || !memberIds.has(m.nextPartId)) {
-              m.virtualLoopHeadId = headMember.part.id;
-            }
+          if (!m.nextPartId || !memberIds.has(m.nextPartId)) {
+            m.virtualLoopHeadId = headNode.part.id;
           }
         }
       }
-      configuredGroups.push({ groupId, jigType, count: totalCount, members, enabledSources });
+      configuredGroups.push({ groupId, jigType, count: totalCount, members, enabledSources, headNode });
     }
 
     if (!configuredGroups.length) return;
 
-    // Khi simTime === 0 hoặc chưa có Jig nào của group này -> CHỈ sinh Jig từ đúng đoạn được bật jigLoop!
     for (const grp of configuredGroups) {
       const existingOfGroup = this.items.filter(
         it => it.loopGroupId === grp.groupId && (it.kind === 'jig' || (it.kind === 'product' && it.onJig))
       );
-      if (this.simTime > 0 && existingOfGroup.length > 0) continue;
-      if (existingOfGroup.length > 0) {
+      if (this.simTime <= 0 && existingOfGroup.length > 0) {
         this.items = this.items.filter(it => it.loopGroupId !== grp.groupId);
       }
+      const prevGrp = prevGroups.get(grp.groupId);
+      const liveCount = this.simTime > 0 ? existingOfGroup.length : 0;
+      const dispensedSoFar = this.simTime > 0
+        ? Math.min(grp.count, Math.max(liveCount, prevGrp?.dispensedCount || liveCount))
+        : 0;
+      this.lineJigGroups.set(grp.groupId, {
+        groupId: grp.groupId,
+        jigType: grp.jigType,
+        totalCount: grp.count,
+        dispensedCount: dispensedSoFar,
+        headNodeId: grp.headNode?.part?.id || null,
+        spawnDistM: null
+      });
+    }
+  }
 
-      const validTrack = (m) => m && !m.isLifter && !m.isStopper && !m.isLoader && !m.isUnloader && m.lengthM >= 0.35;
-      const connectedTracks = grp.members.filter(validTrack);
-      if (!connectedTracks.length) continue;
+  _resolveHeadJigSpawnDistM(headNode) {
+    if (!headNode) return 0.12;
+    const clampD = (d) => Math.max(0.08, Math.min(headNode.lengthM - 0.14, d));
+    const hid = headNode.part.id;
 
-      for (const srcCfg of grp.enabledSources) {
-        const seedNode = srcCfg.node;
-        const count = srcCfg.count;
-        const usableSelf = Math.max(0.35, seedNode.lengthM - 0.16);
+    // 1. Ưu tiên vị trí đặt của OP Input trên đoạn băng đầu
+    const inOps = this.operators.filter(o => o.role === 'input' && o.targetConveyorId === hid);
+    if (inOps.length) {
+      inOps.sort((a, b) => (a.placeDistM || 0) - (b.placeDistM || 0));
+      return clampD(inOps[0].placeDistM ?? 0.14);
+    }
+    // 2. Chuyển tiếp từ chặng Jig trước (OP hoặc Robot Unloader thả sang chặng này)
+    const xferOp = this.operators.find(o => o.isAutoLifterUnloader && o.transferTarget?.conveyorId === hid);
+    if (xferOp && Number.isFinite(xferOp.transferTarget?.dropDistM)) {
+      return clampD(xferOp.transferTarget.dropDistM);
+    }
+    const xferRb = this.robots.find(rb => rb.transferTarget?.conveyorId === hid);
+    if (xferRb && Number.isFinite(xferRb.transferTarget?.dropDistM)) {
+      return clampD(xferRb.transferTarget.dropDistM);
+    }
+    // 3. OP công đoạn nạp sản phẩm từ bàn thao tác / thùng đầu vào lên đoạn băng đầu
+    const stnLoadOps = this.operators.filter(o =>
+      o.role !== 'output' &&
+      o.role !== 'packing' &&
+      o.targetConveyorId === hid &&
+      (Boolean(o.benchId) || (o.inputContainerIds?.length > 0))
+    );
+    if (stnLoadOps.length) {
+      stnLoadOps.sort((a, b) => (a.placeDistM || 0) - (b.placeDistM || 0));
+      return clampD(stnLoadOps[0].placeDistM ?? 0.14);
+    }
+    // 4. Máy cấp phôi tự động (Loader / Source) ở đầu băng
+    return clampD(0.10);
+  }
 
-        // Nếu đoạn được bật đủ dài cho N Jig (tối thiểu 0.24m/Jig): đặt TOÀN BỘ trên chính đoạn được bật!
-        // Chỉ tràn sang các đoạn nối trực tiếp trong vòng kín khi N vượt quá chiều dài vật lý của đoạn đó.
-        let targetTracks = [seedNode];
-        if (count * 0.24 > usableSelf && connectedTracks.length > 1) {
-          const ordered = [];
-          const seen = new Set();
-          let cur = seedNode;
-          while (cur && !seen.has(cur.part.id)) {
-            seen.add(cur.part.id);
-            if (validTrack(cur)) ordered.push(cur);
-            const nxtId = cur.nextPartId || cur.horizReturnEntryId || cur.horizReturnExitId || cur.lowerNextId;
-            cur = nxtId ? this.nodes.get(nxtId) : null;
-          }
-          for (const ct of connectedTracks) {
-            if (!seen.has(ct.part.id)) ordered.push(ct);
-          }
-          targetTracks = ordered.length ? ordered : [seedNode];
-        }
-
-        const totalLen = targetTracks.reduce((s, n) => s + Math.max(0.35, n.lengthM - 0.16), 0);
-        const step = totalLen / count;
-
-        for (let i = 0; i < count; i++) {
-          let targetS = (i + 0.5) * step;
-          let chosenNode = targetTracks[0];
-          let localD = 0.12;
-          for (const tn of targetTracks) {
-            const usable = Math.max(0.35, tn.lengthM - 0.16);
-            if (targetS <= usable || tn === targetTracks[targetTracks.length - 1]) {
-              chosenNode = tn;
-              localD = Math.max(0.08, Math.min(tn.lengthM - 0.12, 0.08 + Math.min(usable, targetS)));
-              break;
-            }
-            targetS -= usable;
-          }
-          this.items.push({
-            id: `jig-loop-${this._itemSeq++}`,
-            kind: 'jig',
-            jigType: srcCfg.jigType,
-            loopGroupId: grp.groupId,
-            location: 'flow',
-            nodeId: chosenNode.part.id,
-            distM: localD,
-            stage: 'JIG',
-            simLineKey: chosenNode.simLineKey || '',
-            holdRemaining: 0,
-            processedOnNode: null,
-            waiting: false,
-            worldOverride: null
-          });
-        }
+  /**
+   * Cấp từng chiếc Jig 1 tại đoạn băng tải đầu chặng (`headNode`):
+   * - Lúc t = 0 chỉ sinh đúng 1 chiếc Jig đầu tiên nằm chờ sản phẩm.
+   * - Chỉ khi chiếc trước đã có sản phẩm đặt lên và chạy rời khỏi vùng nạp (đồng thời chưa có Jig hồi nào chiếm chỗ) mới cấp chiếc kế tiếp cho tới đủ `totalCount`.
+   */
+  _dispenseHeadLoopJigsIfClear(recomputeSpawnDist = false) {
+    if (!this.lineJigGroups || !this.lineJigGroups.size) return;
+    for (const grp of this.lineJigGroups.values()) {
+      if (!grp.headNodeId || !this.nodes.has(grp.headNodeId)) continue;
+      const headNode = this.nodes.get(grp.headNodeId);
+      if (recomputeSpawnDist || !Number.isFinite(grp.spawnDistM)) {
+        grp.spawnDistM = this._resolveHeadJigSpawnDistM(headNode);
       }
+
+      const activeInLoop = this.items.filter(
+        it => it.loopGroupId === grp.groupId && (it.kind === 'jig' || (it.kind === 'product' && it.onJig))
+      ).length;
+      if (grp.dispensedCount >= grp.totalCount || activeInLoop >= grp.totalCount) continue;
+
+      const jigSpecLenM = grp.jigType && LINE_JIG_BY_ID[grp.jigType]
+        ? ((Number(LINE_JIG_BY_ID[grp.jigType].dimsM?.[0]) || 0) + 0.08)
+        : 0.30;
+      const minClearGap = Math.max(0.30, jigSpecLenM);
+      const spawnD = grp.spawnDistM;
+
+      // Nếu trên đoạn đầu đang có bất kỳ vỏ Jig rỗng nào chờ nạp hoặc có sản phẩm chưa rời khỏi vùng nạp -> KHÔNG sinh đè thêm Jig mới!
+      const headOccupiedOrWaitingJig = this.items.some(it => {
+        if (it.location !== 'flow' || it.nodeId !== headNode.part.id) return false;
+        if (it.kind === 'jig' && !it.exitingToReturn && it.distM <= spawnD + minClearGap + 0.20) return true;
+        return Math.abs(it.distM - spawnD) < minClearGap;
+      });
+      if (headOccupiedOrWaitingJig) continue;
+
+      this.items.push({
+        id: `jig-loop-${this._itemSeq++}`,
+        kind: 'jig',
+        jigType: grp.jigType,
+        loopGroupId: grp.groupId,
+        location: 'flow',
+        nodeId: headNode.part.id,
+        distM: spawnD,
+        stage: 'JIG',
+        simLineKey: headNode.simLineKey || '',
+        holdRemaining: 0,
+        processedOnNode: null,
+        waiting: true,
+        exitingToReturn: false,
+        worldOverride: null
+      });
+      grp.dispensedCount += 1;
     }
   }
 
@@ -3071,6 +3142,7 @@ export class FactorySimEngine {
         holdRemaining: 0,
         processedOnNode: null,
         waiting: false,
+        exitingToReturn: !targetNode.isReturnConveyor,
         worldOverride: null
       });
       this.jigsReleased += 1;
@@ -3093,7 +3165,8 @@ export class FactorySimEngine {
         simLineKey: convNode.simLineKey || item.simLineKey || '',
         holdRemaining: 0,
         processedOnNode: null,
-        waiting: false,
+        waiting: Boolean(opts.parkForOpId),
+        exitingToReturn: !opts.parkForOpId,
         parkForOpId: opts.parkForOpId || null,
         parkDistM: Number.isFinite(opts.parkDistM) ? opts.parkDistM : null,
         worldOverride: null
@@ -3571,7 +3644,9 @@ export class FactorySimEngine {
       n.statusNote = '';
       n.sensorTriggered = false;
       n.beltStopped = false;
+      n.jigBeltPaused = false;
     }
+    if (this.lineJigGroups) this.lineJigGroups.clear();
     this.containers.clear();
     this.testStations.clear();
     this.operators = [];
@@ -3730,9 +3805,9 @@ export class FactorySimEngine {
     });
   }
 
-  _canPlaceOnConveyor(convNode, distM, ignoreItemId = null) {
-    // Cho phép OP đặt phôi/Jig lên đoạn băng đang dừng chờ bấm nút START (để đặt xong OP bấm nút START thả chạy!)
-    if (!convNode || (convNode.beltStopped && !convNode.waitingForStartButton)) return false;
+  _canPlaceOnConveyor(convNode, distM, ignoreItemId = null, allowStoppedGap = false) {
+    // Cho phép OP đặt phôi/Jig lên đoạn băng đang dừng chờ bấm nút START, hoặc trả phôi vừa kiểm tra xong vào ô trống thực trên băng đang dừng cảm biến cuối
+    if (!convNode || (convNode.beltStopped && !convNode.waitingForStartButton && !(allowStoppedGap && convNode.sensorTriggered))) return false;
     // Nếu đang đặt sản phẩm TRỰC TIẾP LÊN chiếc Jig trống đã đặt chỗ (claimedBeltJigId) trên băng tải -> chiếm đúng vị trí chiếc Jig đó, không cần khoảng trống mới!
     if (ignoreItemId) {
       const claimedJig = this.items.find(
@@ -3971,6 +4046,9 @@ export class FactorySimEngine {
     if (!this._semiAutoBusyScratch) this._semiAutoBusyScratch = new Set();
     const semiAutoBusyOpIds = this._semiAutoBusyScratch;
     semiAutoBusyOpIds.clear();
+
+    // 0. Cấp từng chiếc Jig 1 tại đoạn băng tải đầu chặng khi vị trí nạp đầu băng đã thông thoáng (chiếc trước đã mang SP rời đi)
+    this._dispenseHeadLoopJigsIfClear(false);
 
     // 1. Chỉ cấp sản phẩm từ máy/kệ có sức chứa thực tế (capacity > 0) và CÒN sức chứa (storedCount > 0)!
     for (const src of this.sources) {
@@ -4261,9 +4339,9 @@ export class FactorySimEngine {
         continue;
       }
 
-      // If the whole conveyor belt is stopped, freeze products cleanly while letting empty Jigs glide during wait-for-START so Jig return/loaders never starve
+      // If the whole conveyor belt is stopped, freeze products and waiting Jigs cleanly (only exiting-to-return Jigs heading off the tail into a return loop may clear)
       if (node.beltStopped) {
-        if (!(node.waitingForStartButton && !node.sensorTriggered && it.kind === 'jig')) {
+        if (!(node.waitingForStartButton && !node.sensorTriggered && it.kind === 'jig' && (node.isReturnConveyor || it.exitingToReturn || (!node.hasLineJigLoop && !it.loopGroupId)))) {
           it.waiting = true;
           blockedNow += 1;
           if (it.distM >= node.lengthM - 0.20) sensorStoppedNow += 1;
@@ -4570,12 +4648,14 @@ export class FactorySimEngine {
         }
       }
 
-      // Hold inline returning empty Jigs gently at OP Input OR any OP/Robot transferring products onto this Jig loop!
-      if (it.kind === 'jig' && !node.isReturnConveyor && !node.isLifter) {
+      // Quy tắc Jig trên băng tải làm việc chính: Jig rỗng KHÔNG BAO GIỜ chạy dọc chuyền khi chưa có sản phẩm nằm trên!
+      // (Chỉ nhích nhẹ từ cửa ra Lifter nâng/băng hồi ngang tới đúng điểm nạp `holdD` rồi dừng đứng yên tuyệt đối; riêng vỏ Jig vừa dỡ cuối chặng `exitingToReturn` được trượt nốt vào Lifter hạ / băng hồi).
+      let freezeEmptyWorkingJig = false;
+      if (it.kind === 'jig' && !node.isReturnConveyor && !node.isLifter && !node.isCrossTransfer) {
         const loaderWaitOp = this.operators.find(o => {
           if (o.targetConveyorId === node.part.id) {
             return (o.role === 'input' && (o.useJig || node.hasLineJigLoop)) ||
-              (node.hasLineJigLoop && o.heldItemId && (o.state === 'STN_WAIT_PLACE' || o.state === 'STN_PLACE' || o.state === 'TEST_WAIT_PLACE' || o.state === 'TEST_RETURN_PLACE'));
+              (node.hasLineJigLoop && (Boolean(o.benchId) || (o.inputContainerIds?.length > 0) || (o.heldItemId && (o.state === 'STN_WAIT_PLACE' || o.state === 'STN_PLACE' || o.state === 'TEST_WAIT_PLACE' || o.state === 'TEST_RETURN_PLACE'))));
           }
           if (node.hasLineJigLoop && o.isAutoLifterUnloader && o.transferTarget?.conveyorId === node.part.id) {
             return true;
@@ -4585,17 +4665,23 @@ export class FactorySimEngine {
         const loaderWaitRb = !loaderWaitOp && node.hasLineJigLoop
           ? this.robots.find(rb => rb.transferTarget?.conveyorId === node.part.id)
           : null;
+        let holdD = null;
         if (loaderWaitOp || loaderWaitRb) {
-          const holdD = loaderWaitRb
+          holdD = loaderWaitRb
             ? loaderWaitRb.transferTarget.dropDistM
             : (loaderWaitOp.transferTarget?.conveyorId === node.part.id
                 ? loaderWaitOp.transferTarget.dropDistM
                 : loaderWaitOp.placeDistM);
-          if (it.distM <= holdD + 0.35) {
-            maxDist = Math.min(maxDist, holdD);
+        } else if (it.loopGroupId && this.lineJigGroups?.has(it.loopGroupId)) {
+          const grpInfo = this.lineJigGroups.get(it.loopGroupId);
+          if (grpInfo?.headNodeId === node.part.id && Number.isFinite(grpInfo.spawnDistM)) {
+            holdD = grpInfo.spawnDistM;
           }
         }
-        // Nếu Jig trống đang được giữ chờ cho OP Test / Trạm Offline cùng băng tải đặt sản phẩm vừa test xong trở lại -> dừng nhẹ tại parkDistM!
+        const hasJigLoadingContext = Boolean(
+          node.hasLineJigLoop || it.loopGroupId || loaderWaitOp || loaderWaitRb || it.parkForOpId
+        );
+
         if (it.parkForOpId) {
           const parkOp = this.operators.find(o => o.part.id === it.parkForOpId);
           const hasPendingOffline = parkOp && (
@@ -4606,13 +4692,22 @@ export class FactorySimEngine {
             )
           );
           if (hasPendingOffline) {
-            const pDist = Number.isFinite(it.parkDistM) ? it.parkDistM : (parkOp.placeDistM + 0.45);
-            if (it.distM <= pDist + 0.35) {
-              maxDist = Math.min(maxDist, Math.min(node.lengthM - 0.25, pDist));
+            const pDist = Math.min(node.lengthM - 0.20, Number.isFinite(it.parkDistM) ? it.parkDistM : (parkOp.placeDistM + 0.35));
+            if (it.distM < pDist - 0.015) {
+              maxDist = Math.min(maxDist, pDist);
+            } else {
+              freezeEmptyWorkingJig = true;
             }
           } else {
             it.parkForOpId = null;
             it.parkDistM = null;
+            freezeEmptyWorkingJig = hasJigLoadingContext && !it.exitingToReturn;
+          }
+        } else if (hasJigLoadingContext && !it.exitingToReturn) {
+          if (holdD !== null && it.distM < holdD - 0.015) {
+            maxDist = Math.min(maxDist, holdD);
+          } else {
+            freezeEmptyWorkingJig = true;
           }
         }
       }
@@ -4639,7 +4734,7 @@ export class FactorySimEngine {
         maxDist = Math.min(maxDist, arr[idx - 1].distM - minHeadway);
       }
 
-      let liveSpeed = heldByReservedOp ? 0 : this._getLiveSpeed(node);
+      let liveSpeed = (heldByReservedOp || freezeEmptyWorkingJig) ? 0 : this._getLiveSpeed(node);
       let stepDelta = liveSpeed * dt;
       if (node.isManualPush) {
         // Thủ công hoàn toàn: chỉ trượt khi có xung đẩy tay (manualPushRemainM > 0)
@@ -4714,6 +4809,9 @@ export class FactorySimEngine {
             it.holdRemaining = 0;
             it.processedOnNode = null;
             it.waiting = false;
+            if (it.kind === 'jig' && (targetId === node.virtualLoopHeadId || (node.isReturnConveyor && !targetNode.isReturnConveyor && !targetNode.isLifter) || (node.isCrossTransfer && !targetNode.isReturnConveyor && !targetNode.isCrossTransfer && !targetNode.isLifter))) {
+              it.exitingToReturn = false;
+            }
             nextItems.push(it);
           } else {
             it.distM = node.lengthM - 0.02;
@@ -4806,11 +4904,25 @@ export class FactorySimEngine {
           node.beltStopped = true;
           sensorStoppedNow += 1;
         }
-        it.waiting = clamped <= it.distM + 1e-4 && (node.isStopper || idx > 0 || atEndSensor || lifterClampMax !== null || Boolean(it.stoppedByRailId));
-        if (it.waiting) blockedNow += 1;
+        it.waiting = freezeEmptyWorkingJig || (clamped <= it.distM + 1e-4 && (node.isStopper || idx > 0 || atEndSensor || lifterClampMax !== null || Boolean(it.stoppedByRailId)));
+        if (it.waiting && !freezeEmptyWorkingJig) blockedNow += 1;
         it.distM = clamped;
         nextItems.push(it);
       }
+    }
+
+    // Dừng chuyển động mặt băng tải làm việc chính của vòng Jig khi trên đoạn băng đó chưa có sản phẩm nào đang chạy (chỉ có vỏ Jig rỗng đứng chờ nạp hoặc trống)
+    for (const [nid, node] of this.nodes.entries()) {
+      if (!node.hasLineJigLoop || node.isReturnConveyor || node.isLifter || node.isCrossTransfer) {
+        node.jigBeltPaused = false;
+        continue;
+      }
+      const hasMovingFlowOnBelt = nextItems.some(it =>
+        it.location === 'flow' &&
+        it.nodeId === nid &&
+        (it.kind === 'product' || (it.kind === 'jig' && !it.waiting))
+      );
+      node.jigBeltPaused = !hasMovingFlowOnBelt;
     }
 
     // Cap settled dropped_floor items FIFO at 64 so floor heaps never degrade FPS
@@ -5097,11 +5209,15 @@ export class FactorySimEngine {
           const exitId = isUp ? node.nextPartId : node.lowerNextId;
           if (item) {
             if (exitId && this.nodes.has(exitId)) {
+              const exitTarget = this.nodes.get(exitId);
               item.location = 'flow';
               item.nodeId = exitId;
               item.distM = 0.02;
               item.processedOnNode = null;
               item.worldOverride = null;
+              if (isUp && item.kind === 'jig' && exitTarget && !exitTarget.isReturnConveyor) {
+                item.exitingToReturn = false;
+              }
             } else {
               // End of open up-lifter without connected belt: return empty Jig back into nearby Khay Jig if any
               if (isUp && item.kind === 'jig') {
@@ -5249,6 +5365,207 @@ export class FactorySimEngine {
     op.state = 'IDLE';
   }
 
+  _isBlockingGroundFlowNode(nd, lvId) {
+    if (!nd || (nd.part.levelId || 'lv-1') !== lvId) return false;
+    if (nd.part.assetId === 'CNV_GATE_PASS_01') return false;
+    if ((nd.part.z || 0) >= 1820) return false;
+    if (nd.isReturnConveyor && nd.pairedUpperId && this.nodes.has(nd.pairedUpperId)) return false;
+    if (nd.effectiveMachineMode === 'offline' || this.testStations?.has(nd.part.id)) return false;
+    return true;
+  }
+
+  _isOpClearOfGroundFlowAndBenches(wx, wz, lvId) {
+    const humanPad = 0.27;
+    for (const nd of this.nodes.values()) {
+      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+      const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+      const pts = nd.worldPts || [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const ax = pts[i].x, az = pts[i].z;
+        const bx = pts[i + 1].x, bz = pts[i + 1].z;
+        const abx = bx - ax, abz = bz - az;
+        const len2 = abx * abx + abz * abz;
+        const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
+        const px = ax + abx * t, pz = az + abz * t;
+        if (Math.hypot(wx - px, wz - pz) < hw) return false;
+      }
+    }
+    for (const wb of this.workbenches.values()) {
+      if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+      const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
+      const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
+      const rot = degToRad(wb.part.rotDeg || 0);
+      const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
+      const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
+      const dx = wx - cx, dz = wz - cz;
+      const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
+      const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+      if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Khi đích thao tác nằm trên/sát thân băng tải, tính vị trí đứng theo PHÁP TUYẾN vuông góc thành băng tải
+   * (thay vì lùi theo tia chéo gây co khoảng cách ngang khiến OP đứng ngập vào lòng băng tải).
+   */
+  _resolveConveyorNormalStandoff(op, targetWorld, standoffM, lvId, reachM = OP_ARM_REACH_M) {
+    let bestHit = null;
+    for (const nd of this.nodes.values()) {
+      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+      const halfW = Math.max(0.24, (nd.part.w || 600) * 0.0005);
+      const detectR = halfW + 0.22;
+      const pts = nd.worldPts || [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const ax = pts[i].x, az = pts[i].z;
+        const bx = pts[i + 1].x, bz = pts[i + 1].z;
+        const abx = bx - ax, abz = bz - az;
+        const len2 = abx * abx + abz * abz;
+        if (len2 < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((targetWorld.x - ax) * abx + (targetWorld.z - az) * abz) / len2));
+        const px = ax + abx * t;
+        const pz = az + abz * t;
+        const d = Math.hypot(targetWorld.x - px, targetWorld.z - pz);
+        if (d <= detectR && (!bestHit || d < bestHit.d)) {
+          const segL = Math.sqrt(len2);
+          bestHit = { d, px, pz, tx: abx / segL, tz: abz / segL, halfW };
+        }
+      }
+    }
+    if (!bestHit) return null;
+    const nx = -bestHit.tz;
+    const nz = bestHit.tx;
+    let sideDot = (op.curPos.x - bestHit.px) * nx + (op.curPos.z - bestHit.pz) * nz;
+    if (Math.abs(sideDot) < 0.04 && op.homePos) {
+      sideDot = (op.homePos.x - bestHit.px) * nx + (op.homePos.z - bestHit.pz) * nz;
+    }
+    const sideSign = sideDot >= 0 ? 1 : -1;
+    const reqLat = Math.max(standoffM, bestHit.halfW + 0.34);
+    const effReach = Math.max(reqLat, reachM - 0.12);
+    const maxAlong = Math.min(0.42, Math.sqrt(Math.max(0, effReach * effReach - reqLat * reqLat)));
+    const curAlong = (op.curPos.x - bestHit.px) * bestHit.tx + (op.curPos.z - bestHit.pz) * bestHit.tz;
+    const along = Math.max(-maxAlong, Math.min(maxAlong, curAlong));
+    return {
+      x: bestHit.px + nx * sideSign * reqLat + bestHit.tx * along,
+      y: op.homePos.y,
+      z: bestHit.pz + nz * sideSign * reqLat + bestHit.tz * along
+    };
+  }
+
+  /**
+   * Đẩy chống xuyên & trượt men dọc thành băng tải / bàn thao tác / máy inline cho công nhân OP
+   */
+  _pushOutAndSlideOpFromObstacles(px, pz, prevX, prevZ, goalX, goalZ, lvId, stepBudget = 0) {
+    let x = px;
+    let z = pz;
+    const humanPad = 0.27;
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (const nd of this.nodes.values()) {
+        if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+        const clearR = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+        const pts = nd.worldPts || [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const ax = pts[i].x, az = pts[i].z;
+          const bx = pts[i + 1].x, bz = pts[i + 1].z;
+          const abx = bx - ax, abz = bz - az;
+          const len2 = abx * abx + abz * abz;
+          if (len2 < 1e-6) continue;
+          const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / len2));
+          const cx = ax + abx * t;
+          const cz = az + abz * t;
+          let dx = x - cx;
+          let dz = z - cz;
+          let dist = Math.hypot(dx, dz);
+          if (dist < clearR) {
+            const segL = Math.sqrt(len2);
+            const tx = abx / segL;
+            const tz = abz / segL;
+            let nx = -tz;
+            let nz = tx;
+            if (dist > 1e-4) {
+              nx = dx / dist;
+              nz = dz / dist;
+            } else {
+              const refDot = ((prevX - cx) * nx + (prevZ - cz) * nz);
+              if (refDot < 0) { nx = -nx; nz = -nz; }
+            }
+            x = cx + nx * (clearR + 0.01);
+            z = cz + nz * (clearR + 0.01);
+
+            // Nếu đang đi bộ mà đích nằm bên kia/dọc băng tải -> trượt tiếp tuyến men dọc thành băng tải & bo tròn qua đầu mút gần đích hơn
+            if (pass === 0 && stepBudget > 1e-4 && goalX !== null && goalZ !== null) {
+              const acrossDot = (goalX - cx) * nx + (goalZ - cz) * nz;
+              if (acrossDot < -0.02) {
+                const R = clearR + 0.003;
+                const tPrev = Math.max(0, Math.min(1, ((prevX - ax) * abx + (prevZ - az) * abz) / len2));
+                if (tPrev > 0.005 && tPrev < 0.995) {
+                  const cpx = ax + abx * tPrev;
+                  const cpz = az + abz * tPrev;
+                  const capAx = ax - tx * R, capAz = az - tz * R;
+                  const capBx = bx + tx * R, capBz = bz + tz * R;
+                  const dViaA = Math.hypot(prevX - capAx, prevZ - capAz) + Math.hypot(goalX - capAx, goalZ - capAz);
+                  const dViaB = Math.hypot(prevX - capBx, prevZ - capBz) + Math.hypot(goalX - capBx, goalZ - capBz);
+                  const tangSign = dViaB <= dViaA ? 1 : -1;
+                  x = cpx + nx * R + tx * tangSign * stepBudget;
+                  z = cpz + nz * R + tz * tangSign * stepBudget;
+                } else {
+                  const isEndA = tPrev <= 0.5;
+                  const capX = isEndA ? ax : bx;
+                  const capZ = isEndA ? az : bz;
+                  const outX = isEndA ? -tx : tx;
+                  const outZ = isEndA ? -tz : tz;
+                  const latX = -outZ;
+                  const latZ = outX;
+                  const uPrev = Math.max(0, (prevX - capX) * outX + (prevZ - capZ) * outZ);
+                  const vPrev = (prevX - capX) * latX + (prevZ - capZ) * latZ;
+                  const goalV = (goalX - capX) * latX + (goalZ - capZ) * latZ;
+                  const phi = Math.atan2(vPrev, uPrev);
+                  const turnDir = (goalV - vPrev) >= 0 ? 1 : -1;
+                  const nextPhi = Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, phi + turnDir * (stepBudget / R)));
+                  x = capX + outX * (R * Math.cos(nextPhi)) + latX * (R * Math.sin(nextPhi));
+                  z = capZ + outZ * (R * Math.cos(nextPhi)) + latZ * (R * Math.sin(nextPhi));
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (const wb of this.workbenches.values()) {
+        if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+        const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
+        const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
+        const rot = degToRad(wb.part.rotDeg || 0);
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
+        const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
+        const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
+        const dx = x - cx, dz = z - cz;
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        if (Math.abs(lx) < hl && Math.abs(lz) < hw) {
+          const penX = hl - Math.abs(lx);
+          const penZ = hw - Math.abs(lz);
+          let nlx = lx, nlz = lz;
+          if (penX < penZ) nlx = (lx >= 0 ? 1 : -1) * (hl + 0.01);
+          else nlz = (lz >= 0 ? 1 : -1) * (hw + 0.01);
+          x = cx + nlx * cosR + nlz * sinR;
+          z = cz - nlx * sinR + nlz * cosR;
+        }
+      }
+    }
+
+    if (lvId !== 'lv-1' && this.crowdFlow?._getWorld) {
+      const pWorld = this.crowdFlow._getWorld(lvId);
+      if (pWorld?.enforceSlabBounds && pWorld._clampToLevelSlabs) {
+        const cl = pWorld._clampToLevelSlabs(x, z);
+        if (cl) { x = cl.x; z = cl.z; }
+      }
+    }
+
+    return { x, z };
+  }
+
   _moveOpThen(op, targetWorld, standoffM, nextState, nextTimer, faceTarget = null) {
     const reachM = Math.max(0.5, Number(op.reachM ?? OP_ARM_REACH_M));
     const lvId = op.part.levelId || 'lv-1';
@@ -5271,24 +5588,34 @@ export class FactorySimEngine {
     const dx = targetWorld.x - op.curPos.x;
     const dz = targetWorld.z - op.curPos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist <= reachM && standoffM > 0) {
+    if (dist <= reachM && standoffM > 0 && this._isOpClearOfGroundFlowAndBenches(op.curPos.x, op.curPos.z, lvId)) {
       op.faceTarget = faceTarget || targetWorld;
       op.state = nextState;
       op.timer = nextTimer;
       return false;
     }
-    let stand = dist > 0.001 && standoffM > 0
+    const convNormalStand = standoffM > 0
+      ? this._resolveConveyorNormalStandoff(op, targetWorld, standoffM, lvId, reachM)
+      : null;
+    let stand = convNormalStand || (dist > 0.001 && standoffM > 0
       ? {
           x: targetWorld.x - (dx / dist) * standoffM,
           y: op.homePos.y,
           z: targetWorld.z - (dz / dist) * standoffM
         }
-      : { x: targetWorld.x, y: op.homePos.y, z: targetWorld.z };
+      : { x: targetWorld.x, y: op.homePos.y, z: targetWorld.z });
+    const safeGoal0 = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0);
+    stand.x = safeGoal0.x;
+    stand.z = safeGoal0.z;
     if (op.simLineKey && this.lineIndex) {
       stand = this.lineIndex.clampWorldPosToLine(stand, op.simLineKey, lvId, 0.14);
+      // Đẩy ngược khỏi thành băng tải sau khi kẹp vạch vàng để vạch hẹp không bao giờ ép chân OP ngập vào băng tải
+      const safeAfterClamp = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0);
+      stand.x = safeAfterClamp.x;
+      stand.z = safeAfterClamp.z;
       // Nếu sau khi kẹp trong vạch chuyền mà vẫn không thể với tới đích (ngoài tầm tay) -> hủy, KHÔNG ĐƯỢC NÉM XA!
       const reachAfterClamp = Math.hypot(targetWorld.x - stand.x, targetWorld.z - stand.z);
-      if (reachAfterClamp > Math.max(reachM, standoffM) + 0.55) {
+      if (reachAfterClamp > Math.max(reachM, standoffM) + 0.62) {
         this._abortCrossLineAction(op);
         return false;
       }
@@ -5313,6 +5640,9 @@ export class FactorySimEngine {
       op.state = 'IDLE';
       return;
     }
+    const lvId = op.part.levelId || 'lv-1';
+    const prevX = op.curPos.x;
+    const prevZ = op.curPos.z;
     op.walkTimeSec += dt;
     const dx = op.walkGoal.x - op.curPos.x;
     const dz = op.walkGoal.z - op.curPos.z;
@@ -5330,10 +5660,15 @@ export class FactorySimEngine {
       op.faceTarget = op.walkGoal;
     }
     if (op.simLineKey && this.lineIndex) {
-      const clamped = this.lineIndex.clampWorldPosToLine(op.curPos, op.simLineKey, op.part.levelId || 'lv-1', 0.12);
+      const clamped = this.lineIndex.clampWorldPosToLine(op.curPos, op.simLineKey, lvId, 0.12);
       op.curPos.x = clamped.x;
       op.curPos.z = clamped.z;
     }
+    const safePos = this._pushOutAndSlideOpFromObstacles(
+      op.curPos.x, op.curPos.z, prevX, prevZ, op.walkGoal.x, op.walkGoal.z, lvId, step
+    );
+    op.curPos.x = safePos.x;
+    op.curPos.z = safePos.z;
     const handPos = this._opHandWorld(op);
     const isWalkingToPick = [
       'STN_PICK', 'OUT_PICK', 'TEST_BELT_PICK', 'IN_PICK_PROD', 'IN_PICK_JIG', 'WORKING_ON_BELT'
@@ -6668,16 +7003,27 @@ export class FactorySimEngine {
               op.state = 'TEST_RETURN_PLACE';
               op.timer = placeT;
             }
-          } else if (this._canPlaceOnConveyor(dropConv, dropDist)) {
-            op.state = 'TEST_RETURN_PLACE';
-            op.timer = placeT;
+          } else {
+            let openCandD = null;
+            for (const dOff of [0, 0.36, -0.36, 0.72, -0.72]) {
+              const candD = Math.max(0.12, Math.min(dropConv.lengthM - 0.22, dropDist + dOff));
+              if (this._canPlaceOnConveyor(dropConv, candD, null, true)) {
+                openCandD = candD;
+                break;
+              }
+            }
+            if (openCandD !== null) {
+              op.activeDropDistM = openCandD;
+              op.state = 'TEST_RETURN_PLACE';
+              op.timer = placeT;
+            }
           }
         } else if (op.state === 'TEST_RETURN_PLACE') {
           const item = this.items.find(it => it.id === op.heldItemId);
           const dropConv = this.nodes.get(op.activeDropConvId || op.targetConveyorId) || convNode;
           const dropDist = op.activeDropDistM ?? op.placeDistM;
           if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
-          if (!this._canPlaceOnConveyor(dropConv, dropDist, op.claimedBeltJigId)) {
+          if (!this._canPlaceOnConveyor(dropConv, dropDist, op.claimedBeltJigId, true)) {
             item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
             op.state = 'TEST_WAIT_PLACE';
             continue;
@@ -7098,7 +7444,7 @@ export class FactorySimEngine {
               id: `jig-${this._itemSeq++}`, kind: 'jig', jigType: jType, loopGroupId: lgId, location: 'flow',
               nodeId: srcNd.part.id, distM: item.distM, stage: 'JIG',
               simLineKey: srcNd.simLineKey || item.simLineKey || '',
-              holdRemaining: 0, processedOnNode: null, waiting: false, worldOverride: null
+              holdRemaining: 0, processedOnNode: null, waiting: false, exitingToReturn: true, worldOverride: null
             });
             item.onJig = false;
             item.jigType = null;
@@ -7125,7 +7471,7 @@ export class FactorySimEngine {
                 nodeId: jigDropPlan.node ? jigDropPlan.node.part.id : op.targetConveyorId,
                 distM: jigDropPlan.dropDistM ?? op.returnDropDistM, stage: 'JIG',
                 simLineKey: op.simLineKey || item.simLineKey || '',
-                holdRemaining: 0, processedOnNode: null, waiting: false,
+                holdRemaining: 0, processedOnNode: null, waiting: false, exitingToReturn: true,
                 worldOverride: { x: startPt.x, y: startPt.y, z: startPt.z }
               };
               this.items.push(jigToken);
@@ -7563,12 +7909,20 @@ export class FactorySimEngine {
       }
     }
     this._applyOperatorVehicleSidestep(dt);
+    // Chốt bảo vệ cuối mỗi bước: mọi OP (kể cả khi đang WALK_HOME hoặc né xe) không bao giờ nằm ngập trong thân băng tải
+    for (const op of this.operators) {
+      if (!op?.curPos) continue;
+      const lvId = op.part?.levelId || 'lv-1';
+      const safe = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.homePos.x, op.homePos.z, null, null, lvId, 0);
+      op.curPos.x = safe.x;
+      op.curPos.z = safe.z;
+    }
   }
 
   _isOpSidestepPointClear(wx, wz, lvId) {
     const humanPad = 0.28;
     for (const nd of this.nodes.values()) {
-      if ((nd.part.levelId || 'lv-1') !== lvId) continue;
+      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
       const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
       const pts = nd.worldPts || [];
       for (let i = 0; i < pts.length - 1; i++) {
@@ -7727,6 +8081,7 @@ export class FactorySimEngine {
             holdRemaining: 0,
             processedOnNode: null,
             waiting: false,
+            exitingToReturn: true,
             worldOverride: null
           };
           this.items.push(releaseJig);
@@ -7884,9 +8239,13 @@ export class FactorySimEngine {
       if (isMoving && agv.curPosM) {
         const fwdX = Math.sin(agv.yawRad);
         const fwdZ = Math.cos(agv.yawRad);
-        pushOp.curPos.x = agv.curPosM.x - fwdX * 0.72;
+        const rawPx = agv.curPosM.x - fwdX * 0.72;
+        const rawPz = agv.curPosM.z - fwdZ * 0.72;
+        const pLv = agv.currentLevelId || pushOp.part?.levelId || 'lv-1';
+        const safeP = this._pushOutAndSlideOpFromObstacles(rawPx, rawPz, pushOp.curPos.x, pushOp.curPos.z, null, null, pLv, 0);
+        pushOp.curPos.x = safeP.x;
         pushOp.curPos.y = agv.curPosM.y;
-        pushOp.curPos.z = agv.curPosM.z - fwdZ * 0.72;
+        pushOp.curPos.z = safeP.z;
         pushOp.faceTarget = { x: agv.curPosM.x + fwdX * 0.8, y: pushOp.curPos.y, z: agv.curPosM.z + fwdZ * 0.8 };
       }
     }
@@ -8147,7 +8506,7 @@ export class FactorySimEngine {
       // 1. Roller rotation (ONLY around local axle pivot!) + Belt Pitch Marks scrolling + End Sensor LED
       // QUY TẮC BẮT BUỘC: Băng tải nằm ngoài vạch vàng 5S hoặc thuộc chuyền đang bỏ tích chọn TUYỆT ĐỐI KHÔNG QUAY / KHÔNG CUỘN!
       const beltLineActive = Boolean(sNode && this._isLineActiveInSim(sNode.simLineKey));
-      const stoppedBelt = !beltLineActive || Boolean(sNode?.beltStopped || sNode?.sensorTriggered);
+      const stoppedBelt = !beltLineActive || Boolean(sNode?.beltStopped || sNode?.sensorTriggered || sNode?.jigBeltPaused);
       if (mNodes.roller_group && mNodes.roller_group.userData?.localAxlePivot) {
         const speedMul = this.running && !stoppedBelt ? (this._getLiveSpeed(sNode) * 8.5) : 0;
         mNodes.roller_group.rotation.z -= dt * speedMul;

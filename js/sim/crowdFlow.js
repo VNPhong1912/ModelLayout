@@ -592,23 +592,161 @@ export function computePedestrianGridSpec(spanX, spanZ, baseCellM = 0.34, maxCel
   return { cellM, cols, rows, totalCells: cols * rows, spanX: sx, spanZ: sz };
 }
 
+const OCTANT_DIRS = [
+  [1, 0], [-1, 0], [0, 1], [0, -1],
+  [0.70710678, 0.70710678], [0.70710678, -0.70710678],
+  [-0.70710678, 0.70710678], [-0.70710678, -0.70710678]
+];
+
+function computeLevelSlabChecksum(factory, levelId) {
+  const slabs = factory?.slabs;
+  if (!Array.isArray(slabs) || !slabs.length) return 0;
+  let h = 17;
+  for (let i = 0; i < slabs.length; i++) {
+    const s = slabs[i];
+    if (!s || (s.levelId || 'lv-1') !== levelId) continue;
+    h = (((h * 31) + Math.round(s.x || 0)) | 0);
+    h = (((h * 31) + Math.round(s.y || 0)) | 0);
+    h = (((h * 31) + Math.round(s.w || 0)) | 0);
+    h = (((h * 31) + Math.round(s.d || 0)) | 0);
+  }
+  return h;
+}
+
 class PedestrianWorld {
   constructor(factory, levelId = 'lv-1', cellM = 0.34) {
     this.levelId = levelId;
     this.cellM = cellM;
     this.staticObbs = [];
     this.wallSegments = [];
+    this.levelSlabs = [];
+    this.enforceSlabBounds = false;
+    this.slabChecksum = computeLevelSlabChecksum(factory, levelId);
     this._build(factory);
+  }
+
+  _isRawPointOnLevelSlab(px, pz) {
+    if (!this.enforceSlabBounds) return true;
+    for (let i = 0; i < this.levelSlabs.length; i++) {
+      const s = this.levelSlabs[i];
+      if (px >= s.x0 - 0.02 && px <= s.x1 + 0.02 && pz >= s.z0 - 0.02 && pz <= s.z1 + 0.02) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isOnWalkableSlab(wx, wz, marginM = HUMAN_RADIUS_M) {
+    if (!this.enforceSlabBounds) return true;
+    if (!this._isRawPointOnLevelSlab(wx, wz)) return false;
+    const m = Math.max(0, Number(marginM) || 0);
+    if (m <= 1e-4) return true;
+    const d = m * 0.70710678;
+    return (
+      this._isRawPointOnLevelSlab(wx + m, wz) &&
+      this._isRawPointOnLevelSlab(wx - m, wz) &&
+      this._isRawPointOnLevelSlab(wx, wz + m) &&
+      this._isRawPointOnLevelSlab(wx, wz - m) &&
+      this._isRawPointOnLevelSlab(wx + d, wz + d) &&
+      this._isRawPointOnLevelSlab(wx + d, wz - d) &&
+      this._isRawPointOnLevelSlab(wx - d, wz + d) &&
+      this._isRawPointOnLevelSlab(wx - d, wz - d)
+    );
+  }
+
+  _clampToLevelSlabs(wx, wz, marginM = HUMAN_RADIUS_M) {
+    if (!this.enforceSlabBounds || this.isOnWalkableSlab(wx, wz, marginM)) {
+      return { x: wx, z: wz };
+    }
+    let bestX = wx;
+    let bestZ = wz;
+    let bestD2 = Infinity;
+    const reqM = Math.max(0.05, Number(marginM) || HUMAN_RADIUS_M);
+    for (let i = 0; i < this.levelSlabs.length; i++) {
+      const s = this.levelSlabs[i];
+      const effM = Math.min(reqM, (s.x1 - s.x0) * 0.4, (s.z1 - s.z0) * 0.4);
+      const cx = Math.max(s.x0, Math.min(s.x1, wx));
+      const cz = Math.max(s.z0, Math.min(s.z1, wz));
+      const minX = this._isRawPointOnLevelSlab(s.x0 - 0.05, cz) ? s.x0 : (s.x0 + effM);
+      const maxX = this._isRawPointOnLevelSlab(s.x1 + 0.05, cz) ? s.x1 : (s.x1 - effM);
+      const minZ = this._isRawPointOnLevelSlab(cx, s.z0 - 0.05) ? s.z0 : (s.z0 + effM);
+      const maxZ = this._isRawPointOnLevelSlab(cx, s.z1 + 0.05) ? s.z1 : (s.z1 - effM);
+      const qx = Math.max(minX, Math.min(maxX, wx));
+      const qz = Math.max(minZ, Math.min(maxZ, wz));
+      const d2 = (qx - wx) * (qx - wx) + (qz - wz) * (qz - wz);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestX = qx;
+        bestZ = qz;
+      }
+    }
+    if (!this.isOnWalkableSlab(bestX, bestZ, reqM)) {
+      for (let iter = 0; iter < 4 && !this.isOnWalkableSlab(bestX, bestZ, reqM); iter++) {
+        let pushX = 0;
+        let pushZ = 0;
+        for (let k = 0; k < 8; k++) {
+          const ux = OCTANT_DIRS[k][0];
+          const uz = OCTANT_DIRS[k][1];
+          if (!this._isRawPointOnLevelSlab(bestX + ux * reqM, bestZ + uz * reqM)) {
+            let lo = 0;
+            let hi = reqM;
+            for (let b = 0; b < 5; b++) {
+              const mid = (lo + hi) * 0.5;
+              if (this._isRawPointOnLevelSlab(bestX + ux * mid, bestZ + uz * mid)) lo = mid;
+              else hi = mid;
+            }
+            const pen = (reqM - lo) + 0.015;
+            pushX -= ux * pen;
+            pushZ -= uz * pen;
+          }
+        }
+        bestX += pushX;
+        bestZ += pushZ;
+      }
+    }
+    return { x: bestX, z: bestZ };
   }
 
   _build(factory) {
     const parts = (factory?.parts || []).filter(p => (p.levelId || 'lv-1') === this.levelId);
     const paths = (factory?.paths || []).filter(p => (p.levelId || 'lv-1') === this.levelId);
     const markings = (factory?.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
+    const rawSlabs = Array.isArray(factory?.slabs) ? factory.slabs : [];
+    this.levelSlabs = rawSlabs
+      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && Number(s.w) > 0 && Number(s.d) > 0)
+      .map(s => ({
+        id: s.id,
+        x0: Number(s.x || 0) * 0.001,
+        z0: Number(s.y || 0) * 0.001,
+        x1: (Number(s.x || 0) + Number(s.w || 0)) * 0.001,
+        z1: (Number(s.y || 0) + Number(s.d || 0)) * 0.001
+      }));
+    this.enforceSlabBounds = this.levelId !== 'lv-1' && this.levelSlabs.length > 0;
 
-    let minX = -2, minZ = -2;
-    let maxX = Math.max(18, (factory?.meta?.width || 36000) * 0.001) + 2;
-    let maxZ = Math.max(14, (factory?.meta?.depth || 24000) * 0.001) + 2;
+    let minX, minZ, maxX, maxZ;
+    if (this.enforceSlabBounds) {
+      minX = Infinity;
+      minZ = Infinity;
+      maxX = -Infinity;
+      maxZ = -Infinity;
+      for (const s of this.levelSlabs) {
+        minX = Math.min(minX, s.x0 - 3.5);
+        minZ = Math.min(minZ, s.z0 - 3.5);
+        maxX = Math.max(maxX, s.x1 + 3.5);
+        maxZ = Math.max(maxZ, s.z1 + 3.5);
+      }
+    } else {
+      minX = -2;
+      minZ = -2;
+      maxX = Math.max(18, (factory?.meta?.width || 36000) * 0.001) + 2;
+      maxZ = Math.max(14, (factory?.meta?.depth || 24000) * 0.001) + 2;
+      for (const s of this.levelSlabs) {
+        minX = Math.min(minX, s.x0 - 3);
+        minZ = Math.min(minZ, s.z0 - 3);
+        maxX = Math.max(maxX, s.x1 + 3);
+        maxZ = Math.max(maxZ, s.z1 + 3);
+      }
+    }
 
     for (const p of parts) {
       const px = (p.x || 0) * 0.001;
@@ -658,6 +796,25 @@ class PedestrianWorld {
       }
     }
 
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      minX = -2;
+      maxX = Math.max(18, (factory?.meta?.width || 36000) * 0.001) + 2;
+    }
+    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
+      minZ = -2;
+      maxZ = Math.max(14, (factory?.meta?.depth || 24000) * 0.001) + 2;
+    }
+    if (maxX - minX < 16) {
+      const cx = (minX + maxX) * 0.5;
+      minX = cx - 8;
+      maxX = cx + 8;
+    }
+    if (maxZ - minZ < 16) {
+      const cz = (minZ + maxZ) * 0.5;
+      minZ = cz - 8;
+      maxZ = cz + 8;
+    }
+
     const spec = computePedestrianGridSpec(maxX - minX, maxZ - minZ, this.cellM, 180000);
     this.cellM = spec.cellM;
     this.originX = minX;
@@ -692,9 +849,24 @@ class PedestrianWorld {
       }
     }
 
-    // Rasterize static OBBs + walls with pedestrian body margin + soft shoulder buffer
+    // Rasterize upper-floor slab perimeter + static OBBs + walls with pedestrian body margin + soft shoulder buffer
     const navRad = HUMAN_RADIUS_M + 0.07;
     const softRad = HUMAN_RADIUS_M + 0.34;
+    if (this.enforceSlabBounds) {
+      for (let r = 0; r < this.rows; r++) {
+        const wz = this.originZ + (r + 0.5) * this.cellM;
+        const rowOff = r * this.cols;
+        for (let c = 0; c < this.cols; c++) {
+          const wx = this.originX + (c + 0.5) * this.cellM;
+          const idx = rowOff + c;
+          if (!this.isOnWalkableSlab(wx, wz, navRad)) {
+            this.blocked[idx] = 1;
+          } else if (!this.isOnWalkableSlab(wx, wz, softRad)) {
+            this.cost[idx] = Math.max(this.cost[idx], 1.55);
+          }
+        }
+      }
+    }
     for (const obb of this.staticObbs) {
       const bound = Math.hypot(obb.hl, obb.hw) + softRad;
       const c0 = Math.max(0, Math.floor((obb.cx - bound - this.originX) / this.cellM));
@@ -737,6 +909,9 @@ class PedestrianWorld {
   }
 
   isPointClear(wx, wz, radiusM = HUMAN_RADIUS_M, extraObbs = null, stationOps = null) {
+    if (this.enforceSlabBounds && !this.isOnWalkableSlab(wx, wz, Math.max(0.05, radiusM))) {
+      return false;
+    }
     for (const seg of this.wallSegments) {
       if (pushCircleOutOfSegment2D(wx, wz, radiusM, seg)) return false;
     }
@@ -760,6 +935,11 @@ class PedestrianWorld {
     let x = wx;
     let z = wz;
     for (let pass = 0; pass < 2; pass++) {
+      if (this.enforceSlabBounds) {
+        const clamped = this._clampToLevelSlabs(x, z, radiusM);
+        x = clamped.x;
+        z = clamped.z;
+      }
       if (vehicleObbs) {
         for (const vObb of vehicleObbs) {
           const fixed = pushCircleOutOfOBB2D(x, z, radiusM + 0.04, vObb);
@@ -774,6 +954,11 @@ class PedestrianWorld {
         const fixed = pushCircleOutOfSegment2D(x, z, radiusM, seg);
         if (fixed) { x = fixed.x; z = fixed.z; }
       }
+    }
+    if (this.enforceSlabBounds) {
+      const clamped = this._clampToLevelSlabs(x, z, radiusM);
+      x = clamped.x;
+      z = clamped.z;
     }
     return { x, z };
   }
@@ -969,17 +1154,35 @@ class PedestrianWorld {
       }
     }
 
+    let targetTraceIdx = goalIdx;
     if (!found) {
       // If dynamic vehicle blocked the corridor temporarily, retry ignoring dynamic vehicles (pedestrian will yield smoothly in place)
       if (dynamicObbs && dynamicObbs.length) {
         return this.findPath(startXZ, goalXZ, null);
       }
-      const fallbackGoal = this._cellToWorld(gc.c, gc.r);
-      return [{ x: startXZ.x, z: startXZ.z }, fallbackGoal];
+      // Route only up to the nearest reachable cell within the connected walkable floor component (never cut across walls or empty air outside upper-floor slabs!)
+      let bestReachIdx = startIdx;
+      let bestReachD2 = Infinity;
+      for (let idx = 0; idx < nCells; idx++) {
+        if (!closed[idx] || this.blocked[idx]) continue;
+        const r = Math.floor(idx / cols);
+        const c = idx - r * cols;
+        const wx = this.originX + (c + 0.5) * this.cellM;
+        const wz = this.originZ + (r + 0.5) * this.cellM;
+        const d2 = (wx - goalXZ.x) * (wx - goalXZ.x) + (wz - goalXZ.z) * (wz - goalXZ.z);
+        if (d2 < bestReachD2) {
+          bestReachD2 = d2;
+          bestReachIdx = idx;
+        }
+      }
+      if (bestReachIdx === startIdx) {
+        return [{ x: startXZ.x, z: startXZ.z }];
+      }
+      targetTraceIdx = bestReachIdx;
     }
 
     const rawPts = [];
-    let cur = goalIdx;
+    let cur = targetTraceIdx;
     while (cur !== -1) {
       const r = Math.floor(cur / cols);
       const c = cur - r * cols;
@@ -988,7 +1191,7 @@ class PedestrianWorld {
     }
     rawPts.reverse();
     rawPts[0] = { x: startXZ.x, z: startXZ.z };
-    if (this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs)) {
+    if (found && this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs)) {
       rawPts[rawPts.length - 1] = { x: goalXZ.x, z: goalXZ.z };
     }
 
@@ -1043,7 +1246,9 @@ export class CrowdFlowEngine {
   }
 
   _getWorld(levelId = 'lv-1') {
-    if (!this.worldByLevel.has(levelId)) {
+    const cached = this.worldByLevel.get(levelId);
+    const curSlabSum = computeLevelSlabChecksum(this.store.factory, levelId);
+    if (!cached || cached.slabChecksum !== curSlabSum) {
       this.worldByLevel.set(levelId, new PedestrianWorld(this.store.factory, levelId, 0.34));
     }
     return this.worldByLevel.get(levelId);

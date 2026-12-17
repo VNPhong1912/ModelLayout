@@ -127,6 +127,7 @@ export class CinemaRecorder {
   constructor({
     canvas = null,
     renderNow = null,
+    registerPostRenderHook = null,
     getViewportSize = null,
     onLockResolution = null,
     onUnlockResolution = null,
@@ -138,6 +139,7 @@ export class CinemaRecorder {
     this._hooks = {
       canvas,
       renderNow,
+      registerPostRenderHook,
       getViewportSize,
       onLockResolution,
       onUnlockResolution,
@@ -178,10 +180,14 @@ export class CinemaRecorder {
     this._activeConfig = null;
     this._activeResolution = { width: 1920, height: 1080 };
     this._resolutionLocked = false;
+    this._postRenderHookLocked = false;
+    this._compositePendingInit = false;
+    this._compositedDuringInit = false;
 
     this._activeRecordedMs = 0;
     this._segmentStartMs = 0;
     this._lastFrameTs = 0;
+    this._lastPostRenderTs = 0;
     this._rafId = 0;
     this._fallbackTimerId = 0;
 
@@ -305,6 +311,9 @@ export class CinemaRecorder {
     this._activeRecordedMs = 0;
     this._segmentStartMs = 0;
     this._lastFrameTs = 0;
+    this._lastPostRenderTs = 0;
+    this._compositePendingInit = false;
+    this._compositedDuringInit = false;
     this._tourCyclesCompleted = 0;
     this._visitedTourKeys.clear();
     this._autoStopTriggered = false;
@@ -315,14 +324,24 @@ export class CinemaRecorder {
     this._activeResolution = { width, height };
 
     try {
-      this._lockResolution(width, height);
-      this._safeCall(this._hooks.renderNow);
-
       const fps = config.fps;
-      let stream;
+      this._lockResolution(width, height);
+
       if (config.overlayKpi) {
         this._initCompositeCanvas(width, height);
-        this._drawCompositeFrame();
+        this._compositePendingInit = true;
+        this._compositedDuringInit = false;
+        this._attachPostRenderCompositeHook();
+      }
+
+      this._safeCall(this._hooks.renderNow);
+
+      let stream;
+      if (config.overlayKpi) {
+        this._compositePendingInit = false;
+        if (!this._compositedDuringInit) {
+          this._drawCompositeFrame();
+        }
         stream = this._compositeCanvas.captureStream(fps);
         this._outputStream = stream;
       } else {
@@ -352,7 +371,10 @@ export class CinemaRecorder {
       const timeslice = config.timesliceMs || 1000;
       recorder.start(timeslice);
 
-      this._segmentStartMs = performance.now();
+      const nowStart = performance.now();
+      this._segmentStartMs = nowStart;
+      if (!this._lastPostRenderTs) this._lastPostRenderTs = nowStart;
+      if (!this._lastFrameTs) this._lastFrameTs = nowStart;
       this._setState('recording');
       this._startRenderHeartbeat();
       void this._acquireWakeLock();
@@ -373,6 +395,8 @@ export class CinemaRecorder {
       try {
         await this._teardownSessionResources({ preserveErrorState: true });
       } finally {
+        this._unregisterPostRenderHook();
+        this._unlockResolution();
         this._setState('error', { reason: 'start_failed', error: msg });
       }
       return { ok: false, reason: 'start_failed', error: msg };
@@ -415,6 +439,8 @@ export class CinemaRecorder {
     }
 
     this._segmentStartMs = performance.now();
+    this._lastFrameTs = 0;
+    this._lastPostRenderTs = 0;
     this._setState('recording');
     this._startRenderHeartbeat();
     await this._acquireWakeLock();
@@ -443,7 +469,7 @@ export class CinemaRecorder {
   notifyTourCycleComplete(meta = null) {
     if (this._state !== 'recording' || this._autoStopTriggered) return false;
     const scope = this._activeConfig?.scope || this._options.scope;
-    if (scope === 'free') return false;
+    if (scope !== 'single_tour' && scope !== 'all_lines_tour') return false;
 
     this._tourCyclesCompleted += 1;
 
@@ -508,17 +534,21 @@ export class CinemaRecorder {
         } catch (_) {}
       }
     } finally {
-      this._resolvePendingStop();
-      this._chunks.length = 0;
-      this._chunks = [];
-      this._bytesRecorded = 0;
-      this._stopAllStreams();
-      this._disposeCompositeCanvas();
-      this._releaseWakeLock();
-      this._unlockResolution();
-      this._mediaRecorder = null;
-      this._activeConfig = null;
-      this._state = 'idle';
+      try {
+        this._resolvePendingStop();
+        this._chunks.length = 0;
+        this._chunks = [];
+        this._bytesRecorded = 0;
+        this._stopAllStreams();
+        this._disposeCompositeCanvas();
+        void this._releaseWakeLock();
+      } finally {
+        this._unregisterPostRenderHook();
+        this._unlockResolution();
+        this._mediaRecorder = null;
+        this._activeConfig = null;
+        this._state = 'idle';
+      }
     }
   }
 
@@ -567,6 +597,44 @@ export class CinemaRecorder {
     this._resolutionLocked = false;
     try {
       this._hooks.onUnlockResolution?.();
+    } catch (_) {}
+  }
+
+  _attachPostRenderCompositeHook() {
+    const reg = this._hooks.registerPostRenderHook;
+    if (typeof reg !== 'function') {
+      this._postRenderHookLocked = false;
+      return false;
+    }
+    const onPostRender = () => {
+      if (this._disposed || !this._postRenderHookLocked) return;
+      const now = performance.now();
+      this._lastPostRenderTs = now;
+      this._lastFrameTs = now;
+      if (!this._activeConfig?.overlayKpi || !this._compositeCtx || !this._compositeCanvas) return;
+
+      if (this._state === 'recording') {
+        if (this._activeConfig.maxDurationSec && this._getElapsedMs() >= this._activeConfig.maxDurationSec * 1000) {
+          this._triggerAutoStop('max_duration');
+          return;
+        }
+        this._drawCompositeFrame();
+      } else if (this._compositePendingInit) {
+        this._drawCompositeFrame();
+        this._compositedDuringInit = true;
+      }
+    };
+    this._postRenderHookLocked = true;
+    reg(onPostRender);
+    return true;
+  }
+
+  _unregisterPostRenderHook() {
+    this._compositePendingInit = false;
+    if (!this._postRenderHookLocked) return;
+    this._postRenderHookLocked = false;
+    try {
+      this._hooks.registerPostRenderHook?.(null);
     } catch (_) {}
   }
 
@@ -629,11 +697,17 @@ export class CinemaRecorder {
 
     const isRunning = Boolean(stats.running);
     const lineName = String(stats.lineName || stats.lineLabel || stats.title || 'FactoryCAD Studio');
-    const simTime = stats.simTime !== undefined ? `${Number(stats.simTime).toFixed(1)}s` : '';
+    const simSecNum = Number(stats.simTime);
+    const simTime = (stats.simTime !== undefined && stats.simTime !== null && Number.isFinite(simSecNum))
+      ? `${simSecNum.toFixed(1)}s`
+      : '';
     const outputVal = stats.outputTotal ?? stats.output ?? 0;
     const uphVal = stats.uph ?? stats.throughputPerHour ?? 0;
-    const ctVal = stats.ctSec ?? stats.cycleTimeSec ?? 0;
-    const yieldVal = stats.yieldPct !== undefined ? `${Number(stats.yieldPct).toFixed(1)}%` : '100%';
+    const ctVal = Number(stats.ctSec ?? stats.cycleTimeSec ?? 0) || 0;
+    const yieldNum = Number(stats.yieldPct);
+    const yieldVal = (stats.yieldPct !== undefined && stats.yieldPct !== null && Number.isFinite(yieldNum))
+      ? `${yieldNum.toFixed(1)}%`
+      : '100%';
 
     // Status indicator dot
     const dotX = barX + Math.round(20 * scale);
@@ -791,7 +865,12 @@ export class CinemaRecorder {
       this._setState('error', { reason: 'finalize_failed', error: msg });
       resultPayload = { ok: false, reason: 'finalize_failed', error: msg };
     } finally {
-      await this._teardownSessionResources({ preserveErrorState: true });
+      try {
+        await this._teardownSessionResources({ preserveErrorState: true });
+      } finally {
+        this._unregisterPostRenderHook();
+        this._unlockResolution();
+      }
     }
 
     if (resultPayload?.ok && !this._disposed && this._state !== 'error') {
@@ -806,24 +885,30 @@ export class CinemaRecorder {
     try {
       await this._teardownSessionResources({ preserveErrorState: true });
     } finally {
+      this._unregisterPostRenderHook();
+      this._unlockResolution();
       this._setState('error', { reason: 'runtime_error', error: msg });
     }
   }
 
   async _teardownSessionResources({ preserveErrorState = false } = {}) {
-    this._stopRenderHeartbeat();
-    this._detachVisibilityListener();
-    this._resolvePendingStop();
+    try {
+      this._stopRenderHeartbeat();
+      this._detachVisibilityListener();
+      this._resolvePendingStop();
 
-    this._chunks.length = 0;
-    this._chunks = [];
-    this._bytesRecorded = 0;
-    this._mediaRecorder = null;
+      this._chunks.length = 0;
+      this._chunks = [];
+      this._bytesRecorded = 0;
+      this._mediaRecorder = null;
 
-    this._stopAllStreams();
-    this._disposeCompositeCanvas();
-    await this._releaseWakeLock();
-    this._unlockResolution();
+      this._stopAllStreams();
+      this._disposeCompositeCanvas();
+      await this._releaseWakeLock();
+    } finally {
+      this._unregisterPostRenderHook();
+      this._unlockResolution();
+    }
 
     if (!preserveErrorState && this._state !== 'idle') {
       this._setState('idle');
@@ -847,6 +932,8 @@ export class CinemaRecorder {
     if (this._state !== 'recording' && this._state !== 'paused') return;
 
     const targetFps = this._activeConfig?.fps || 60;
+    const frameBudgetMs = 1000 / targetFps;
+    const fallbackIdleGapMs = 1.4 * frameBudgetMs;
     const minIntervalMs = targetFps <= 30 ? 31.5 : 14.5;
 
     const tick = (nowTs) => {
@@ -864,7 +951,19 @@ export class CinemaRecorder {
         }
       }
 
-      if (!this._lastFrameTs || (now - this._lastFrameTs) >= minIntervalMs) {
+      const usePostRenderHook = Boolean(this._activeConfig?.overlayKpi && this._postRenderHookLocked);
+      if (usePostRenderHook) {
+        // Lightweight fallback heartbeat: only kick renderNow() when main render loop did not fire within 1.4 * (1000 / fps) ms
+        const lastRenderTs = this._lastPostRenderTs || this._lastFrameTs;
+        if (!lastRenderTs || (now - lastRenderTs) >= fallbackIdleGapMs) {
+          this._lastFrameTs = now;
+          const prevPostTs = this._lastPostRenderTs;
+          this._safeCall(this._hooks.renderNow);
+          if (this._state === 'recording' && this._lastPostRenderTs === prevPostTs) {
+            this._drawCompositeFrame();
+          }
+        }
+      } else if (!this._lastFrameTs || (now - this._lastFrameTs) >= minIntervalMs) {
         this._lastFrameTs = now;
         // Maintain steady Three.js render cadence even when paused or idle so muxer PTS stays even
         this._safeCall(this._hooks.renderNow);
@@ -881,7 +980,7 @@ export class CinemaRecorder {
     if (typeof requestAnimationFrame === 'function') {
       this._rafId = requestAnimationFrame(tick);
     } else {
-      const intervalMs = Math.max(16, Math.round(1000 / targetFps));
+      const intervalMs = Math.max(16, Math.round(frameBudgetMs));
       this._fallbackTimerId = setInterval(() => tick(performance.now()), intervalMs);
     }
   }

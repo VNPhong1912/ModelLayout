@@ -97,7 +97,8 @@ import { computeSmartAlignment } from './smartAlign.js';
 import {
   nextSequentialOpCode,
   computeSmartDuplicateOpPose,
-  computeBatchOpPlacements
+  computeBatchOpPlacements,
+  computeAutoStackSlotOnLinkedPallets
 } from './opPlacement.js';
 import { bakeModuleThumbnails, getParametricModuleForPart } from '../parts/registry.js';
 import {
@@ -188,21 +189,21 @@ let searchQuery = '';
 let toastTimer = null;
 
 // ==================== TIỆN ÍCH ====================
-function toast(msg, bad = false) {
+function toast(msg, bad = false, critical = false) {
+  // Đảm bảo khung nhìn sạch 100%: không hiện thông báo lặp lại thao tác người dùng; chỉ báo khi gặp lỗi tệp/hệ thống nghiêm trọng
+  if (!critical || !msg) return;
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
-  el.classList.toggle('bad', bad);
+  el.classList.toggle('bad', Boolean(bad));
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
-function hint(msg, bad = false) {
+function hint(_msg, _bad = false) {
   const el = document.getElementById('placeHint');
-  if (!msg) { el.classList.add('hidden'); return; }
-  el.textContent = msg;
-  el.classList.toggle('bad', bad);
-  el.classList.remove('hidden');
+  if (el) el.classList.add('hidden');
 }
 
 function fmtM(mm) {
@@ -4214,9 +4215,18 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
   const isWsMode = store.spatialScopeMode === 'workshop';
   let chosenWs = null;
   if (isWsMode) {
-    chosenWs = targetWorkshopId
-      ? store.getWorkshopById(targetWorkshopId)
-      : store.getActiveWorkshop();
+    if (targetWorkshopId) {
+      chosenWs = store.getWorkshopById(targetWorkshopId);
+    } else if (targetLevelId) {
+      const wsOnTargetLv = store.getWorkshops(targetLevelId);
+      const actWs = store.getActiveWorkshop();
+      chosenWs = (actWs && actWs.levelId === targetLevelId) ? actWs : (wsOnTargetLv[0] || null);
+      if (!chosenWs) {
+        store.activeWorkshopId = null;
+      }
+    } else {
+      chosenWs = store.getActiveWorkshop();
+    }
     if (chosenWs) {
       const prevWsId = store.activeWorkshopId;
       store.activeWorkshopId = chosenWs.id;
@@ -4498,6 +4508,25 @@ function renderLevelsBar() {
         row.append(ghostBtn, visBtn);
       }
 
+      const upWsBtn = document.createElement('button');
+      upWsBtn.type = 'button';
+      upWsBtn.className = 'lv-icon-btn lv-up-ws-btn';
+      upWsBtn.title = t('ws_add_upper_tip');
+      upWsBtn.dataset.wsAddUpper = ws.id;
+      upWsBtn.textContent = '↑';
+      upWsBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const res = store.addUpperWorkshopFromWorkshop(ws.id);
+        if (!res) return;
+        syncGroundPlaneToActiveLevel();
+        renderLevelsBar();
+        if (store.floorPickerOpen) {
+          scene3d.flyToFloorStackOverview?.(520);
+        } else {
+          scene3d.flyToWorkshopFocus?.(res.workshopId, 520);
+        }
+      });
+
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'lv-edit-btn';
@@ -4508,14 +4537,58 @@ function renderLevelsBar() {
         editingWorkshopId = editingWorkshopId === ws.id ? null : ws.id;
         renderLevelInlineEditor();
       });
-      row.appendChild(editBtn);
+      row.append(upWsBtn, editBtn);
       list.appendChild(row);
+    }
+
+    const wsLvBar = document.getElementById('wsTargetLevelBar');
+    if (wsLvBar) {
+      wsLvBar.innerHTML = '';
+      wsLvBar.classList.remove('hidden');
+      levelsAsc.forEach((lv, i) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const tag = formatLevelShortTag(i + 1);
+        chip.className = `ws-lv-chip${store.activeLevelId === lv.id ? ' active' : ''}`;
+        chip.dataset.wsDrawLv = lv.id;
+        chip.title = t('ws_draw_on_level_tip', { lv: localizeLevelName(lv.name) });
+        chip.textContent = tag;
+        chip.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeFloorStackPicker3D(lv.id);
+          setWorkspaceMode('furnish');
+          layoutCfg.drawFloor = true;
+          syncLayoutPaneUI();
+          setBuildTool(layoutCfg.drawWall ? 'room' : 'slab');
+          renderLevelsBar();
+        });
+        wsLvBar.appendChild(chip);
+      });
+      const addTopChip = document.createElement('button');
+      addTopChip.type = 'button';
+      addTopChip.className = 'ws-lv-chip add-top';
+      addTopChip.dataset.wsDrawNewTop = '1';
+      addTopChip.title = t('ws_draw_new_top_tip');
+      addTopChip.textContent = `+${formatLevelShortTag(levelsAsc.length + 1)}`;
+      addTopChip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const newLv = store.addEmptyUpperLevel();
+        closeFloorStackPicker3D(newLv.id);
+        setWorkspaceMode('furnish');
+        layoutCfg.drawFloor = true;
+        syncLayoutPaneUI();
+        setBuildTool(layoutCfg.drawWall ? 'room' : 'slab');
+        renderLevelsBar();
+      });
+      wsLvBar.appendChild(addTopChip);
     }
 
     renderLevelInlineEditor();
     syncLevelContextPill();
     return;
   }
+
+  document.getElementById('wsTargetLevelBar')?.classList.add('hidden');
 
   if (lblActive) {
     const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
@@ -8191,7 +8264,7 @@ function openProjectJsonFile(file) {
   reader.onload = () => {
     const parsed = parseAndValidateProjectJson(String(reader.result || ''));
     if (!parsed.ok || !parsed.project) {
-      toast(parsed.error || t('proj_invalid_json'));
+      toast(parsed.error || t('proj_invalid_json'), true, true);
       return;
     }
     store.loadProject(parsed.project);
@@ -8219,10 +8292,33 @@ document.getElementById('inpProjectJsonFile')?.addEventListener('change', (e) =>
   if (file) openProjectJsonFile(file);
   e.target.value = '';
 });
-document.getElementById('btnMenuRecord')?.addEventListener('click', () => {
+function openCinemaRecorderPopover(anchorMode = 'rail') {
+  const pop = document.getElementById('cinemaRecordPop');
+  if (!pop) return;
+  const willOpen = pop.classList.contains('hidden');
   closeAllMenus();
-  if (workspaceMode !== 'present') setWorkspaceMode('present');
-  document.getElementById('cinemaRecordPop')?.classList.remove('hidden');
+  document.getElementById('presLinePop')?.classList.add('hidden');
+  if (!willOpen) {
+    pop.classList.add('hidden');
+    return;
+  }
+  pop.classList.toggle('anchor-present', anchorMode === 'present');
+  pop.classList.remove('hidden');
+}
+
+document.getElementById('btnMenuRecord')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openCinemaRecorderPopover(workspaceMode === 'present' ? 'present' : 'rail');
+});
+
+document.getElementById('btnRailRecord')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const stNow = cinemaRecorder?.getState?.()?.state;
+  if (stNow === 'recording' || stNow === 'paused') {
+    void cinemaRecorder?.stop?.('manual');
+    return;
+  }
+  openCinemaRecorderPopover('rail');
 });
 
 document.getElementById('btnExport').addEventListener('click', () => {
@@ -9454,6 +9550,11 @@ const OP_ACCESSORY_SPAWN_PRESETS = [
   }
 ];
 
+function findFreePlacementOnLinkedPallets(candTpl, linkedPallets, levelId, excludeIds = new Set()) {
+  const scopedParts = (store.factory.parts || []).filter(p => !levelId || (p.levelId || 'lv-1') === levelId);
+  return computeAutoStackSlotOnLinkedPallets(candTpl, linkedPallets, scopedParts, excludeIds);
+}
+
 function spawnLinkedContainerForOp(opPart, preset) {
   const catalog = store.getAllCatalog();
   const baseTpl = (preset.assetId && catalog.find(t => t.assetId === preset.assetId)) ||
@@ -9472,8 +9573,24 @@ function spawnLinkedContainerForOp(opPart, preset) {
 
   let chosenPos = null;
 
+  // 0. Nếu OP đã link với Pallet trước đó: tự động đặt vật chứa sinh sau (Carton, KLT, Hộp/Khay) lên đúng mặt Pallet đã link!
+  const isSpawningPalletOrRack = isPalletLikePart(tpl) || tpl.shape === 'rack' || tpl.assetId === 'STR_ESD_CART_01';
+  if (!isSpawningPalletOrRack) {
+    const linkedPallets = (store.factory.parts || []).filter(p =>
+      p &&
+      p.linkedOpId === opPart.id &&
+      (p.levelId || 'lv-1') === levelId &&
+      isPalletLikePart(p) &&
+      p.assetId !== 'CNT_PALLET_CAGE_01' &&
+      store.getPartDisplayState(p) !== 'hidden'
+    );
+    if (linkedPallets.length > 0) {
+      chosenPos = findFreePlacementOnLinkedPallets(tpl, linkedPallets, levelId, new Set());
+    }
+  }
+
   // 1. Ưu tiên đặt khay nhỏ lên Thái bản / Rãnh nhỏ / Mặt bàn ngay trước mặt OP nếu còn chỗ trống!
-  if ((tpl.l || 600) <= 650 && (tpl.h || 300) <= 450) {
+  if (!chosenPos && (tpl.l || 600) <= 650 && (tpl.h || 300) <= 450) {
     const frontX = opPart.x + fx * 650;
     const frontY = opPart.y + fy * 650;
     const nearbySupports = (store.factory.parts || [])
@@ -9824,7 +9941,31 @@ function renderAccPanel(part) {
           btnLink.className = 'op-mini-btn';
           btnLink.textContent = `🔗 ${t('acc_btn_link')}`;
           btnLink.addEventListener('click', () => {
-            store.updatePart(c.id, { linkedOpId: part.id }, true);
+            const patch = { linkedOpId: part.id };
+            const isPalOrRack = isPalletLikePart(c) || c.shape === 'rack' || c.assetId === 'STR_ESD_CART_01';
+            if (!isPalOrRack && !c.supportPartId) {
+              const lvId = part.levelId || 'lv-1';
+              const opLinkedPallets = (store.factory.parts || []).filter(p =>
+                p &&
+                p.id !== c.id &&
+                p.linkedOpId === part.id &&
+                (p.levelId || 'lv-1') === lvId &&
+                isPalletLikePart(p) &&
+                p.assetId !== 'CNT_PALLET_CAGE_01' &&
+                store.getPartDisplayState(p) !== 'hidden'
+              );
+              if (opLinkedPallets.length > 0) {
+                const slot = findFreePlacementOnLinkedPallets(c, opLinkedPallets, lvId, new Set([c.id]));
+                if (slot) {
+                  patch.x = slot.x;
+                  patch.y = slot.y;
+                  patch.z = slot.z;
+                  patch.rotDeg = slot.rotDeg;
+                  patch.supportPartId = slot.supportPartId;
+                }
+              }
+            }
+            store.updatePart(c.id, patch, true);
             renderAccPanel(part);
           });
           item.appendChild(nameSpan);
@@ -10690,7 +10831,9 @@ function syncCinemaRecorderUI(stInfo = null) {
   const active = info.state === 'recording' || info.state === 'paused';
   const hud = document.getElementById('cinemaRecHud');
   const btnPresRec = document.getElementById('btnPresRecord');
+  const btnRailRec = document.getElementById('btnRailRecord');
   if (btnPresRec) btnPresRec.classList.toggle('is-recording', active);
+  if (btnRailRec) btnRailRec.classList.toggle('is-recording', active);
   if (!hud) return;
 
   hud.classList.toggle('hidden', !active);
@@ -10736,6 +10879,7 @@ function syncCinemaRecorderUI(stInfo = null) {
 cinemaRecorder = new CinemaRecorder({
   canvas,
   renderNow: () => scene3d.renderNowForRecorder?.(),
+  registerPostRenderHook: (fn) => scene3d.setPostRenderHook?.(fn),
   getViewportSize: () => {
     const rect = canvas.getBoundingClientRect();
     return { width: rect.width || window.innerWidth, height: rect.height || window.innerHeight };
@@ -10751,7 +10895,9 @@ cinemaRecorder = new CinemaRecorder({
   }),
   getHudStats: () => {
     const m = simEngine.getMetrics();
-    const cur = presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory') };
+    const cur = workspaceMode === 'present'
+      ? (presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory') })
+      : { key: 'ALL', label: store.factory?.meta?.name || t('all_factory') };
     const rep = m.report || {};
     const scopedSum = (cur.key !== 'ALL' && rep.byLine?.[cur.key]?.summary)
       ? rep.byLine[cur.key].summary
@@ -10773,7 +10919,7 @@ cinemaRecorder = new CinemaRecorder({
     };
   },
   onStateChange: (info) => syncCinemaRecorderUI(info),
-  onAutoStop: () => toast(t('rec_saved_file'))
+  onAutoStop: () => {}
 });
 
 function invalidatePresentationCache() {
@@ -11627,7 +11773,6 @@ function enterPresentationMode() {
   document.getElementById('lineResourceBoard')?.classList.add('hidden');
   document.getElementById('dynamicIsland')?.classList.add('hidden');
   document.getElementById('leftRail')?.classList.add('hidden');
-  document.getElementById('hudBottomHint')?.classList.add('hidden');
   document.getElementById('presentDeck')?.classList.remove('hidden');
   document.getElementById('presentLineCard')?.classList.toggle('hidden', !presState.showCard);
 
@@ -11657,8 +11802,10 @@ function enterPresentationMode() {
 }
 
 function exitPresentationMode() {
-  const recSt = cinemaRecorder?.getState?.()?.state;
-  if (recSt === 'recording' || recSt === 'paused') {
+  const recInfo = cinemaRecorder?.getState?.();
+  const recSt = recInfo?.state;
+  const recScope = recInfo?.config?.scope || 'free';
+  if ((recSt === 'recording' || recSt === 'paused') && recScope !== 'free') {
     void cinemaRecorder.stop('exit_present');
   }
   stopPresentationAnimLoop();
@@ -11681,7 +11828,6 @@ function exitPresentationMode() {
   document.getElementById('presentInspectCard')?.classList.add('hidden');
   document.getElementById('dynamicIsland')?.classList.remove('hidden');
   document.getElementById('leftRail')?.classList.remove('hidden');
-  document.getElementById('hudBottomHint')?.classList.remove('hidden');
   syncLevelContextPill();
 
   scene3d.setLineSpotlight(null, false);
@@ -11834,18 +11980,20 @@ document.getElementById('btnPresFullscreen')?.addEventListener('click', () => {
 });
 document.getElementById('btnPresRecord')?.addEventListener('click', (e) => {
   e.stopPropagation();
-  const pop = document.getElementById('cinemaRecordPop');
-  if (!pop) return;
-  const willOpen = pop.classList.contains('hidden');
-  document.getElementById('presLinePop')?.classList.add('hidden');
-  pop.classList.toggle('hidden', !willOpen);
+  const stNow = cinemaRecorder?.getState?.()?.state;
+  if (stNow === 'recording' || stNow === 'paused') {
+    void cinemaRecorder?.stop?.('manual');
+    return;
+  }
+  openCinemaRecorderPopover('present');
 });
 document.getElementById('cinemaRecordPop')?.addEventListener('click', (e) => e.stopPropagation());
-document.getElementById('btnRecStartNow')?.addEventListener('click', async () => {
+
+async function startCinemaRecordingWithUiConfig() {
   if (!cinemaRecorder) return;
   const caps = CinemaRecorder.detectCapabilities();
   if (!caps.supported) {
-    toast(t('rec_unsupported'));
+    toast(t('rec_unsupported'), true, true);
     return;
   }
   const resolution = document.getElementById('selRecRes')?.value || '1080p';
@@ -11855,25 +12003,45 @@ document.getElementById('btnRecStartNow')?.addEventListener('click', async () =>
   const overlayKpi = Boolean(document.getElementById('chkRecOverlayKpi')?.checked);
 
   document.getElementById('cinemaRecordPop')?.classList.add('hidden');
-  if (workspaceMode !== 'present') setWorkspaceMode('present');
-  if ((scope === 'single_tour' || scope === 'all_lines_tour') && presState.camMode !== 'tour') {
-    setPresentationCamMode('tour', true);
+  if (scope === 'single_tour' || scope === 'all_lines_tour') {
+    if (workspaceMode !== 'present') setWorkspaceMode('present');
+    if (presState.camMode !== 'tour') setPresentationCamMode('tour', true);
+    if (!simEngine.running) simEngine.play();
   }
-  if (!simEngine.running) simEngine.play();
 
   const res = await cinemaRecorder.start({ resolution, fps, formatPref, scope, overlayKpi });
   if (!res?.ok) {
-    toast(res?.reason === 'unsupported' ? t('rec_unsupported') : `${t('rec_error')}: ${res?.error || res?.reason || ''}`);
+    toast(
+      res?.reason === 'unsupported' ? t('rec_unsupported') : `${t('rec_error')}: ${res?.error || res?.reason || ''}`,
+      true,
+      true
+    );
   }
+}
+
+document.getElementById('btnRecStartNow')?.addEventListener('click', () => {
+  void startCinemaRecordingWithUiConfig();
 });
 document.getElementById('btnRecPauseResume')?.addEventListener('click', () => {
   const stNow = cinemaRecorder?.getState?.()?.state;
   if (stNow === 'recording') cinemaRecorder.pause();
   else if (stNow === 'paused') void cinemaRecorder.resume();
 });
-document.getElementById('btnRecStopNow')?.addEventListener('click', async () => {
-  const out = await cinemaRecorder?.stop?.('manual');
-  if (out?.ok) toast(t('rec_saved_file'));
+document.getElementById('btnRecStopNow')?.addEventListener('click', () => {
+  void cinemaRecorder?.stop?.('manual');
+});
+window.addEventListener('keydown', (e) => {
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'r' || e.key === 'R')) {
+    const tag = String(document.activeElement?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    e.preventDefault();
+    const stNow = cinemaRecorder?.getState?.()?.state;
+    if (stNow === 'recording' || stNow === 'paused') {
+      void cinemaRecorder?.stop?.('shortcut');
+    } else {
+      void startCinemaRecordingWithUiConfig();
+    }
+  }
 });
 document.getElementById('btnPresExit')?.addEventListener('click', () => {
   setWorkspaceMode('furnish');

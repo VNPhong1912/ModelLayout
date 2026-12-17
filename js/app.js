@@ -22,8 +22,10 @@ import { t } from './core/i18n.js';
 const store = new FactoryStore();
 let toastTimer = null;
 
-function showToast(msg) {
+function showToast(msg, critical = false) {
+  if (!critical || !msg) return;
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
@@ -738,7 +740,7 @@ function bindStudioUI() {
     reader.onload = () => {
       const parsed = parseAndValidateProjectJson(String(reader.result || ''));
       if (!parsed.ok || !parsed.project) {
-        showToast(parsed.error || t('proj_invalid_json'));
+        showToast(parsed.error || t('proj_invalid_json'), true);
         return;
       }
       store.loadProject(parsed.project);

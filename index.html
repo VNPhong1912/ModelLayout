@@ -152,6 +152,7 @@
           </div>
           <div id="levelList" class="level-list"></div>
           <div id="levelInlineEdit" class="level-inline-edit hidden"></div>
+          <div id="wsTargetLevelBar" class="ws-target-lv-bar hidden"></div>
           <button type="button" id="btnAddLevel" class="level-act primary" data-i18n-title="lv_add_coaxial_title" title="Thêm tầng đồng trục"><i data-ico="plus"></i> <span id="lblAddSpatialBtn" data-i18n="add_level">Thêm tầng</span></button>
         </aside>
       </div>
@@ -191,6 +192,11 @@
           <nav class="view-chips-pop" id="viewChips"></nav>
         </div>
       </div>
+
+      <!-- Ghi hình 60 FPS trực tiếp ở mọi chế độ (Thiết kế / Mô phỏng / Trình chiếu · Alt+R) -->
+      <button class="rail-btn rail-rec-btn" id="btnRailRecord" type="button" data-i18n-title="rec_quick_tip" title="Ghi hình 60 FPS (Alt+R)">
+        <span class="rec-dot-ico" aria-hidden="true"></span>
+      </button>
     </nav>
 
     <!-- KHỐI TỌA ĐỘ 3D VIEWCUBE TỐI GIẢN (Chỉ khối 3D nổi tự do · Bấm trực tiếp 6 mặt · Bật/tắt trong Cài đặt) -->
@@ -298,64 +304,60 @@
         <button type="button" id="btnPresToggleCard" class="pd-chip active" data-i18n-title="pres_kpi_card" title="Thẻ KPI"><span data-i18n="pres_kpi_card">Thẻ KPI</span></button>
         <button type="button" id="btnPresSnapshot" class="pd-chip" data-i18n-title="pres_snapshot" title="Chụp PNG"><i data-ico="download" class="ico xs"></i> <span data-i18n="pres_snapshot">Chụp PNG</span></button>
         <div class="menu-anchor pd-rec-wrap">
-          <button type="button" id="btnPresRecord" class="pd-chip pd-rec-btn" data-i18n-title="rec_cinema_btn" title="Quay phim 60 FPS">
+          <button type="button" id="btnPresRecord" class="pd-chip pd-rec-btn" data-i18n-title="rec_quick_tip" title="Ghi hình 60 FPS (Alt+R)">
             <span class="rec-dot-ico" aria-hidden="true"></span>
             <span data-i18n="rec_cinema_btn">Quay phim</span>
           </button>
-          <div id="cinemaRecordPop" class="cinema-record-pop glass-surface hidden">
-            <div class="cr-head">
-              <strong data-i18n="rec_title">Quay phim điện ảnh</strong>
-              <span class="cr-badge" data-i18n="rec_hud_clean">3D thuần · Không dính HUD</span>
-            </div>
-            <div class="cr-grid">
-              <label class="cr-field">
-                <span data-i18n="rec_resolution">Độ phân giải</span>
-                <select id="selRecRes">
-                  <option value="1080p" data-i18n="rec_res_1080p">Full HD 1080p (1920×1080)</option>
-                  <option value="1440p" data-i18n="rec_res_1440p">2K QHD 1440p (2560×1440)</option>
-                  <option value="source" data-i18n="rec_res_source">Theo khung hình hiện tại</option>
-                </select>
-              </label>
-              <div class="cr-row2">
-                <label class="cr-field">
-                  <span data-i18n="rec_fps">Tốc độ khung hình</span>
-                  <select id="selRecFps">
-                    <option value="60">60 FPS</option>
-                    <option value="30">30 FPS</option>
-                  </select>
-                </label>
-                <label class="cr-field">
-                  <span data-i18n="rec_format">Định dạng</span>
-                  <select id="selRecFormat">
-                    <option value="auto" data-i18n="rec_fmt_auto">Tự động (MP4 / WebM)</option>
-                    <option value="mp4" data-i18n="rec_fmt_mp4">MP4 (H.264)</option>
-                    <option value="webm" data-i18n="rec_fmt_webm">WebM (VP9)</option>
-                  </select>
-                </label>
-              </div>
-              <label class="cr-field">
-                <span data-i18n="rec_scope">Phạm vi quay</span>
-                <select id="selRecScope">
-                  <option value="free" data-i18n="rec_scope_free">Tự do (Bắt đầu / Dừng thủ công)</option>
-                  <option value="single_tour" data-i18n="rec_scope_line">Hết 1 lượt chuyền đang chọn</option>
-                  <option value="all_lines_tour" data-i18n="rec_scope_all">Toàn bộ danh sách chuyền</option>
-                </select>
-              </label>
-              <label class="cr-check">
-                <input type="checkbox" id="chkRecOverlayKpi" />
-                <span data-i18n="rec_overlay_kpi">Ghi kèm dải thông số KPI vào video</span>
-              </label>
-            </div>
-            <div class="cr-actions">
-              <button type="button" id="btnRecStartNow" class="cr-start-btn">
-                <span class="rec-dot-ico" aria-hidden="true"></span>
-                <span data-i18n="rec_start">Bắt đầu quay</span>
-              </button>
-            </div>
-          </div>
         </div>
         <button type="button" id="btnPresFullscreen" class="pd-icon-btn" data-i18n-title="pres_fullscreen" title="Toàn màn hình">⛶</button>
         <button type="button" id="btnPresExit" class="pd-exit-btn" title="Esc"><i data-ico="x" class="ico xs"></i> <span data-i18n="pres_exit">Thoát</span></button>
+      </div>
+    </div>
+
+    <!-- Popover cấu hình Ghi hình 60 FPS tối giản (nằm độc lập ngoài presentDeck để mở ở mọi chế độ) -->
+    <div id="cinemaRecordPop" class="cinema-record-pop glass-surface hidden">
+      <div class="cr-grid">
+        <div class="cr-row2">
+          <label class="cr-field">
+            <select id="selRecRes" aria-label="Resolution">
+              <option value="1080p" data-i18n="rec_res_1080p">Full HD 1080p (1920×1080)</option>
+              <option value="1440p" data-i18n="rec_res_1440p">2K QHD 1440p (2560×1440)</option>
+              <option value="source" data-i18n="rec_res_source">Theo khung hình hiện tại</option>
+            </select>
+          </label>
+          <label class="cr-field">
+            <select id="selRecFps" aria-label="FPS">
+              <option value="60">60 FPS</option>
+              <option value="30">30 FPS</option>
+            </select>
+          </label>
+        </div>
+        <div class="cr-row2">
+          <label class="cr-field">
+            <select id="selRecFormat" aria-label="Format">
+              <option value="auto" data-i18n="rec_fmt_auto">Tự động (MP4 / WebM)</option>
+              <option value="mp4" data-i18n="rec_fmt_mp4">MP4 (H.264)</option>
+              <option value="webm" data-i18n="rec_fmt_webm">WebM (VP9)</option>
+            </select>
+          </label>
+          <label class="cr-field">
+            <select id="selRecScope" aria-label="Scope">
+              <option value="free" data-i18n="rec_scope_free">Tự do (Bắt đầu / Dừng thủ công)</option>
+              <option value="single_tour" data-i18n="rec_scope_line">Hết 1 lượt chuyền đang chọn</option>
+              <option value="all_lines_tour" data-i18n="rec_scope_all">Toàn bộ danh sách chuyền</option>
+            </select>
+          </label>
+        </div>
+        <div class="cr-footer-row">
+          <label class="cr-check">
+            <input type="checkbox" id="chkRecOverlayKpi" />
+            <span data-i18n="rec_kpi_short">Kèm KPI</span>
+          </label>
+          <button type="button" id="btnRecStartNow" class="cr-start-btn">
+            <span class="rec-dot-ico" aria-hidden="true"></span>
+            <span data-i18n="rec_start">Bắt đầu quay</span>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -435,15 +437,6 @@
         </nav>
       </div>
     </aside>
-
-    <!-- Gợi ý nhỏ thanh thoát dưới đáy màn hình -->
-    <div id="hudBottomHint" class="hud-bottom-hint glass-surface">
-      <span data-i18n="hint_catalog">Chuột phải: Danh mục</span>
-      <span class="hbh-dot"></span>
-      <span data-i18n="hint_dblclick_edit">Nhấp đúp Sàn/Vạch: Sửa</span>
-      <span class="hbh-dot"></span>
-      <span data-i18n="hint_space">Space: Chạy / Dừng</span>
-    </div>
 
     <!-- Modal vẽ Lưu trình Flowchart -->
     <aside id="routingBoard" class="routing-board hidden"></aside>

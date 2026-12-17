@@ -927,23 +927,114 @@ export class Pathfinder5S {
     this.solidParts = [];
     this.wallSegments = [];
     this.keepOutRects = [];
+    this.levelSlabs = [];
+    this.connectedElevatorDecks = [];
+    this.enforceSlabBounds = false;
     this._buildGrid(factory);
   }
 
+  _isRawPointOnLevelFloor(px, pz) {
+    if (!this.enforceSlabBounds) return true;
+    for (let i = 0; i < this.levelSlabs.length; i++) {
+      const s = this.levelSlabs[i];
+      if (px >= s.x0 - 0.02 && px <= s.x1 + 0.02 && pz >= s.z0 - 0.02 && pz <= s.z1 + 0.02) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.connectedElevatorDecks.length; i++) {
+      const ev = this.connectedElevatorDecks[i];
+      const dx = px - ev.cx;
+      const dz = pz - ev.cz;
+      const lx = dx * ev.cosT + dz * ev.sinT;
+      const lz = -dx * ev.sinT + dz * ev.cosT;
+      if (Math.abs(lx) <= ev.clearHalfX + 0.02 && Math.abs(lz) <= ev.halfW + 0.22) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isOnWalkableSlab(wxM, wzM, marginM = 0.22) {
+    if (!this.enforceSlabBounds) return true;
+    if (!this._isRawPointOnLevelFloor(wxM, wzM)) return false;
+    const m = Math.max(0, Number(marginM) || 0);
+    if (m <= 1e-4) return true;
+    const d = m * 0.70710678;
+    return (
+      this._isRawPointOnLevelFloor(wxM + m, wzM) &&
+      this._isRawPointOnLevelFloor(wxM - m, wzM) &&
+      this._isRawPointOnLevelFloor(wxM, wzM + m) &&
+      this._isRawPointOnLevelFloor(wxM, wzM - m) &&
+      this._isRawPointOnLevelFloor(wxM + d, wzM + d) &&
+      this._isRawPointOnLevelFloor(wxM + d, wzM - d) &&
+      this._isRawPointOnLevelFloor(wxM - d, wzM + d) &&
+      this._isRawPointOnLevelFloor(wxM - d, wzM - d)
+    );
+  }
+
   _buildGrid(factory) {
-    const allParts = factory.parts || [];
+    const allParts = factory?.parts || [];
     const parts = allParts.filter(p => (p.levelId || 'lv-1') === this.levelId);
     const connectedElevators = allParts.filter(p => {
       if (!isElevatorPart(p)) return false;
       const { fromLvId, toLvId } = resolveElevatorConnectedLevelIds(factory, p);
       return fromLvId === this.levelId || toLvId === this.levelId;
     });
-    const paths = (factory.paths || []).filter(p => (p.levelId || 'lv-1') === this.levelId);
-    const markings = (factory.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
+    const paths = (factory?.paths || []).filter(p => (p.levelId || 'lv-1') === this.levelId);
+    const markings = (factory?.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
+    const rawSlabs = Array.isArray(factory?.slabs) ? factory.slabs : [];
+    this.levelSlabs = rawSlabs
+      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && Number(s.w) > 0 && Number(s.d) > 0)
+      .map(s => ({
+        id: s.id,
+        x0: Number(s.x || 0) * 0.001,
+        z0: Number(s.y || 0) * 0.001,
+        x1: (Number(s.x || 0) + Number(s.w || 0)) * 0.001,
+        z1: (Number(s.y || 0) + Number(s.d || 0)) * 0.001
+      }));
+    this.connectedElevatorDecks = connectedElevators.map(ev => {
+      const cx = (ev.x || 0) * 0.001;
+      const cz = (ev.y || 0) * 0.001;
+      const th = ((ev.rotDeg || 0) * Math.PI) / 180;
+      const halfL = Math.max(1.10, (ev.l || 2580) * 0.0005);
+      const halfW = Math.max(1.20, (ev.w || 2822) * 0.0005);
+      const clearHalfX = Math.min(0.76, halfL - 0.32);
+      return {
+        id: ev.id,
+        cx,
+        cz,
+        cosT: Math.cos(th),
+        sinT: Math.sin(th),
+        clearHalfX,
+        halfW
+      };
+    });
+    this.enforceSlabBounds = this.levelId !== 'lv-1' && this.levelSlabs.length > 0;
 
-    let minX = 0, minZ = 0;
-    let maxX = Math.max(16, (factory.meta?.width || 36000) * 0.001);
-    let maxZ = Math.max(12, (factory.meta?.depth || 24000) * 0.001);
+    let minX, minZ, maxX, maxZ;
+    if (this.enforceSlabBounds) {
+      minX = Infinity;
+      minZ = Infinity;
+      maxX = -Infinity;
+      maxZ = -Infinity;
+      for (const s of this.levelSlabs) {
+        minX = Math.min(minX, s.x0 - 3.5);
+        minZ = Math.min(minZ, s.z0 - 3.5);
+        maxX = Math.max(maxX, s.x1 + 3.5);
+        maxZ = Math.max(maxZ, s.z1 + 3.5);
+      }
+    } else {
+      minX = 0;
+      minZ = 0;
+      maxX = Math.max(16, (factory?.meta?.width || 36000) * 0.001);
+      maxZ = Math.max(12, (factory?.meta?.depth || 24000) * 0.001);
+      for (const s of this.levelSlabs) {
+        minX = Math.min(minX, s.x0 - 2.5);
+        minZ = Math.min(minZ, s.z0 - 2.5);
+        maxX = Math.max(maxX, s.x1 + 2.5);
+        maxZ = Math.max(maxZ, s.z1 + 2.5);
+      }
+    }
 
     for (const p of [...parts, ...connectedElevators]) {
       const px = p.x * 0.001, pz = p.y * 0.001;
@@ -963,6 +1054,24 @@ export class Pathfinder5S {
         maxX = Math.max(maxX, px + 3); maxZ = Math.max(maxZ, pz + 3);
       }
     }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      minX = 0;
+      maxX = Math.max(16, (factory?.meta?.width || 36000) * 0.001);
+    }
+    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
+      minZ = 0;
+      maxZ = Math.max(12, (factory?.meta?.depth || 24000) * 0.001);
+    }
+    if (maxX - minX < 12) {
+      const cx = (minX + maxX) * 0.5;
+      minX = cx - 6;
+      maxX = cx + 6;
+    }
+    if (maxZ - minZ < 12) {
+      const cz = (minZ + maxZ) * 0.5;
+      minZ = cz - 6;
+      maxZ = cz + 6;
+    }
     // Tự động co giãn kích thước ô lưới (>= 0.5m khi > 130m x 90m) giữ tổng số ô <= 180,000 không cắt xén mặt bằng lớn
     const spec = computeVehicleGridSpec(maxX - minX, maxZ - minZ, this.cellM, 180000);
     this.cellM = spec.cellM;
@@ -972,14 +1081,30 @@ export class Pathfinder5S {
     this.rows = spec.rows;
     const nCells = spec.totalCells;
 
-    this.blocked = new Uint8Array(nCells);     // 1 = tường / thiết bị / ô Đỏ-Trắng PCCC / ô Vàng-Đen Nguy hiểm
-    this.hardKeepOut = new Uint8Array(nCells); // 1 = tường hoặc ô cấm Đỏ-Trắng / Vàng-Đen (không bao giờ mở khóa kể cả ở điểm đầu/cuối!)
+    this.blocked = new Uint8Array(nCells);     // 1 = tường / thiết bị / ô Đỏ-Trắng PCCC / ô Vàng-Đen Nguy hiểm / khoảng không ngoài tấm sàn tầng trên
+    this.hardKeepOut = new Uint8Array(nCells); // 1 = tường, khoảng không ngoài sàn tầng trên hoặc ô cấm Đỏ-Trắng / Vàng-Đen
     this.isMainAisle = new Uint8Array(nCells); // 1 = trục đường chính (Lối đi vạch vàng aisle_5s / yellow_aisle)
     this.baseCost = new Float32Array(nCells);
     this.aisleDirX = new Float32Array(nCells); // Vector hướng 1 chiều của Lối đi vạch vàng (nếu có)
     this.aisleDirZ = new Float32Array(nCells);
     // Mặt sàn trần chưa kẻ vạch có chi phí cao hơn (1.65) để xe ưu tiên tuyệt đối bám theo các vạch 5S cho phép!
     this.baseCost.fill(1.65);
+
+    // 0. Trên các tầng trên (levelId !== 'lv-1') đã có tấm sàn (slabs): khóa cứng toàn bộ khoảng không ngoài phạm vi tấm sàn!
+    if (this.enforceSlabBounds) {
+      for (let r = 0; r < this.rows; r++) {
+        const wz = this.originZ + (r + 0.5) * this.cellM;
+        const rowOff = r * this.cols;
+        for (let c = 0; c < this.cols; c++) {
+          const wx = this.originX + (c + 0.5) * this.cellM;
+          if (!this.isOnWalkableSlab(wx, wz, 0.22)) {
+            const idx = rowOff + c;
+            this.blocked[idx] = 1;
+            this.hardKeepOut[idx] = 1;
+          }
+        }
+      }
+    }
 
     // 1. Vạch kẻ sàn 5S dạng Ô khu vực (Đỏ-Trắng PCCC, Vàng-Đen Nguy hiểm = CẤM XE; Xanh/Đỏ/Cam/Vàng = vùng chức năng cho phép ưu tiên)
     for (const m of markings) {
@@ -1003,13 +1128,15 @@ export class Pathfinder5S {
             if (spec.keepClear) {
               this.blocked[idx] = 1;
               this.hardKeepOut[idx] = 1;
-            } else if (isAisleMark) {
-              this.isMainAisle[idx] = 1;
-              this.baseCost[idx] = Math.min(this.baseCost[idx], 0.24);
-            } else {
-              // Vùng lòng chuyền (yellow_zone) có chi phí cao hơn rõ rệt so với đường chính (0.24) nhưng vẫn thấp hơn sàn trần (1.65)
-              const effStepCost = m.markingType === 'yellow_zone' ? 0.92 : (m.markingType === 'yellow_esd' ? 1.02 : (spec.stepCost || 0.85));
-              this.baseCost[idx] = Math.min(this.baseCost[idx], effStepCost);
+            } else if (!this.hardKeepOut[idx]) {
+              if (isAisleMark) {
+                this.isMainAisle[idx] = 1;
+                this.baseCost[idx] = Math.min(this.baseCost[idx], 0.24);
+              } else {
+                // Vùng lòng chuyền (yellow_zone) có chi phí cao hơn rõ rệt so với đường chính (0.24) nhưng vẫn thấp hơn sàn trần (1.65)
+                const effStepCost = m.markingType === 'yellow_zone' ? 0.92 : (m.markingType === 'yellow_esd' ? 1.02 : (spec.stepCost || 0.85));
+                this.baseCost[idx] = Math.min(this.baseCost[idx], effStepCost);
+              }
             }
           }
         }
@@ -1144,10 +1271,16 @@ export class Pathfinder5S {
   }
 
   /**
-   * Kiểm tra va chạm vật lý thực tế của thân xe (bán kính radiusM) với Tường, Ô Cấm 5S (PCCC/Nguy hiểm) và Thiết bị cố định (Máy/Băng tải/Cột/Bàn)
+   * Kiểm tra va chạm vật lý thực tế của thân xe (bán kính radiusM) với Tường, Ô Cấm 5S (PCCC/Nguy hiểm), Thiết bị cố định và biên Tấm sàn tầng trên
    */
   isFootprintBlocked(wxM, wzM, radiusM = 0.42, excludePartId = null) {
     const r = Math.max(0.24, radiusM);
+    if (this.enforceSlabBounds) {
+      const slabMargin = Math.min(0.26, Math.max(0.16, r * 0.55));
+      if (!this.isOnWalkableSlab(wxM, wzM, slabMargin)) {
+        return { blocked: true, reason: 'off_slab' };
+      }
+    }
     for (const kr of this.keepOutRects) {
       if (wxM >= kr.x0 - r * 0.72 && wxM <= kr.x1 + r * 0.72 && wzM >= kr.z0 - r * 0.72 && wzM <= kr.z1 + r * 0.72) {
         return { blocked: true, reason: 'keepout' };
@@ -1312,6 +1445,16 @@ export class Pathfinder5S {
   }
 
   findPath(startM, goalM, yM = 0, dynamicAvoidPts = []) {
+    if (this.enforceSlabBounds) {
+      const startSupported = this.isOnWalkableSlab(startM.x, startM.z, 0) ||
+        this._isRawPointOnLevelFloor(startM.x + 0.14, startM.z) ||
+        this._isRawPointOnLevelFloor(startM.x - 0.14, startM.z) ||
+        this._isRawPointOnLevelFloor(startM.x, startM.z + 0.14) ||
+        this._isRawPointOnLevelFloor(startM.x, startM.z - 0.14);
+      if (!startSupported || !this.isOnWalkableSlab(goalM.x, goalM.z, 0.04)) {
+        return { ptsWorldM: [{ x: startM.x, y: yM, z: startM.z }], lengthM: 0.1, cost: 9999, found: false };
+      }
+    }
     const rawS = this._toCell(startM.x, startM.z);
     const rawG = this._toCell(goalM.x, goalM.z);
     const sCell = this._nearestFreeCell(rawS.c, rawS.r, 1, []);
@@ -2376,7 +2519,10 @@ export class VehicleFlowCoordinator {
         y: yM,
         z: elev.centerXZ.z + elev.axisZ.z * fallbackSide * apronDistM
       };
-      return { side: fallbackSide, posM, path: null, cost: refPosM ? Math.hypot(posM.x - refPosM.x, posM.z - refPosM.z) : 1.0 };
+      const unreachablePath = (pf && refPosM)
+        ? { ptsWorldM: [{ x: refPosM.x, y: yM, z: refPosM.z }], lengthM: 0.1, cost: 9999, found: false }
+        : null;
+      return { side: fallbackSide, posM, path: unreachablePath, cost: refPosM ? Math.hypot(posM.x - refPosM.x, posM.z - refPosM.z) : 1.0 };
     }
     return best;
   }
@@ -2501,6 +2647,16 @@ export class VehicleFlowCoordinator {
       agv.flowState = 'ELEV_WAIT_CABIN';
       agv.statusText = `⏳ Chờ thang máy ${elev.label}`;
       return true;
+    }
+
+    if (pfFrom && waitTarget.path && !waitTarget.path.found) {
+      elev.queue = elev.queue.filter(id => id !== agv.part.id);
+      agv.elevRide = null;
+      agv.activeRoute = null;
+      agv.flowState = 'WAIT_DROP_SPACE';
+      agv.waitTimer = 0.8;
+      agv.statusText = `⛔ Bị chặn đường tới thang máy ${elev.label}`;
+      return false;
     }
 
     const pts = waitTarget.path?.ptsWorldM || [{ ...agv.curPosM }, { ...waitTarget.posM }];

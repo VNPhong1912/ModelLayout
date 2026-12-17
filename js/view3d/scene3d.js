@@ -4137,10 +4137,11 @@ export class FactoryScene3D {
   frameVisibleOrSelected(onlySelected = false, topDown = false) {
     const b = computeVisibleBounds(this.store, onlySelected);
     const dist = Math.max(9000, b.span * 0.78);
-    const target = { x: b.cx, y: b.cy, z: b.cz };
+    const baseZ = Number(b.cz) || 0;
+    const target = { x: b.cx, y: b.cy, z: baseZ };
     const pos = topDown
-      ? { x: b.cx, y: b.cy + 100, z: dist * 1.25 }
-      : { x: b.cx - dist * 0.18, y: b.cy + dist * 0.92, z: dist * 0.68 };
+      ? { x: b.cx, y: b.cy + 100, z: baseZ + dist * 1.25 }
+      : { x: b.cx - dist * 0.18, y: b.cy + dist * 0.92, z: baseZ + dist * 0.68 };
     this.flyToPoseMm(pos, target, 380);
   }
 
@@ -6212,6 +6213,29 @@ export class FactoryScene3D {
     const w = Math.max(2, Math.floor(Number(width) || 1920) & ~1);
     const h = Math.max(2, Math.floor(Number(height) || 1080) & ~1);
     this._recordingSizeLock = { w, h };
+    if (this.canvas && typeof window !== 'undefined') {
+      const parent = this.canvas.parentElement;
+      const boxW = Math.max(2, parent?.clientWidth || window.innerWidth || w);
+      const boxH = Math.max(2, parent?.clientHeight || window.innerHeight || h);
+      const targetAspect = w / h;
+      const boxAspect = boxW / boxH;
+      let cssW = boxW;
+      let cssH = boxH;
+      if (Math.abs(boxAspect - targetAspect) > 0.015) {
+        if (boxAspect > targetAspect) {
+          cssH = boxH;
+          cssW = Math.round(boxH * targetAspect);
+        } else {
+          cssW = boxW;
+          cssH = Math.round(boxW / targetAspect);
+        }
+        this.canvas.style.width = `${cssW}px`;
+        this.canvas.style.height = `${cssH}px`;
+        this.canvas.style.left = `${Math.round((boxW - cssW) * 0.5)}px`;
+        this.canvas.style.top = `${Math.round((boxH - cssH) * 0.5)}px`;
+        this.canvas.classList.add('is-aspect-recording');
+      }
+    }
     if (this.mode === 'three' && this.renderer) {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(w, h, false);
@@ -6232,6 +6256,13 @@ export class FactoryScene3D {
   unlockRecordingResolution() {
     if (!this._recordingSizeLock) return;
     this._recordingSizeLock = null;
+    if (this.canvas) {
+      this.canvas.style.width = '';
+      this.canvas.style.height = '';
+      this.canvas.style.left = '';
+      this.canvas.style.top = '';
+      this.canvas.classList.remove('is-aspect-recording');
+    }
     this.resize();
   }
 
@@ -6335,11 +6366,14 @@ export class FactoryScene3D {
       this.renderer.shadowMap.enabled = prevShadows;
       if (this.keyLight) this.keyLight.castShadow = prevKeyCast;
       this._fitShadowCameraToFactory(false);
-      this.renderer.setPixelRatio(prevDpr);
+      const restoreDpr = this._recordingSizeLock ? 1 : prevDpr;
+      this.renderer.setPixelRatio(restoreDpr);
       const rect = this.canvas.getBoundingClientRect();
-      this.renderer.setSize(rect.width || prevW, rect.height || prevH, false);
+      const restoreW = this._recordingSizeLock?.w || rect.width || prevW;
+      const restoreH = this._recordingSizeLock?.h || rect.height || prevH;
+      this.renderer.setSize(restoreW, restoreH, false);
       if (this.perspCamera) {
-        this.perspCamera.aspect = prevAspect;
+        this.perspCamera.aspect = this._recordingSizeLock ? (restoreW / Math.max(1, restoreH)) : prevAspect;
         this.perspCamera.updateProjectionMatrix();
       }
       if (this.orthoCamera) this._updateOrthoFrustum();

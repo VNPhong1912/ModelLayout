@@ -419,7 +419,6 @@ export class PartImportController {
         };
 
         let savedPart = null;
-        let savedViaIdb = false;
         let serverRes = null;
 
         try {
@@ -461,15 +460,10 @@ export class PartImportController {
             glbUrl: glbUri,
             thumb: idbRes.part.thumb || idbRes.part.thumbUrl || thumbDataUrl || null
           };
-          savedViaIdb = true;
         }
 
         await loadLibrary(this.store);
         this.modal.classList.add('hidden');
-        const toastMsg = savedViaIdb
-          ? `${tr('imp_saved_idb', 'Đã lưu Part tùy chỉnh vào bộ nhớ trình duyệt (IndexedDB)')}: "${savedPart.name}"`
-          : `Đã lưu "${savedPart.name}" vào thư viện parts/${savedPart.domain}/${savedPart.id}/`;
-        this.cb.onToast?.(toastMsg);
         this.cb.onImported?.(savedPart);
       } catch (err) {
         this._setStatus(err.message || String(err), true);

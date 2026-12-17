@@ -564,7 +564,15 @@ export class FactoryStore {
   }
 
   isLevelShown(levelId) {
-    return this.getLevelDisplayMode(levelId) !== 'hidden';
+    const lvId = levelId || 'lv-1';
+    if (this.spatialScopeMode === 'workshop') {
+      const wsOnLv = this.getWorkshops(lvId);
+      if (wsOnLv.length > 0) {
+        return wsOnLv.some(ws => this.getWorkshopDisplayMode(ws.id) !== 'hidden');
+      }
+      return lvId === (this.activeLevelId || 'lv-1') || this.floorPickerOpen;
+    }
+    return this.getLevelDisplayMode(lvId) !== 'hidden';
   }
 
   /**
@@ -834,13 +842,22 @@ export class FactoryStore {
       srcSlabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === (sorted[0]?.id || 'lv-1'));
     }
     if (srcSlabs.length) {
+      const wsRemap = new Map();
       for (const s of srcSlabs) {
-        this.factory.slabs.push({
+        let nextWsId = undefined;
+        if (s.workshopId) {
+          if (!wsRemap.has(s.workshopId)) wsRemap.set(s.workshopId, uid('ws'));
+          nextWsId = wsRemap.get(s.workshopId);
+        }
+        const clonedSlab = {
           ...s,
           id: uid('slab'),
           levelId: lv.id,
           name: `${lv.name} · ${s.name || 'Sàn'}`
-        });
+        };
+        if (nextWsId) clonedSlab.workshopId = nextWsId;
+        else delete clonedSlab.workshopId;
+        this.factory.slabs.push(clonedSlab);
       }
     } else {
       const lowerWalls = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === top.id);
@@ -1582,6 +1599,111 @@ export class FactoryStore {
     return this.getWorkshops().find(ws => ws.id === workshopId) || null;
   }
 
+  /**
+   * Tạo tầng trống mới phía trên đỉnh tầng cao nhất (0 tấm sàn sao chép sẵn) để vẽ xưởng lẻ độc lập ở tầng cao
+   */
+  addEmptyUpperLevel(opts = {}) {
+    this.snapshot();
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const top = sorted[sorted.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
+    const autoWallStepMm = this.computeLevelWallTopStepMm(top.id);
+    const stepH = Math.max(2400, Math.round(Number(opts.heightFromPrevMm || autoWallStepMm)));
+    if (!opts.heightFromPrevMm && top && this.factory.levels?.includes(top)) {
+      top.height = stepH;
+    }
+    const nextNum = sorted.length + 1;
+    const nextElev = Number(top.elevation || 0) + stepH;
+    const lv = {
+      id: uid('lv'),
+      name: opts.name ? String(opts.name).trim() : `Tầng ${nextNum}`,
+      elevation: nextElev,
+      height: stepH,
+      visible: true
+    };
+    this.factory.levels.push(lv);
+    this.factory.levels.sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    this.activeLevelId = lv.id;
+    this.emit('geometry');
+    this.emit('visibility');
+    return lv;
+  }
+
+  /**
+   * Nhân bản riêng mặt bằng của 1 xưởng lẻ lên tầng kế trên (đè khít lên đỉnh tường tầng đó, tự tạo tầng trên nếu chưa có)
+   */
+  addUpperWorkshopFromWorkshop(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws || !ws.slabs?.length) return null;
+
+    this.snapshot();
+    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const curIdx = sorted.findIndex(l => l.id === ws.levelId);
+    const curLv = curIdx >= 0 ? sorted[curIdx] : (sorted[0] || { id: 'lv-1', elevation: 0, height: 3600 });
+
+    let upperLv = curIdx >= 0 && curIdx + 1 < sorted.length ? sorted[curIdx + 1] : null;
+    if (!upperLv) {
+      const stepH = this.computeLevelWallTopStepMm(curLv.id);
+      if (this.factory.levels?.includes(curLv)) curLv.height = stepH;
+      const nextNum = sorted.length + 1;
+      upperLv = {
+        id: uid('lv'),
+        name: `Tầng ${nextNum}`,
+        elevation: Number(curLv.elevation || 0) + stepH,
+        height: stepH,
+        visible: true
+      };
+      this.factory.levels.push(upperLv);
+      this.factory.levels.sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    } else {
+      upperLv.visible = true;
+    }
+
+    // Nếu vùng tọa độ trên tầng kế trên đã có xưởng trùng khít tâm -> chọn luôn xưởng đó thay vì đè trùng 2 tấm sàn
+    const existingUpperWs = this.getWorkshops(upperLv.id).find(
+      u => Math.abs(u.cx - ws.cx) < 250 && Math.abs(u.cy - ws.cy) < 250 && Math.abs(u.w - ws.w) < 400 && Math.abs(u.d - ws.d) < 400
+    );
+    if (existingUpperWs) {
+      this.activeLevelId = upperLv.id;
+      this.activeWorkshopId = existingUpperWs.id;
+      if (this.workshopCustomFlags) {
+        for (const gs of existingUpperWs.slabs) {
+          gs.wsVisible = true;
+          gs.wsGhost = false;
+        }
+      }
+      this.emit('geometry');
+      this.emit('visibility');
+      return { level: upperLv, workshopId: existingUpperWs.id, created: false };
+    }
+
+    const sharedUpperWsId = ws.slabs.length > 1 ? uid('ws') : null;
+    let firstSlabId = null;
+    for (const s of ws.slabs) {
+      const newSlabId = uid('slab');
+      if (!firstSlabId) firstSlabId = newSlabId;
+      const cloned = {
+        ...s,
+        id: newSlabId,
+        levelId: upperLv.id,
+        wsVisible: true,
+        wsGhost: false,
+        name: `${upperLv.name} · ${ws.customName || s.name || 'Xưởng'}`
+      };
+      if (sharedUpperWsId) cloned.workshopId = sharedUpperWsId;
+      else delete cloned.workshopId;
+      delete cloned.workshopName;
+      this.factory.slabs.push(cloned);
+    }
+
+    const newWsId = sharedUpperWsId || firstSlabId;
+    this.activeLevelId = upperLv.id;
+    this.activeWorkshopId = newWsId;
+    this.selectedSlabId = firstSlabId;
+    this.emit('geometry');
+    this.emit('visibility');
+    return { level: upperLv, workshopId: newWsId, created: true };
+  }
+
   getActiveWorkshop() {
     const all = this.getWorkshops();
     if (!all.length) return null;
@@ -1893,6 +2015,7 @@ export class FactoryStore {
     if (t.kind === 'zone') match = part.zoneId === t.id;
     else if (t.kind === 'line') match = part.lineId === t.id;
     else if (t.kind === 'level') match = pLvId === t.id;
+    else if (t.kind === 'workshop') match = this.resolveWorkshopIdForPart(part) === t.id;
     else if (t.kind === 'part') match = part.id === t.id || this.selectedIds.has(part.id);
 
     if (match) return 'full';
@@ -1929,6 +2052,7 @@ export class FactoryStore {
     if (!this.isolateTarget) return 'full';
     if (this.isolateTarget.kind === 'zone' && path.zoneId === this.isolateTarget.id) return 'full';
     if (this.isolateTarget.kind === 'level' && pathLvId === this.isolateTarget.id) return 'full';
+    if (this.isolateTarget.kind === 'workshop' && this.resolveWorkshopIdsForPath(path).includes(this.isolateTarget.id)) return 'full';
     return this.xrayMode ? 'ghost' : 'hidden';
   }
 

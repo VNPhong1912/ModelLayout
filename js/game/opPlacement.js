@@ -449,3 +449,131 @@ export function computeBatchOpPlacements(startWorldMm, count = 4, stepMm = 0, ex
     spacingMm: spacingUsedMm
   };
 }
+
+/**
+ * Tìm vị trí xếp chồng tự động theo lưới 2D (Layer 1 trước -> Layer 2 sau) trên các Pallet đã link với OP.
+ */
+export function computeAutoStackSlotOnLinkedPallets(candTpl, linkedPallets = [], allParts = [], excludeIds = new Set()) {
+  if (!candTpl || !Array.isArray(linkedPallets) || !linkedPallets.length) return null;
+  const rawL = Math.max(120, Number(candTpl.l) || 600);
+  const rawW = Math.max(120, Number(candTpl.w) || 400);
+  const candH = Math.max(80, Number(candTpl.h) || 280);
+
+  const hasAncestralPallet = (partId, targetPalId) => {
+    let curId = partId;
+    let guard = 0;
+    while (curId && guard < 12) {
+      if (curId === targetPalId) return true;
+      const sup = (allParts || []).find(p => p && p.id === curId);
+      curId = sup?.supportPartId || null;
+      guard += 1;
+    }
+    return false;
+  };
+
+  for (const pal of linkedPallets) {
+    if (!pal || pal.assetId === 'CNT_PALLET_CAGE_01') continue;
+    const lvId = pal.levelId || 'lv-1';
+    const palL = Math.max(400, Number(pal.l) || 1200);
+    const palW = Math.max(400, Number(pal.w) || 1000);
+    const palH = Math.max(50, Number(pal.h) || 150);
+    const palZ = Number(pal.z) || 0;
+    const palTopZ = palZ + palH;
+    const palRot = normAngleDeg(pal.rotDeg || 0);
+    const maxTopZ = palTopZ + 1250;
+
+    const siblingsOnLv = (allParts || []).filter(p =>
+      p &&
+      p.id !== pal.id &&
+      !excludeIds.has(p.id) &&
+      (p.levelId || 'lv-1') === lvId
+    );
+
+    const overlapsExistingAt = (wx, wy, wz, rotCand, bL, bW) => {
+      const locCand = worldToPartLocal2D(pal, wx, wy);
+      const cHx = bL * 0.5 - 3;
+      const cHy = bW * 0.5 - 3;
+      for (const other of siblingsOnLv) {
+        const oz0 = Number(other.z) || 0;
+        const oz1 = oz0 + Math.max(40, Number(other.h) || 200);
+        if (wz + candH <= oz0 + 2 || oz1 <= wz + 2) continue;
+        const locO = worldToPartLocal2D(pal, other.x, other.y);
+        const oSwap = Math.abs(((normAngleDeg(other.rotDeg || 0) - palRot) % 180 + 180) % 180 - 90) < 15;
+        const oHx = (oSwap ? (Number(other.w) || 400) : (Number(other.l) || 600)) * 0.5 - 3;
+        const oHy = (oSwap ? (Number(other.l) || 600) : (Number(other.w) || 400)) * 0.5 - 3;
+        if (Math.abs(locCand.lx - locO.lx) < (cHx + oHx) && Math.abs(locCand.lz - locO.lz) < (cHy + oHy)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Chọn hướng xoay trên mặt Pallet cho số ô Layer-1 nhiều nhất (VD: 2x2 = 4 thùng Carton/KLT hoặc 2x3 = 6 hộp ESD)
+    const orientCandidates = [
+      { swap: false, rotDeg: palRot, bL: rawL, bW: rawW },
+      { swap: true, rotDeg: normAngleDeg(palRot + 90), bL: rawW, bW: rawL }
+    ].map(o => {
+      const cols = Math.max(1, Math.min(2, Math.floor((palL + 8) / (o.bL + 4))));
+      const rows = Math.max(1, Math.min(2, Math.floor((palW + 8) / (o.bW + 4))));
+      const fitsInside = (cols * o.bL <= palL + 12) && (rows * o.bW <= palW + 12);
+      return { ...o, cols, rows, count: fitsInside ? (cols * rows) : 1 };
+    }).sort((a, b) => b.count - a.count);
+
+    // 1. Ưu tiên lấp đầy toàn bộ các ô Layer 1 trực tiếp trên mặt Pallet trước khi lên Layer 2
+    for (const oc of orientCandidates) {
+      const gapX = oc.cols > 1 ? Math.max(4, Math.min(28, Math.floor((palL - oc.cols * oc.bL) / oc.cols))) : 0;
+      const gapY = oc.rows > 1 ? Math.max(4, Math.min(28, Math.floor((palW - oc.rows * oc.bW) / oc.rows))) : 0;
+      const pitchX = oc.bL + gapX;
+      const pitchY = oc.bW + gapY;
+
+      for (let r = 0; r < oc.rows; r++) {
+        for (let c = 0; c < oc.cols; c++) {
+          const lx = Math.round((c - (oc.cols - 1) * 0.5) * pitchX);
+          const lz = Math.round((r - (oc.rows - 1) * 0.5) * pitchY);
+          if (Math.abs(lx) + oc.bL * 0.5 > palL * 0.5 + 20) continue;
+          if (Math.abs(lz) + oc.bW * 0.5 > palW * 0.5 + 20) continue;
+          const wp = partLocalToWorld2D(pal, lx, lz);
+          const wx = Math.round(wp.x);
+          const wy = Math.round(wp.y);
+          if (!overlapsExistingAt(wx, wy, palTopZ, oc.rotDeg, oc.bL, oc.bW)) {
+            return {
+              x: wx,
+              y: wy,
+              z: palTopZ,
+              rotDeg: oc.rotDeg,
+              supportPartId: pal.id,
+              surfaceLabel: pal.name || 'Pallet',
+              tier: 1
+            };
+          }
+        }
+      }
+    }
+
+    // 2. Khi Layer 1 đã kín: xếp chồng lên đỉnh các thùng/khay đang nằm trên Pallet này (Layer 2 -> Layer 3)
+    const stackedOnPal = siblingsOnLv
+      .filter(p => p.canSupportTop !== false && hasAncestralPallet(p.supportPartId, pal.id))
+      .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
+
+    for (const baseBox of stackedOnPal) {
+      const topZ = (Number(baseBox.z) || 0) + Math.max(80, Number(baseBox.h) || 240);
+      if (topZ > maxTopZ) continue;
+      const bRot = normAngleDeg(baseBox.rotDeg ?? palRot);
+      const isSwap = Math.abs(((bRot - palRot) % 180 + 180) % 180 - 90) < 15;
+      const bL = isSwap ? rawW : rawL;
+      const bW = isSwap ? rawL : rawW;
+      if (!overlapsExistingAt(baseBox.x, baseBox.y, topZ, bRot, bL, bW)) {
+        return {
+          x: Math.round(baseBox.x),
+          y: Math.round(baseBox.y),
+          z: topZ,
+          rotDeg: bRot,
+          supportPartId: baseBox.id,
+          surfaceLabel: pal.name || 'Pallet',
+          tier: 2
+        };
+      }
+    }
+  }
+  return null;
+}

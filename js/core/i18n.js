@@ -877,7 +877,13 @@ const DICT = {
     rec_finalizing: 'Đang đóng gói video…',
     rec_saved_file: 'Đã xuất tệp video Cinema',
     rec_unsupported: 'Trình duyệt chưa hỗ trợ MediaRecorder để quay video trực tiếp',
-    rec_error: 'Lỗi ghi hình — đã khôi phục độ phân giải khung nhìn'
+    rec_error: 'Lỗi ghi hình — đã khôi phục độ phân giải khung nhìn',
+    // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
+    ws_add_upper_tip: 'Tạo xưởng tầng trên đè lên xưởng này',
+    ws_draw_on_level_tip: 'Vẽ xưởng lẻ mới tại {lv}',
+    ws_draw_new_top_tip: 'Tạo tầng mới phía trên và vẽ xưởng lẻ',
+    rec_quick_tip: 'Ghi hình 60 FPS (Alt+R)',
+    rec_kpi_short: 'Kèm KPI'
   },
 
   zh: {
@@ -1737,7 +1743,13 @@ const DICT = {
     rec_finalizing: '正在封装视频…',
     rec_saved_file: '已保存影院级视频文件',
     rec_unsupported: '当前浏览器不支持 MediaRecorder 直接录屏',
-    rec_error: '录制发生错误 — 已恢复原始视口分辨率'
+    rec_error: '录制发生错误 — 已恢复原始视口分辨率',
+    // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
+    ws_add_upper_tip: '在此车间上方创建上层车间',
+    ws_draw_on_level_tip: '在 {lv} 绘制新独立车间',
+    ws_draw_new_top_tip: '新建上层并绘制独立车间',
+    rec_quick_tip: '60 FPS 录制 (Alt+R)',
+    rec_kpi_short: '含 KPI'
   },
 
   en: {
@@ -2597,7 +2609,13 @@ const DICT = {
     rec_finalizing: 'Finalizing video…',
     rec_saved_file: 'Saved Cinema video file',
     rec_unsupported: 'Browser does not support MediaRecorder video capture',
-    rec_error: 'Recording failed — viewport resolution restored'
+    rec_error: 'Recording failed — viewport resolution restored',
+    // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
+    ws_add_upper_tip: 'Create upper-floor workshop above this workshop',
+    ws_draw_on_level_tip: 'Draw new standalone workshop on {lv}',
+    ws_draw_new_top_tip: 'Create new upper floor and draw standalone workshop',
+    rec_quick_tip: '60 FPS Screen Record (Alt+R)',
+    rec_kpi_short: 'KPI HUD'
   }
 };
 
