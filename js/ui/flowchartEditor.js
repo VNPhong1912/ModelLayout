@@ -11,10 +11,14 @@ import {
   buildLineZonesIndex,
   buildInputStreamsIndex,
   isElevatorPart,
+  isOpPartContract,
+  isFlexibleMachinePart,
+  splitLabelList,
+  normalizeLabelKey,
   DEFAULT_LINE_KEY
 } from '../core/assetContract.js';
-import { createDefaultVehicleRouting, ensureVehicleRoutingGraph } from '../sim/vehicleFlow.js';
-import { createDefaultCrowdRouting, ensureCrowdRoutingGraph } from '../sim/crowdFlow.js';
+import { createDefaultVehicleRouting, ensureVehicleRoutingGraph, matchesFlowLabelPattern } from '../sim/vehicleFlow.js';
+import { createDefaultCrowdRouting, ensureCrowdRoutingGraph, matchesPinPattern } from '../sim/crowdFlow.js';
 import { uid } from '../core/schema.js';
 import { t, formatLineLabel, localizeFlowTitle, getLocalizedAssetName, localizeLevelName } from '../core/i18n.js';
 import { iconSvg } from './icons.js';
@@ -133,6 +137,155 @@ export class FlowchartRoutingEditor {
       this._userZoomed = false;
     }
     this.render();
+  }
+
+  _markManualEdit(rt) {
+    if (!rt || typeof rt !== 'object') return;
+    rt.autoSync = false;
+    if (this.flowMode === 'op' && this.store?.factory) {
+      const map = this.store.factory.lineRoutings || {};
+      if (this.store.factory.routing && Object.keys(map).length <= 1) {
+        this.store.factory.routing.autoSync = false;
+      }
+    }
+  }
+
+  _buildFloorBadgeContext() {
+    const fac = this.store?.factory || {};
+    const sortedLevels = [...(fac.levels?.length ? fac.levels : [{ id: 'lv-1', elevation: 0 }])].sort(
+      (a, b) => (a.elevation || 0) - (b.elevation || 0)
+    );
+    const levelIdxById = new Map(sortedLevels.map((lv, idx) => [lv.id, idx + 1]));
+    const parts = (fac.parts || []).filter(p => p && p.id !== '__ghost__' && p.lineId !== 'line-struct');
+    const markings = fac.floorMarkings || [];
+    const partsById = new Map(parts.map(p => [p.id, p]));
+    const markingsById = new Map(markings.map(m => [m.id, m]));
+    const streamIdx = buildInputStreamsIndex(parts, markings);
+    const lineIdx = buildLineZonesIndex(markings, parts);
+    return { sortedLevels, levelIdxById, parts, markings, partsById, markingsById, streamIdx, lineIdx };
+  }
+
+  _resolveNodeFloorTags(nd, ctx) {
+    if (!nd || !ctx) return [];
+    const idxSet = new Set();
+    const addLv = (lvId) => {
+      const fallbackId = ctx.sortedLevels[0]?.id || 'lv-1';
+      const idx = ctx.levelIdxById.get(lvId || fallbackId);
+      if (idx) idxSet.add(idx);
+    };
+
+    if (nd.type === 'crowd_actor' || nd.type === 'crowd_pin') {
+      const linked = nd.partId ? ctx.partsById.get(nd.partId) : null;
+      if (linked) {
+        addLv(linked.levelId);
+      } else if (nd.type === 'crowd_actor') {
+        const code = String(nd.crowdCode || 'G1').trim();
+        for (const p of ctx.parts) {
+          if (p.crowdCode && normalizeLabelKey(p.crowdCode) === normalizeLabelKey(code)) addLv(p.levelId);
+        }
+        if (!idxSet.size && nd.levelId) addLv(nd.levelId);
+      } else {
+        const pat = String(nd.pinCode || 'M1').trim();
+        for (const p of ctx.parts) {
+          if ((p.pinCode || p.assetId === 'LGC_WAYPOINT_PIN_01' || p.shape === 'waypoint_pin') &&
+              matchesPinPattern(pat, p.pinCode || p.flowLabel || '')) {
+            addLv(p.levelId);
+          }
+        }
+        if (!idxSet.size && nd.levelId) addLv(nd.levelId);
+      }
+    } else if (nd.type === 'veh_actor') {
+      const linked = nd.partId ? ctx.partsById.get(nd.partId) : null;
+      if (linked) {
+        addLv(linked.levelId);
+      } else {
+        const pat = String(nd.vehLabels || 'VX').trim();
+        for (const p of ctx.parts) {
+          const aid = String(p.assetId || '');
+          if (aid.startsWith('VEH_') || p.vehMode || p.traits?.locomotion) {
+            const lbl = String(p.flowLabel || p.code || '').trim();
+            if (normalizeLabelKey(pat) === 'VX' || (lbl && matchesFlowLabelPattern(pat, lbl))) {
+              addLv(p.levelId);
+            }
+          }
+        }
+      }
+    } else if (nd.type === 'veh_trigger') {
+      const linked = nd.partId ? ctx.partsById.get(nd.partId) : null;
+      if (linked) {
+        addLv(linked.levelId);
+      } else {
+        const pat = String(nd.targetPattern || 'PX').trim();
+        for (const p of ctx.parts) {
+          const lbl = String(p.flowLabel || p.code || '').trim();
+          if (lbl && matchesFlowLabelPattern(pat, lbl)) addLv(p.levelId);
+        }
+      }
+    } else if (nd.type === 'veh_dropoff') {
+      const linkedMark = nd.markingId ? ctx.markingsById.get(nd.markingId) : null;
+      if (linkedMark) {
+        addLv(linkedMark.levelId);
+      } else {
+        const pat = String(nd.targetPattern || 'C').trim();
+        for (const m of ctx.markings) {
+          const lbl = m.label || m.name || '';
+          if (lbl && matchesFlowLabelPattern(pat, lbl)) addLv(m.levelId);
+        }
+        if (!idxSet.size) {
+          for (const p of ctx.parts) {
+            if (p.flowLabel && matchesFlowLabelPattern(pat, p.flowLabel)) addLv(p.levelId);
+          }
+        }
+      }
+    } else if (nd.type === 'input' || nd.type === 'process' || nd.type === 'decision' || nd.type === 'output') {
+      const activeLk = this.activeLineKey || DEFAULT_LINE_KEY;
+      const inActiveStream = (p) => {
+        if (!activeLk || activeLk === DEFAULT_LINE_KEY) return true;
+        const stInfo = ctx.streamIdx?.resolvePartStream ? ctx.streamIdx.resolvePartStream(p) : null;
+        if (stInfo?.streamKey && stInfo.streamKey === activeLk) return true;
+        const lInfo = ctx.lineIdx?.resolvePartLine ? ctx.lineIdx.resolvePartLine(p) : null;
+        return Boolean(lInfo?.lineKey && (lInfo.lineKey === activeLk || activeLk.startsWith(`${lInfo.lineKey}::`)));
+      };
+
+      const scanParts = (strictStream) => {
+        const codeKeys = new Set(splitLabelList(nd.opLabels || '').map(normalizeLabelKey).filter(Boolean));
+        for (const p of ctx.parts) {
+          if (strictStream && !inActiveStream(p)) continue;
+          if (isOpPartContract(p)) {
+            const role = p.opRole || 'station';
+            if (nd.type === 'input') {
+              if (role === 'input') addLv(p.levelId);
+              continue;
+            }
+            if (nd.type === 'output') {
+              if (role === 'output') {
+                const isNgNode = normalizeLabelKey(nd.opLabels) === 'NG';
+                const isNgOp = normalizeLabelKey(p.stationCode) === 'NG';
+                if (isNgNode === isNgOp) addLv(p.levelId);
+              }
+              continue;
+            }
+            if (role !== 'input' && role !== 'output' && role !== 'packing') {
+              const pCodes = splitLabelList(p.stationCode || '').map(normalizeLabelKey).filter(Boolean);
+              if (pCodes.some(c => codeKeys.has(c))) addLv(p.levelId);
+            }
+          } else if ((nd.type === 'process' || nd.type === 'decision') && isFlexibleMachinePart(p)) {
+            const mCodes = splitLabelList(p.testCode || p.stationCode || '').map(normalizeLabelKey).filter(Boolean);
+            if (mCodes.some(c => codeKeys.has(c))) addLv(p.levelId);
+          }
+        }
+      };
+
+      scanParts(true);
+      if (!idxSet.size) scanParts(false);
+    }
+
+    return Array.from(idxSet).sort((a, b) => a - b).map(idx => `T${idx}`);
+  }
+
+  _formatFloorBadgeHtml(tags) {
+    if (!tags || !tags.length) return '';
+    return `<span class="fc-floor-badge" style="display:inline-flex;align-items:center;margin-left:5px;padding:0 5px;border-radius:999px;font-size:9px;font-weight:700;line-height:14px;background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.38);vertical-align:middle;">${esc(tags.join('·'))}</span>`;
   }
 
   _graph() {
@@ -410,6 +563,9 @@ export class FlowchartRoutingEditor {
         fresh.streamLabel = prev.streamLabel || '';
         fresh.autoSync = false;
         map[lk] = fresh;
+        if (this.store?.factory?.routing && Object.keys(map).length <= 1) {
+          this.store.factory.routing.autoSync = false;
+        }
         this.onCommit?.(t('fc_reset'));
       }
       this.selectedNodeId = null;
@@ -418,10 +574,11 @@ export class FlowchartRoutingEditor {
     });
 
     document.getElementById('inpRoutingInit').addEventListener('change', (e) => {
-      if (this.flowMode === 'vehicle') return;
+      if (this.flowMode === 'vehicle' || this.flowMode === 'crowd') return;
       const rt = this._graph();
       const val = String(e.target.value || '').trim() || 'A0';
       this.store.snapshot();
+      this._markManualEdit(rt);
       rt.initialLabel = val;
       const inNode = rt.nodes.find(n => n.type === 'input');
       if (inNode) inNode.outputLabel = val;
@@ -522,7 +679,7 @@ export class FlowchartRoutingEditor {
         const pt = this._viewportToStage(e.clientX, e.clientY);
         nd.x = Math.max(10, Math.round((pt.x - this._drag.offX) / 10) * 10);
         nd.y = Math.max(10, Math.round((pt.y - this._drag.offY) / 10) * 10);
-        if (this.flowMode === 'op') rt.autoSync = false;
+        this._markManualEdit(rt);
         this._drag.moved = true;
         this._renderEdgesOnly(rt);
         const el = document.querySelector(`.fc-node[data-node-id="${nd.id}"]`);
@@ -605,7 +762,7 @@ export class FlowchartRoutingEditor {
 
         if (targetId && targetId !== d.fromId) {
           this.store.snapshot();
-          rt.autoSync = false;
+          this._markManualEdit(rt);
           if (this.flowMode === 'vehicle') {
             const fromNd = rt.nodes.find(n => n.id === d.fromId);
             if (!fromNd || fromNd.type !== 'veh_actor') {
@@ -693,7 +850,7 @@ export class FlowchartRoutingEditor {
 
       if (btn?.dataset.edgeAct === 'branch' && this.flowMode === 'op') {
         this.store.snapshot();
-        rt.autoSync = false;
+        this._markManualEdit(rt);
         edge.branch = edge.branch === 'ng' ? 'ok' : 'ng';
         this.onCommit?.(edge.branch === 'ng' ? t('fc_toast_branch_ng') : t('fc_toast_branch_ok'));
         this.render();
@@ -761,7 +918,7 @@ export class FlowchartRoutingEditor {
       const field = e.target.dataset.fcField;
       if (!field) return;
       this.store.snapshot();
-      if (this.flowMode === 'op' || this.flowMode === 'crowd') rt.autoSync = false;
+      this._markManualEdit(rt);
       if (field === 'passRatePct') {
         nd.passRatePct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
       } else if (field === 'thresholdCount') {
@@ -829,6 +986,7 @@ export class FlowchartRoutingEditor {
       const sw = e.target.closest('[data-fc-color]');
       if (sw) {
         this.store.snapshot();
+        this._markManualEdit(rt);
         nd.color = sw.dataset.fcColor;
         this.onCommit?.();
         this.render();
@@ -837,6 +995,7 @@ export class FlowchartRoutingEditor {
       const shBtn = e.target.closest('[data-fc-shape]');
       if (shBtn) {
         this.store.snapshot();
+        this._markManualEdit(rt);
         nd.shape = shBtn.dataset.fcShape;
         this.onCommit?.();
         this.render();
@@ -844,7 +1003,7 @@ export class FlowchartRoutingEditor {
       }
       if (e.target.closest('#btnFcDeleteNode') && rt.nodes.length > 1) {
         this.store.snapshot();
-        rt.autoSync = false;
+        this._markManualEdit(rt);
         rt.nodes = rt.nodes.filter(n => n.id !== nd.id);
         rt.edges = rt.edges.filter(ed => ed.from !== nd.id && ed.to !== nd.id);
         this.selectedNodeId = rt.nodes[0]?.id || null;
@@ -860,7 +1019,7 @@ export class FlowchartRoutingEditor {
     const exists = rt.edges.some(x => x.id === eid);
     if (!exists) return false;
     this.store.snapshot();
-    rt.autoSync = false;
+    this._markManualEdit(rt);
     rt.edges = rt.edges.filter(x => x.id !== eid);
     if (this.selectedEdgeId === eid) this.selectedEdgeId = null;
     this.onCommit?.(t('fc_toast_edge_del'));
@@ -884,7 +1043,7 @@ export class FlowchartRoutingEditor {
   _createNodeAt(type, centerX, centerY) {
     const rt = this._graph();
     this.store.snapshot();
-    if (this.flowMode === 'op') rt.autoSync = false;
+    this._markManualEdit(rt);
     const nIdx = rt.nodes.length + 1;
     const firstElev = (this.store.factory?.parts || []).find(p => isElevatorPart(p));
     const defaultElevLbl = firstElev?.flowLabel
@@ -925,6 +1084,7 @@ export class FlowchartRoutingEditor {
   _autoLayout() {
     const rt = this._graph();
     this.store.snapshot();
+    this._markManualEdit(rt);
     const inDeg = new Map(rt.nodes.map(n => [n.id, 0]));
     for (const e of rt.edges) {
       if (inDeg.has(e.to)) inDeg.set(e.to, inDeg.get(e.to) + 1);
@@ -1010,17 +1170,21 @@ export class FlowchartRoutingEditor {
     const layer = document.getElementById('fcNodesLayer');
     if (!layer) return;
 
+    const floorCtx = this._buildFloorBadgeContext();
+
     layer.innerHTML = rt.nodes.map(nd => {
       const dim = nodeDimensions(nd);
       const isSel = this.selectedNodeId === nd.id;
       const cls = ['fc-node', `type-${nd.type}`, isSel ? 'selected' : ''].filter(Boolean).join(' ');
+      const floorTags = this._resolveNodeFloorTags(nd, floorCtx);
+      const floorBadgeHtml = this._formatFloorBadgeHtml(floorTags);
 
       let bodyHtml = '';
       if (nd.type === 'crowd_actor') {
         bodyHtml = `
           <div class="fc-node-bar" style="background:${esc(nd.color || '#0284c7')}"></div>
           <div class="fc-node-inner">
-            <div class="fc-node-type">${esc(t('fc_pal_crowd'))}${nd.partId ? ' · 3D' : ''}</div>
+            <div class="fc-node-type">${esc(t('fc_pal_crowd'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
             <div class="fc-node-title">👥 ${esc(nd.crowdCode || 'G1')} (${nd.crowdCount || 8})</div>
             <div class="fc-node-sub">${(nd.speedM_s ?? 1.15).toFixed(2)} m/s · Δ${nd.gapSec ?? 0.85}s${nd.loop ? ' · ↻' : ''}</div>
           </div>`;
@@ -1028,7 +1192,7 @@ export class FlowchartRoutingEditor {
         bodyHtml = `
           <div class="fc-node-bar" style="background:${esc(nd.color || '#ef4444')}"></div>
           <div class="fc-node-inner">
-            <div class="fc-node-type">${esc(t('fc_pal_pin'))}${nd.partId ? ' · 3D' : ''}</div>
+            <div class="fc-node-type">${esc(t('fc_pal_pin'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
             <div class="fc-node-title">📍 ${esc(nd.pinCode || 'M1')}</div>
             <div class="fc-node-sub">R = ${(nd.radiusM ?? 1.5).toFixed(1)}m · ${nd.dwellSec ?? 2.5}s</div>
           </div>`;
@@ -1048,7 +1212,7 @@ export class FlowchartRoutingEditor {
         bodyHtml = `
           <div class="fc-node-bar" style="background:${esc(nd.color || '#06b6d4')}"></div>
           <div class="fc-node-inner">
-            <div class="fc-node-type">${esc(t('fc_type_veh_actor'))}${nd.partId ? ' · 3D' : ''}</div>
+            <div class="fc-node-type">${esc(t('fc_type_veh_actor'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.vehLabels || 'VX')}</div>
             <div class="fc-node-sub">${esc(vehTitle)}</div>
           </div>`;
@@ -1061,7 +1225,7 @@ export class FlowchartRoutingEditor {
         bodyHtml = `
           <div class="fc-node-bar" style="background:${esc(nd.color || '#eab308')}"></div>
           <div class="fc-node-inner">
-            <div class="fc-node-type">${esc(t('fc_type_veh_trigger', { veh: nd.vehLabels || 'VX' }))}</div>
+            <div class="fc-node-type">${esc(t('fc_type_veh_trigger', { veh: nd.vehLabels || 'VX' }))}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.targetPattern || 'PX')}</div>
             <div class="fc-node-sub">${esc(condTxt)}</div>
           </div>`;
@@ -1097,7 +1261,7 @@ export class FlowchartRoutingEditor {
         bodyHtml = `
           <div class="fc-node-bar" style="background:${esc(nd.color || '#22c55e')}"></div>
           <div class="fc-node-inner">
-            <div class="fc-node-type">${esc(t('fc_type_veh_dropoff'))}</div>
+            <div class="fc-node-type">${esc(t('fc_type_veh_dropoff'))}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.targetPattern || 'C')}</div>
             <div class="fc-node-sub">${esc(actTxt)} (${nd.dwellSec ?? 2.5}s)</div>
           </div>`;
@@ -1119,14 +1283,14 @@ export class FlowchartRoutingEditor {
              </svg>`;
         bodyHtml = `${shapeSvg}
            <div class="fc-node-inner decision ${nd.shape === 'triangle' ? 'tri' : 'dia'}">
-             <div class="fc-node-title">${esc(nd.opLabels || 'Test')}</div>
+             <div class="fc-node-title">${esc(nd.opLabels || 'Test')}${floorBadgeHtml}</div>
              <div class="fc-node-sub">${esc(t('fc_pass_pct', { pct: nd.passRatePct ?? 100 }))}</div>
              <div class="fc-dec-tags"><span class="ok">${esc(nd.outputLabel || 'OK')}</span><span class="ng">${esc(nd.ngOutputLabel || 'NG')}</span></div>
            </div>`;
       } else {
         bodyHtml = `<div class="fc-node-bar" style="background:${esc(nd.color || '#22c55e')}"></div>
            <div class="fc-node-inner">
-             <div class="fc-node-type">${nd.type === 'input' ? 'INPUT' : nd.type === 'output' ? 'OUTPUT' : esc(t('fc_type_process').toUpperCase())}</div>
+             <div class="fc-node-type">${nd.type === 'input' ? 'INPUT' : nd.type === 'output' ? 'OUTPUT' : esc(t('fc_type_process').toUpperCase())}${floorBadgeHtml}</div>
              <div class="fc-node-title">${esc(nd.type === 'input' ? (nd.outputLabel || 'A0') : (nd.opLabels || '-'))}</div>
              <div class="fc-node-sub">${nd.type === 'input' ? esc(t('fc_in_label_sub')) : esc(t('fc_out_label_sub', { val: nd.outputLabel || '-' }))}</div>
            </div>`;
@@ -1416,11 +1580,11 @@ export class FlowchartRoutingEditor {
     }
     const syncBadge = document.getElementById('lblFcSyncMode');
     if (syncBadge) {
+      const isAuto = rt.autoSync !== false;
       if (isVeh || isCrowd) {
-        syncBadge.textContent = t('fc_sync_astar');
-        syncBadge.className = 'fc-sync-badge auto';
+        syncBadge.textContent = isAuto ? t('fc_sync_astar') : t('fc_sync_custom');
+        syncBadge.className = `fc-sync-badge ${isAuto ? 'auto' : 'manual'}`;
       } else {
-        const isAuto = rt.autoSync !== false;
         syncBadge.textContent = isAuto ? t('fc_sync_auto_op') : t('fc_sync_custom');
         syncBadge.className = `fc-sync-badge ${isAuto ? 'auto' : 'manual'}`;
       }

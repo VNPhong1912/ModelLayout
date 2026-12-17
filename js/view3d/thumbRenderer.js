@@ -284,10 +284,19 @@ export class StudioThumbRenderer {
       } catch (_) { /* fallback below */ }
     }
 
-    // 3. Asset Contract .glb thật chuẩn SI
-    const rawUrl = tpl.meshUrl || tpl.contract?.mesh_url;
+    // 3. Asset Contract .glb thật chuẩn SI (giữ nguyên idb://, blob:, data:)
+    const rawUrl = tpl.meshUrl || tpl.contract?.mesh_url || tpl.glbUrl ||
+      (tpl.model ? (tpl.base !== undefined ? `${tpl.base}${tpl.model}` : tpl.model) : '');
     if (rawUrl && modelCache) {
-      const cleanUrl = rawUrl.startsWith('./') || rawUrl.startsWith('/') ? rawUrl : `./${rawUrl}`;
+      const cleanUrl = (
+        rawUrl.startsWith('./') ||
+        rawUrl.startsWith('/') ||
+        rawUrl.startsWith('idb://') ||
+        rawUrl.startsWith('blob:') ||
+        rawUrl.startsWith('data:') ||
+        rawUrl.startsWith('http://') ||
+        rawUrl.startsWith('https://')
+      ) ? rawUrl : `./${rawUrl}`;
       const L = Math.max(0.15, Number(tpl.l || 1000) * 0.001);
       const W = Math.max(0.15, Number(tpl.w || 800) * 0.001);
       const H = Math.max(0.15, Number(tpl.h || 900) * 0.001);

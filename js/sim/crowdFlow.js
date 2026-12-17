@@ -110,6 +110,7 @@ export function ensureCrowdRoutingGraph(raw) {
         id: n.id || `cn-${idx + 1}`,
         type: t,
         partId: n.partId || null,
+        levelId: n.levelId ? String(n.levelId) : null,
         x: Number(n.x ?? (44 + idx * 225)),
         y: Number(n.y ?? 110),
         crowdCode: String(n.crowdCode || 'G1').trim() || 'G1',
@@ -148,7 +149,12 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
     .sort((a, b) => (a.createdOrder ?? 0) - (b.createdOrder ?? 0));
 
   const cr = prevRaw ? ensureCrowdRoutingGraph(prevRaw) : createDefaultCrowdRouting();
+  const partById = new Map(parts.map(p => [p.id, p]));
   const validPartIds = new Set([...crowdParts.map(p => p.id), ...pinParts.map(p => p.id)]);
+  const resolveNodeLevelId = (nd) => {
+    if (nd?.partId && partById.has(nd.partId)) return partById.get(nd.partId).levelId || 'lv-1';
+    return nd?.levelId || 'lv-1';
+  };
 
   if (force || (!prevRaw && (crowdParts.length || pinParts.length))) {
     const nodes = [];
@@ -165,6 +171,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         id: `cn-g-${cp.id}`,
         type: 'crowd_actor',
         partId: cp.id,
+        levelId: cp.levelId || 'lv-1',
         x: 44,
         y: 80 + idx * 124,
         crowdCode: code,
@@ -186,6 +193,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         id: `cn-m-${pp.id}`,
         type: 'crowd_pin',
         partId: pp.id,
+        levelId: pp.levelId || 'lv-1',
         x: 274 + idx * 215,
         y: 80,
         pinCode: code,
@@ -200,10 +208,12 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
     });
 
     if (!actorNodes.length) {
+      const defaultLvId = pinNodes[0]?.levelId || 'lv-1';
       const placeholderActor = {
         id: 'cn-g1',
         type: 'crowd_actor',
         partId: null,
+        levelId: defaultLvId,
         x: 44,
         y: 80,
         crowdCode: 'G1',
@@ -219,12 +229,22 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
       actorNodes.push(placeholderActor);
     }
 
-    if (pinNodes.length) {
-      for (const ac of actorNodes) {
-        edges.push({ id: `ce-${ei++}`, from: ac.id, fromPort: 'right', to: pinNodes[0].id, toPort: 'left', branch: 'ok' });
+    // Nhóm các Ghim định vị theo từng tầng (levelId) để nối tuyến độc lập theo tầng
+    const pinsByLv = new Map();
+    for (const pn of pinNodes) {
+      const lv = pn.levelId || 'lv-1';
+      if (!pinsByLv.has(lv)) pinsByLv.set(lv, []);
+      pinsByLv.get(lv).push(pn);
+    }
+    for (const ac of actorNodes) {
+      const lvPins = pinsByLv.get(ac.levelId || 'lv-1') || [];
+      if (lvPins.length) {
+        edges.push({ id: `ce-${ei++}`, from: ac.id, fromPort: 'right', to: lvPins[0].id, toPort: 'left', branch: 'ok' });
       }
-      for (let i = 0; i < pinNodes.length - 1; i++) {
-        edges.push({ id: `ce-${ei++}`, from: pinNodes[i].id, fromPort: 'right', to: pinNodes[i + 1].id, toPort: 'left', branch: 'ok' });
+    }
+    for (const lvPins of pinsByLv.values()) {
+      for (let i = 0; i < lvPins.length - 1; i++) {
+        edges.push({ id: `ce-${ei++}`, from: lvPins[i].id, fromPort: 'right', to: lvPins[i + 1].id, toPort: 'left', branch: 'ok' });
       }
     }
 
@@ -246,8 +266,9 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
   // Sync properties of already-linked parts
   for (const nd of nodes) {
     if (!nd.partId) continue;
-    const p = parts.find(x => x.id === nd.partId);
+    const p = partById.get(nd.partId);
     if (!p) continue;
+    nd.levelId = p.levelId || 'lv-1';
     if (nd.type === 'crowd_actor') {
       nd.crowdCode = String(p.crowdCode || p.flowLabel || nd.crowdCode || 'G1').trim();
       nd.crowdCount = Math.max(1, Math.min(120, Math.round(Number(p.crowdCount ?? nd.crowdCount ?? 8) || 8)));
@@ -266,10 +287,17 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
   // Bind or create crowd_actor nodes
   for (const cp of crowdParts) {
     if (nodes.some(n => n.type === 'crowd_actor' && n.partId === cp.id)) continue;
+    const cpLvId = cp.levelId || 'lv-1';
     const code = String(cp.crowdCode || cp.flowLabel || 'G1').trim();
-    const unlinked = nodes.find(n => n.type === 'crowd_actor' && !n.partId && (normalizeLabelKey(n.crowdCode) === normalizeLabelKey(code) || nodes.filter(x => x.type === 'crowd_actor').length === 1));
+    const unlinked = nodes.find(n =>
+      n.type === 'crowd_actor' &&
+      !n.partId &&
+      (!n.levelId || n.levelId === cpLvId) &&
+      (normalizeLabelKey(n.crowdCode) === normalizeLabelKey(code) || nodes.filter(x => x.type === 'crowd_actor').length === 1)
+    );
     if (unlinked) {
       unlinked.partId = cp.id;
+      unlinked.levelId = cpLvId;
       unlinked.crowdCode = code;
       unlinked.crowdCount = Math.max(1, Math.min(120, Math.round(Number(cp.crowdCount ?? 8) || 8)));
       unlinked.speedM_s = Math.max(0.3, Math.min(3.5, Number(cp.crowdSpeedM_s ?? 1.15) || 1.15));
@@ -282,6 +310,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         id: `cn-g-${cp.id}`,
         type: 'crowd_actor',
         partId: cp.id,
+        levelId: cpLvId,
         x: 44,
         y: yPos,
         crowdCode: code,
@@ -294,9 +323,9 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         color: '#0284c7'
       };
       nodes.push(newActor);
-      const firstPin = nodes.find(n => n.type === 'crowd_pin');
-      if (firstPin && cr.autoSync !== false) {
-        edges.push({ id: nextEdgeId(), from: newActor.id, fromPort: 'right', to: firstPin.id, toPort: 'left', branch: 'ok' });
+      const firstPinSameLv = nodes.find(n => n.type === 'crowd_pin' && resolveNodeLevelId(n) === cpLvId);
+      if (firstPinSameLv && cr.autoSync !== false) {
+        edges.push({ id: nextEdgeId(), from: newActor.id, fromPort: 'right', to: firstPinSameLv.id, toPort: 'left', branch: 'ok' });
       }
     }
   }
@@ -304,22 +333,31 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
   // Bind or create crowd_pin nodes
   for (const pp of pinParts) {
     if (nodes.some(n => n.type === 'crowd_pin' && n.partId === pp.id)) continue;
+    const ppLvId = pp.levelId || 'lv-1';
     const code = String(pp.pinCode || pp.flowLabel || 'M1').trim();
-    const unlinked = nodes.find(n => n.type === 'crowd_pin' && !n.partId && (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || normalizeLabelKey(n.pinCode) === 'M1'));
+    const unlinked = nodes.find(n =>
+      n.type === 'crowd_pin' &&
+      !n.partId &&
+      (!n.levelId || n.levelId === ppLvId) &&
+      (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || normalizeLabelKey(n.pinCode) === 'M1')
+    );
     if (unlinked) {
       unlinked.partId = pp.id;
+      unlinked.levelId = ppLvId;
       unlinked.pinCode = code;
       unlinked.radiusM = Math.max(0.4, Math.min(15, Number(pp.pinRadiusM ?? 1.5) || 1.5));
       unlinked.dwellSec = Math.max(0.2, Math.min(300, Number(pp.pinDwellSec ?? 2.5) || 2.5));
       unlinked.title = pp.name || `Ghim ${code}`;
     } else {
-      const existingPins = nodes.filter(n => n.type === 'crowd_pin');
-      const prevTailPin = [...existingPins].reverse().find(pn => !edges.some(e => e.from === pn.id));
+      const existingPinsAll = nodes.filter(n => n.type === 'crowd_pin');
+      const existingPinsLv = existingPinsAll.filter(n => resolveNodeLevelId(n) === ppLvId);
+      const prevTailPin = [...existingPinsLv].reverse().find(pn => !edges.some(e => e.from === pn.id));
       const newPin = {
         id: `cn-m-${pp.id}`,
         type: 'crowd_pin',
         partId: pp.id,
-        x: 274 + existingPins.length * 215,
+        levelId: ppLvId,
+        x: 274 + existingPinsAll.length * 215,
         y: prevTailPin ? prevTailPin.y : 80,
         pinCode: code,
         radiusM: Math.max(0.4, Math.min(15, Number(pp.pinRadiusM ?? 1.5) || 1.5)),
@@ -333,7 +371,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         if (prevTailPin) {
           edges.push({ id: nextEdgeId(), from: prevTailPin.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
         } else {
-          for (const ac of nodes.filter(n => n.type === 'crowd_actor')) {
+          for (const ac of nodes.filter(n => n.type === 'crowd_actor' && resolveNodeLevelId(n) === ppLvId)) {
             if (!edges.some(e => e.from === ac.id)) {
               edges.push({ id: nextEdgeId(), from: ac.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
             }
@@ -533,6 +571,27 @@ function isPartSolidForPedestrian(part) {
   return true;
 }
 
+export function computePedestrianGridSpec(spanX, spanZ, baseCellM = 0.34, maxCells = 180000) {
+  const sx = Math.max(16, Number(spanX) || 16);
+  const sz = Math.max(16, Number(spanZ) || 16);
+  const exceeds = sx > 130 || sz > 90;
+  let cellM = exceeds
+    ? Math.max(Number(baseCellM) || 0.34, 0.5)
+    : Math.max(0.25, Number(baseCellM) || 0.34);
+  const areaCapCell = Math.sqrt((sx * sz) / (maxCells * 0.96));
+  if (areaCapCell > cellM) {
+    cellM = Math.ceil(areaCapCell * 100) / 100;
+  }
+  let cols = Math.max(16, Math.ceil(sx / cellM));
+  let rows = Math.max(16, Math.ceil(sz / cellM));
+  while (cols * rows > maxCells) {
+    cellM = Math.round((cellM + 0.05) * 100) / 100;
+    cols = Math.max(16, Math.ceil(sx / cellM));
+    rows = Math.max(16, Math.ceil(sz / cellM));
+  }
+  return { cellM, cols, rows, totalCells: cols * rows, spanX: sx, spanZ: sz };
+}
+
 class PedestrianWorld {
   constructor(factory, levelId = 'lv-1', cellM = 0.34) {
     this.levelId = levelId;
@@ -599,13 +658,13 @@ class PedestrianWorld {
       }
     }
 
-    const spanX = Math.min(150, maxX - minX);
-    const spanZ = Math.min(110, maxZ - minZ);
+    const spec = computePedestrianGridSpec(maxX - minX, maxZ - minZ, this.cellM, 180000);
+    this.cellM = spec.cellM;
     this.originX = minX;
     this.originZ = minZ;
-    this.cols = Math.max(16, Math.ceil(spanX / this.cellM));
-    this.rows = Math.max(16, Math.ceil(spanZ / this.cellM));
-    const nCells = this.cols * this.rows;
+    this.cols = spec.cols;
+    this.rows = spec.rows;
+    const nCells = spec.totalCells;
     this.blocked = new Uint8Array(nCells);
     this.cost = new Float32Array(nCells);
     this.cost.fill(1.0);
@@ -960,14 +1019,25 @@ export class CrowdFlowEngine {
     this.scene3d = scene3d;
     this.groups = [];
     this.agents = [];
+    this.crowdPins = [];
+    this.crowdPinsByLevel = new Map();
     this.pinStats = new Map();
     this.worldByLevel = new Map();
+  }
+
+  getCrowdPins(levelId = null) {
+    if (levelId) {
+      return this.crowdPinsByLevel.get(levelId) || [];
+    }
+    return this.crowdPins;
   }
 
   reset() {
     this._clear3DVisuals();
     this.groups = [];
     this.agents = [];
+    this.crowdPins = [];
+    this.crowdPinsByLevel.clear();
     this.pinStats.clear();
     this.worldByLevel.clear();
   }
@@ -991,6 +1061,13 @@ export class CrowdFlowEngine {
     const allParts = (fac.parts || []).filter(p => p && p.id !== '__ghost__' && p.lineId !== 'line-struct');
     const crowdParts = allParts.filter(p => isCrowdGroupPart(p));
     const pinParts = allParts.filter(p => isWaypointPinPart(p));
+    this.crowdPins = pinParts.map(pp => ({ ...pp, levelId: pp.levelId || 'lv-1' }));
+    this.crowdPinsByLevel.clear();
+    for (const pp of pinParts) {
+      const pLv = pp.levelId || 'lv-1';
+      if (!this.crowdPinsByLevel.has(pLv)) this.crowdPinsByLevel.set(pLv, []);
+      this.crowdPinsByLevel.get(pLv).push(pp);
+    }
     if (!crowdParts.length) return;
 
     // Station OP static positions for safe initial spawn clearance
@@ -1010,6 +1087,7 @@ export class CrowdFlowEngine {
     for (let gIdx = 0; gIdx < crowdParts.length; gIdx++) {
       const cp = crowdParts[gIdx];
       const lvId = cp.levelId || 'lv-1';
+      const lvPinParts = this.crowdPinsByLevel.get(lvId) || [];
       const realElevMm = this.store.getLevelRealElevationMm ? this.store.getLevelRealElevationMm(lvId) : this.store.getLevelElevationMm(lvId);
       const lvElevM = realElevMm * 0.001;
       const baseY = lvElevM + (cp.z || 0) * 0.001;
@@ -1020,14 +1098,14 @@ export class CrowdFlowEngine {
       const crowdCode = String(cp.crowdCode || cp.flowLabel || `G${gIdx + 1}`).trim() || `G${gIdx + 1}`;
       const matchedChain = chains.find(ch =>
         ch.actor.partId === cp.id ||
-        (!ch.actor.partId && normalizeLabelKey(ch.actor.crowdCode) === normalizeLabelKey(crowdCode))
+        (!ch.actor.partId && (!ch.actor.levelId || ch.actor.levelId === lvId) && normalizeLabelKey(ch.actor.crowdCode) === normalizeLabelKey(crowdCode))
       );
 
       const count = Math.max(1, Math.min(120, Math.round(Number(cp.crowdCount ?? matchedChain?.actor?.crowdCount ?? 8) || 8)));
       const baseSpeed = Math.max(0.35, Math.min(3.2, Number(cp.crowdSpeedM_s ?? matchedChain?.actor?.speedM_s ?? 1.15) || 1.15));
       const gapSec = Math.max(0.15, Math.min(15, Number(cp.crowdGapSec ?? matchedChain?.actor?.gapSec ?? 0.85) || 0.85));
 
-      // Resolve branches of waypoint targets for this crowd group
+      // Resolve branches of waypoint targets strictly scoped by this crowd's levelId
       const resolvedBranches = [];
       const rawBranches = matchedChain?.branches?.length ? matchedChain.branches : [];
       for (const br of rawBranches) {
@@ -1045,8 +1123,8 @@ export class CrowdFlowEngine {
             });
             continue;
           }
-          const matchedPin = (stepNd.partId ? pinParts.find(pp => pp.id === stepNd.partId && (pp.levelId || 'lv-1') === lvId) : null)
-            || pinParts.find(pp => (pp.levelId || 'lv-1') === lvId && matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || ''));
+          const matchedPin = (stepNd.partId ? lvPinParts.find(pp => pp.id === stepNd.partId) : null)
+            || lvPinParts.find(pp => matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || ''));
           if (matchedPin) {
             const pCode = String(matchedPin.pinCode || matchedPin.flowLabel || stepNd.pinCode || 'M1').trim();
             const radM = Math.max(0.45, Math.min(15, Number(matchedPin.pinRadiusM ?? stepNd.radiusM ?? 1.5) || 1.5));
@@ -1054,6 +1132,7 @@ export class CrowdFlowEngine {
             targets.push({
               kind: 'pin',
               pinId: matchedPin.id,
+              levelId: lvId,
               part: matchedPin,
               code: pCode,
               x: (matchedPin.x || 0) * 0.001,
@@ -1064,6 +1143,7 @@ export class CrowdFlowEngine {
             if (!this.pinStats.has(matchedPin.id)) {
               this.pinStats.set(matchedPin.id, {
                 pinId: matchedPin.id,
+                levelId: lvId,
                 code: pCode,
                 radiusM: radM,
                 presentCount: 0,
@@ -1708,19 +1788,42 @@ export class CrowdFlowEngine {
   // ========================================================================
   // HIỂN THỊ 3D CÁC CÁ NHÂN TRONG ĐOÀN NGƯỜI + CHUYỂN ĐỘNG BƯỚC CHÂN / ĐÁNH TAY
   // ========================================================================
+  _isDesignMarkerVisible(part) {
+    if (!part) return false;
+    if (this.store?.getPartDisplayState) {
+      return this.store.getPartDisplayState(part) !== 'hidden';
+    }
+    const lvId = part.levelId || 'lv-1';
+    if (this.store?.getSpatialPointDisplayMode) {
+      return this.store.getSpatialPointDisplayMode(lvId, part.x || 0, part.y || 0) !== 'hidden';
+    }
+    if (this.store?.getLevelDisplayMode) {
+      return this.store.getLevelDisplayMode(lvId) !== 'hidden';
+    }
+    if (this.store?.isLevelShown) {
+      return Boolean(this.store.isLevelShown(lvId));
+    }
+    return true;
+  }
+
   _clear3DVisuals() {
     const s3d = this.scene3d;
+    for (const a of this.agents) {
+      if (a?.visual?.object) {
+        a.visual.object.visible = false;
+      }
+    }
     if (!s3d) return;
     if (s3d.crowdSimGroup) {
       while (s3d.crowdSimGroup.children.length > 0) {
         s3d.crowdSimGroup.remove(s3d.crowdSimGroup.children[0]);
       }
     }
-    // Restore static 3-person design marker visibility on Crowd Group parts
+    // Khôi phục hiển thị khối mẫu tĩnh chỉ cho các tầng / xưởng đang bật hiển thị
     if (s3d.partGroups) {
       for (const entry of s3d.partGroups.values()) {
         if (entry?.part && isCrowdGroupPart(entry.part) && entry.group) {
-          entry.group.visible = true;
+          entry.group.visible = this._isDesignMarkerVisible(entry.part);
         }
       }
     }
@@ -1774,13 +1877,19 @@ export class CrowdFlowEngine {
       const lvMode = this.store.getSpatialPointDisplayMode
         ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
         : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
+      const partMode = (a.group?.part && this.store.getPartDisplayState)
+        ? this.store.getPartDisplayState(a.group.part)
+        : lvMode;
+      const effectiveMode = (lvMode === 'hidden' || partMode === 'hidden')
+        ? 'hidden'
+        : ((lvMode === 'ghost' || partMode === 'ghost') ? 'ghost' : 'full');
       obj.userData.levelId = a.levelId;
       obj.userData.workshopId = spOff.workshopId || null;
       obj.userData.baseRealX = a.x;
       obj.userData.baseRealY = a.y;
       obj.userData.baseRealZ = a.z;
-      obj.visible = lvMode !== 'hidden';
-      if (lvMode === 'ghost') {
+      obj.visible = effectiveMode !== 'hidden';
+      if (effectiveMode === 'ghost') {
         s3d._dimGroup?.(obj, 0.22);
       } else {
         s3d._restoreGroupDim?.(obj);

@@ -47,8 +47,16 @@
             <button type="button" id="btnLoadSimDemo"><i data-ico="workflow"></i> <span data-i18n="sample_line">Chuyền mẫu</span></button>
             <button type="button" id="btnNameEdit"><i data-ico="pencil"></i> <span data-i18n="rename">Đổi tên</span></button>
             <div class="pop-sep"></div>
+            <button type="button" id="btnSaveProjectJson"><i data-ico="download"></i> <span data-i18n="proj_save_json">Lưu dự án (.json)</span></button>
+            <button type="button" id="btnOpenProjectJson"><i data-ico="upload"></i> <span data-i18n="proj_open_json">Mở dự án (.json)</span></button>
+            <input type="file" id="inpProjectJsonFile" accept=".json,.factory.json,application/json" class="hidden" />
+            <div class="pop-sep"></div>
             <button type="button" id="btnOpenImport"><i data-ico="upload"></i> <span data-i18n="import_cad">Nhập CAD / 3D</span></button>
             <button type="button" id="btnExport"><i data-ico="download"></i> <span data-i18n="export_dxf">Xuất DXF</span></button>
+            <button type="button" id="btnMenuRecord">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><polygon points="22 8 16 12 22 16 22 8"/></svg>
+              <span data-i18n="rec_cinema_btn">Quay phim 60 FPS</span>
+            </button>
             <a href="./cad.html"><i data-ico="ruler"></i> <span data-i18n="cad_editor">Trình sửa CAD</span></a>
           </div>
         </div>
@@ -289,9 +297,76 @@
         <button type="button" id="btnPresAutoNext" class="pd-chip" data-i18n-title="pres_auto_next" title="Tự chuyển"><span data-i18n="pres_auto_next">Tự chuyển</span></button>
         <button type="button" id="btnPresToggleCard" class="pd-chip active" data-i18n-title="pres_kpi_card" title="Thẻ KPI"><span data-i18n="pres_kpi_card">Thẻ KPI</span></button>
         <button type="button" id="btnPresSnapshot" class="pd-chip" data-i18n-title="pres_snapshot" title="Chụp PNG"><i data-ico="download" class="ico xs"></i> <span data-i18n="pres_snapshot">Chụp PNG</span></button>
+        <div class="menu-anchor pd-rec-wrap">
+          <button type="button" id="btnPresRecord" class="pd-chip pd-rec-btn" data-i18n-title="rec_cinema_btn" title="Quay phim 60 FPS">
+            <span class="rec-dot-ico" aria-hidden="true"></span>
+            <span data-i18n="rec_cinema_btn">Quay phim</span>
+          </button>
+          <div id="cinemaRecordPop" class="cinema-record-pop glass-surface hidden">
+            <div class="cr-head">
+              <strong data-i18n="rec_title">Quay phim điện ảnh</strong>
+              <span class="cr-badge" data-i18n="rec_hud_clean">3D thuần · Không dính HUD</span>
+            </div>
+            <div class="cr-grid">
+              <label class="cr-field">
+                <span data-i18n="rec_resolution">Độ phân giải</span>
+                <select id="selRecRes">
+                  <option value="1080p" data-i18n="rec_res_1080p">Full HD 1080p (1920×1080)</option>
+                  <option value="1440p" data-i18n="rec_res_1440p">2K QHD 1440p (2560×1440)</option>
+                  <option value="source" data-i18n="rec_res_source">Theo khung hình hiện tại</option>
+                </select>
+              </label>
+              <div class="cr-row2">
+                <label class="cr-field">
+                  <span data-i18n="rec_fps">Tốc độ khung hình</span>
+                  <select id="selRecFps">
+                    <option value="60">60 FPS</option>
+                    <option value="30">30 FPS</option>
+                  </select>
+                </label>
+                <label class="cr-field">
+                  <span data-i18n="rec_format">Định dạng</span>
+                  <select id="selRecFormat">
+                    <option value="auto" data-i18n="rec_fmt_auto">Tự động (MP4 / WebM)</option>
+                    <option value="mp4" data-i18n="rec_fmt_mp4">MP4 (H.264)</option>
+                    <option value="webm" data-i18n="rec_fmt_webm">WebM (VP9)</option>
+                  </select>
+                </label>
+              </div>
+              <label class="cr-field">
+                <span data-i18n="rec_scope">Phạm vi quay</span>
+                <select id="selRecScope">
+                  <option value="free" data-i18n="rec_scope_free">Tự do (Bắt đầu / Dừng thủ công)</option>
+                  <option value="single_tour" data-i18n="rec_scope_line">Hết 1 lượt chuyền đang chọn</option>
+                  <option value="all_lines_tour" data-i18n="rec_scope_all">Toàn bộ danh sách chuyền</option>
+                </select>
+              </label>
+              <label class="cr-check">
+                <input type="checkbox" id="chkRecOverlayKpi" />
+                <span data-i18n="rec_overlay_kpi">Ghi kèm dải thông số KPI vào video</span>
+              </label>
+            </div>
+            <div class="cr-actions">
+              <button type="button" id="btnRecStartNow" class="cr-start-btn">
+                <span class="rec-dot-ico" aria-hidden="true"></span>
+                <span data-i18n="rec_start">Bắt đầu quay</span>
+              </button>
+            </div>
+          </div>
+        </div>
         <button type="button" id="btnPresFullscreen" class="pd-icon-btn" data-i18n-title="pres_fullscreen" title="Toàn màn hình">⛶</button>
         <button type="button" id="btnPresExit" class="pd-exit-btn" title="Esc"><i data-ico="x" class="ico xs"></i> <span data-i18n="pres_exit">Thoát</span></button>
       </div>
+    </div>
+
+    <!-- Floating Recording HUD Pill (outside WebGL canvas so Clean 3D capture stays 100% artifact-free) -->
+    <div id="cinemaRecHud" class="cinema-rec-hud glass-surface hidden">
+      <span class="crh-dot" id="cinemaRecHudDot"></span>
+      <span class="crh-label" id="lblRecStateText" data-i18n="rec_recording">REC</span>
+      <strong class="crh-timer" id="lblRecTimer">00:00</strong>
+      <span class="crh-meta" id="lblRecMeta">1080p · 60fps</span>
+      <button type="button" id="btnRecPauseResume" class="crh-btn" data-i18n-title="rec_pause" title="Tạm dừng">⏸</button>
+      <button type="button" id="btnRecStopNow" class="crh-btn crh-stop" data-i18n-title="rec_stop" title="Dừng & Lưu">⏹ <span data-i18n="rec_stop">Dừng &amp; Lưu</span></button>
     </div>
 
     <!-- CONTROL PANEL TRUNG TÂM DẠNG VUÔNG (Thay thế Bảng tài nguyên + Báo cáo sản lượng · Hỗ trợ 100+ chuyền & Line Balance) -->

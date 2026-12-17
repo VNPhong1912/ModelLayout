@@ -9223,12 +9223,242 @@ html, body {
 .present-line-card.hidden,
 .present-inspect-card.hidden,
 .present-deck.hidden,
+.cinema-record-pop.hidden,
+.cinema-rec-hud.hidden,
 .sim-sub-island.hidden,
 .sel-toolbar.hidden,
 .acc-panel.hidden,
 .line-res-board.hidden,
 .batch-op-hud.hidden {
   display: none !important;
+}
+
+/* ==================== CINEMA RECORDER POPOVER & RECORDING HUD (DARK + CREAM) ==================== */
+.pd-rec-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.rec-dot-ico {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+  flex: 0 0 auto;
+}
+.pd-rec-btn.is-recording {
+  background: rgba(239, 68, 68, 0.24) !important;
+  border-color: rgba(248, 113, 113, 0.72) !important;
+  color: #fecaca !important;
+}
+.pd-rec-btn.is-recording .rec-dot-ico {
+  animation: crhPulse 1.1s ease-in-out infinite;
+}
+.cinema-record-pop {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  right: 0;
+  width: 310px;
+  padding: 12px 13px;
+  border-radius: 16px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 64;
+  box-shadow: 0 18px 42px rgba(2, 6, 23, 0.45);
+}
+.cr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+.cr-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  color: #6ee7b7;
+  white-space: nowrap;
+}
+.cr-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cr-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.cr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+.cr-field select {
+  width: 100%;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.cr-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+}
+.cr-actions {
+  display: flex;
+  justify-content: stretch;
+}
+.cr-start-btn {
+  width: 100%;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.cr-start-btn .rec-dot-ico {
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
+}
+.cr-start-btn:hover {
+  filter: brightness(1.08);
+}
+
+.cinema-rec-hud {
+  position: fixed;
+  top: 16px;
+  right: 18px;
+  z-index: 66;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42);
+}
+.crh-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.85);
+  animation: crhPulse 1s ease-in-out infinite;
+}
+.cinema-rec-hud.paused .crh-dot {
+  background: #f59e0b;
+  box-shadow: none;
+  animation: none;
+}
+.crh-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fca5a5;
+  letter-spacing: 0.04em;
+}
+.cinema-rec-hud.paused .crh-label {
+  color: #fcd34d;
+}
+.crh-timer {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+.crh-meta {
+  font-size: 11px;
+  color: #94a3b8;
+  padding-right: 4px;
+}
+.crh-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.65);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.crh-btn.crh-stop {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(220, 38, 38, 0.85);
+  color: #ffffff;
+}
+
+[data-theme="cream"] .cinema-record-pop {
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
+}
+[data-theme="cream"] .cr-head,
+[data-theme="cream"] .crh-timer {
+  color: #0f172a;
+}
+[data-theme="cream"] .cr-badge {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.32);
+  color: #047857;
+}
+[data-theme="cream"] .cr-field,
+[data-theme="cream"] .crh-meta {
+  color: #475569;
+}
+[data-theme="cream"] .cr-field select {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+}
+[data-theme="cream"] .cr-check {
+  color: #1e293b;
+}
+[data-theme="cream"] .crh-label {
+  color: #dc2626;
+}
+[data-theme="cream"] .cinema-rec-hud.paused .crh-label {
+  color: #b45309;
+}
+[data-theme="cream"] .crh-btn:not(.crh-stop) {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+}
+[data-theme="cream"] .pd-rec-btn.is-recording {
+  background: rgba(239, 68, 68, 0.15) !important;
+  border-color: rgba(220, 38, 38, 0.55) !important;
+  color: #b91c1c !important;
+}
+
+@keyframes crhPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 @media (max-width: 980px) {

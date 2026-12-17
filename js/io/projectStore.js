@@ -3,6 +3,191 @@
 // ==========================================================================
 
 import { generateFactoryDXF } from './dxfExporter.js';
+import { t } from '../core/i18n.js';
+
+function tr(key, fallback) {
+  const val = t(key);
+  return val && val !== key ? val : fallback;
+}
+
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function isValidGraphObject(g) {
+  if (g === undefined || g === null) return true;
+  if (!isPlainObject(g)) return false;
+  if (g.nodes !== undefined && !Array.isArray(g.nodes)) return false;
+  if (g.edges !== undefined && !Array.isArray(g.edges)) return false;
+  return true;
+}
+
+function invalidProject(msg) {
+  return {
+    ok: false,
+    project: null,
+    error: msg || tr('proj_invalid_json', 'Tệp JSON dự án không hợp lệ hoặc bị hỏng cấu trúc')
+  };
+}
+
+/**
+ * Phân tích và kiểm tra hợp lệ tệp/đối tượng dự án `.factory.json` an toàn (không ném ngoại lệ).
+ * Trả về `{ ok: true, project, error: null }` hoặc `{ ok: false, project: null, error }`.
+ */
+export function parseAndValidateProjectJson(rawTextOrObj) {
+  const defaultErr = tr('proj_invalid_json', 'Tệp JSON dự án không hợp lệ hoặc bị hỏng cấu trúc');
+  let parsed = rawTextOrObj;
+
+  if (typeof rawTextOrObj === 'string') {
+    const cleaned = rawTextOrObj.replace(/^\uFEFF/, '').trim();
+    if (!cleaned) {
+      return invalidProject(defaultErr);
+    }
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (_) {
+      return invalidProject(defaultErr);
+    }
+  }
+
+  if (!isPlainObject(parsed)) {
+    return invalidProject(defaultErr);
+  }
+
+  if (
+    parsed.version !== undefined &&
+    typeof parsed.version !== 'string' &&
+    typeof parsed.version !== 'number'
+  ) {
+    return invalidProject(defaultErr);
+  }
+
+  if (parsed.meta !== undefined && parsed.meta !== null && !isPlainObject(parsed.meta)) {
+    return invalidProject(defaultErr);
+  }
+
+  if (!Array.isArray(parsed.parts)) {
+    return invalidProject(defaultErr);
+  }
+  for (const part of parsed.parts) {
+    if (!isPlainObject(part)) {
+      return invalidProject(defaultErr);
+    }
+  }
+
+  const hasZones = parsed.zones !== undefined;
+  const hasLevels = parsed.levels !== undefined;
+  const hasMeta = isPlainObject(parsed.meta);
+  if (hasZones && !Array.isArray(parsed.zones)) {
+    return invalidProject(defaultErr);
+  }
+  if (hasLevels && !Array.isArray(parsed.levels)) {
+    return invalidProject(defaultErr);
+  }
+  if (!hasZones && !hasLevels && !hasMeta) {
+    return invalidProject(defaultErr);
+  }
+
+  if (hasZones) {
+    for (const z of parsed.zones) {
+      if (!isPlainObject(z)) return invalidProject(defaultErr);
+    }
+  }
+  if (hasLevels) {
+    for (const lv of parsed.levels) {
+      if (!isPlainObject(lv)) return invalidProject(defaultErr);
+    }
+  }
+
+  const optionalArrayKeys = [
+    'lines',
+    'paths',
+    'slabs',
+    'floorMarkings',
+    'floorTiles',
+    'assemblies',
+    'customCatalog',
+    'bookmarks'
+  ];
+  for (const k of optionalArrayKeys) {
+    if (parsed[k] !== undefined && parsed[k] !== null && !Array.isArray(parsed[k])) {
+      return invalidProject(defaultErr);
+    }
+  }
+
+  if (parsed.flowcharts !== undefined && parsed.flowcharts !== null && !isPlainObject(parsed.flowcharts)) {
+    return invalidProject(defaultErr);
+  }
+
+  const fc = isPlainObject(parsed.flowcharts) ? parsed.flowcharts : null;
+  const routing = parsed.routing !== undefined ? parsed.routing : fc?.routing;
+  const vehicleRouting = parsed.vehicleRouting !== undefined ? parsed.vehicleRouting : fc?.vehicleRouting;
+  const crowdRouting = parsed.crowdRouting !== undefined ? parsed.crowdRouting : fc?.crowdRouting;
+  const lineRoutings = parsed.lineRoutings !== undefined ? parsed.lineRoutings : fc?.lineRoutings;
+
+  if (!isValidGraphObject(routing) || !isValidGraphObject(vehicleRouting) || !isValidGraphObject(crowdRouting)) {
+    return invalidProject(defaultErr);
+  }
+  if (lineRoutings !== undefined && lineRoutings !== null) {
+    if (!isPlainObject(lineRoutings)) {
+      return invalidProject(defaultErr);
+    }
+    for (const g of Object.values(lineRoutings)) {
+      if (!isValidGraphObject(g)) {
+        return invalidProject(defaultErr);
+      }
+    }
+  }
+
+  const rawMeta = isPlainObject(parsed.meta) ? parsed.meta : {};
+  const meta = {
+    ...rawMeta,
+    name: String(rawMeta.name || 'Nhà Máy'),
+    width: Number(rawMeta.width) > 0 ? Number(rawMeta.width) : 108000,
+    depth: Number(rawMeta.depth) > 0 ? Number(rawMeta.depth) : 56000,
+    gridStepX: Number(rawMeta.gridStepX) > 0 ? Number(rawMeta.gridStepX) : 6000,
+    gridStepY: Number(rawMeta.gridStepY) > 0 ? Number(rawMeta.gridStepY) : 8000
+  };
+
+  const levels = Array.isArray(parsed.levels) && parsed.levels.length > 0
+    ? parsed.levels.map((lv, idx) => ({
+        ...lv,
+        id: String(lv.id || `lv-${idx + 1}`),
+        name: String(lv.name || `Tầng ${idx + 1}`),
+        elevation: Number.isFinite(Number(lv.elevation)) ? Number(lv.elevation) : idx * 3600,
+        height: Number(lv.height) > 0 ? Number(lv.height) : 3600,
+        visible: lv.visible !== false
+      }))
+    : [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 3600, visible: true }];
+
+  const zones = Array.isArray(parsed.zones)
+    ? parsed.zones
+    : [{ id: 'zone-a', name: 'Xưởng Chính A', x: 0, y: 0, w: meta.width, d: meta.depth, color: '#0ea5e9', visible: true }];
+
+  const normalized = {
+    ...parsed,
+    version: String(parsed.version || '1.0'),
+    meta,
+    levels,
+    zones,
+    lines: Array.isArray(parsed.lines) ? parsed.lines : [],
+    parts: parsed.parts,
+    paths: Array.isArray(parsed.paths) ? parsed.paths : [],
+    floorMarkings: Array.isArray(parsed.floorMarkings) ? parsed.floorMarkings : [],
+    floorTiles: Array.isArray(parsed.floorTiles) ? parsed.floorTiles : [],
+    assemblies: Array.isArray(parsed.assemblies) ? parsed.assemblies : [],
+    customCatalog: Array.isArray(parsed.customCatalog) ? parsed.customCatalog : [],
+    bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : []
+  };
+
+  if (Array.isArray(parsed.slabs)) normalized.slabs = parsed.slabs;
+  if (routing !== undefined) normalized.routing = routing;
+  if (lineRoutings !== undefined) normalized.lineRoutings = lineRoutings;
+  if (vehicleRouting !== undefined) normalized.vehicleRouting = vehicleRouting;
+  if (crowdRouting !== undefined) normalized.crowdRouting = crowdRouting;
+
+  return { ok: true, project: normalized, error: null };
+}
 
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -26,9 +211,35 @@ export function slugifyName(name) {
 }
 
 export function exportProjectJson(store) {
-  const json = JSON.stringify(store.factory, null, 2);
+  const fac = store?.factory || {};
+  const payload = {
+    version: String(fac.version || '1.0'),
+    ...fac,
+    meta: {
+      name: 'Nhà Máy',
+      width: 108000,
+      depth: 56000,
+      gridStepX: 6000,
+      gridStepY: 8000,
+      ...(fac.meta || {})
+    },
+    levels: Array.isArray(fac.levels) && fac.levels.length
+      ? fac.levels
+      : [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 3600, visible: true }],
+    zones: Array.isArray(fac.zones) ? fac.zones : [],
+    lines: Array.isArray(fac.lines) ? fac.lines : [],
+    parts: Array.isArray(fac.parts) ? fac.parts : [],
+    paths: Array.isArray(fac.paths) ? fac.paths : [],
+    floorMarkings: Array.isArray(fac.floorMarkings) ? fac.floorMarkings : [],
+    floorTiles: Array.isArray(fac.floorTiles) ? fac.floorTiles : [],
+    assemblies: Array.isArray(fac.assemblies) ? fac.assemblies : [],
+    customCatalog: Array.isArray(fac.customCatalog) ? fac.customCatalog : [],
+    bookmarks: Array.isArray(fac.bookmarks) ? fac.bookmarks : []
+  };
+  const json = JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-  downloadBlob(blob, `${slugifyName(store.factory.meta.name)}.factory.json`);
+  downloadBlob(blob, `${slugifyName(payload.meta.name)}.factory.json`);
+  return payload;
 }
 
 export function exportAutoCadDxf(store, scope = 'visible') {

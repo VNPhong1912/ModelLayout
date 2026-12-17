@@ -26,6 +26,7 @@ import {
 import { getPartSupportSurfaces, worldToPartLocal2D } from './snap.js';
 import { isPalletLikePart, buildVehicleRoutingFromScene, ensureVehicleRoutingGraph } from '../sim/vehicleFlow.js';
 import { buildCrowdRoutingFromScene, ensureCrowdRoutingGraph } from '../sim/crowdFlow.js';
+import { saveProjectDraftIdb, loadProjectDraftIdb } from '../io/idbAssetStore.js';
 
 const STORAGE_KEY = 'web_factory_cad_project_v1';
 const isOpPart = (p) => isOpPartContract(p);
@@ -106,11 +107,40 @@ export class FactoryStore {
     this.snapOrtho = true;
     this.snapPort = true;
 
-    // Lịch sử Undo / Redo
+    // Lịch sử Undo / Redo & Clipboard nội bộ
     this.undoStack = [];
     this.redoStack = [];
+    this._partClipboard = [];
     this.listeners = new Set();
     this._saveTimer = null;
+  }
+
+  hasLocalStorageProject() {
+    try {
+      if (typeof localStorage === 'undefined') return false;
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed && parsed.parts && parsed.zones);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async restoreAutosaveFromIdb() {
+    try {
+      const draft = await loadProjectDraftIdb('autosave');
+      if (!draft || !Array.isArray(draft.parts) || !Array.isArray(draft.zones)) return false;
+      const curUpdated = Number(this.factory?.meta?.updatedAt || this.factory?._savedAt || 0);
+      const idbUpdated = Number(draft?.meta?.updatedAt || draft?._savedAt || 0);
+      if (!this.hasLocalStorageProject() || idbUpdated > curUpdated) {
+        this.loadProject(draft);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 
   _loadInitialProject() {
@@ -161,6 +191,7 @@ export class FactoryStore {
   }
 
   emit(topic = 'change') {
+    if (topic === 'geometry') this._reconcileTransientSpatialState();
     for (const fn of this.listeners) fn(topic, this);
     if (topic === 'change' || topic === 'geometry') {
       this._scheduleAutoSave();
@@ -171,16 +202,25 @@ export class FactoryStore {
     clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.factory));
+        this.factory.meta = this.factory.meta || {};
+        this.factory.meta.updatedAt = Date.now();
+        saveProjectDraftIdb('autosave', this.factory).catch(() => {});
+      } catch (_) {}
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.factory));
+        }
       } catch (_) {
         try {
-          const slim = {
-            ...this.factory,
-            floorTiles: (this.factory.floorTiles || []).map(ft => ({ ...ft, dataUrl: '' }))
-          };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+          if (typeof localStorage !== 'undefined') {
+            const slim = {
+              ...this.factory,
+              floorTiles: (this.factory.floorTiles || []).map(ft => ({ ...ft, dataUrl: '' }))
+            };
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+          }
         } catch (__) {
-          // Hạn mức trình duyệt đã đầy hoàn toàn
+          // Hạn mức trình duyệt đã đầy; IndexedDB đã lưu bản đầy đủ
         }
       }
     }, 500);
@@ -200,8 +240,71 @@ export class FactoryStore {
       routing: this.factory.routing,
       lineRoutings: this.factory.lineRoutings,
       vehicleRouting: this.factory.vehicleRouting,
-      crowdRouting: this.factory.crowdRouting
+      crowdRouting: this.factory.crowdRouting,
+      customCatalog: this.factory.customCatalog || [],
+      assemblies: this.factory.assemblies || []
     });
+  }
+
+  _reconcileTransientSpatialState() {
+    const fac = this.factory || {};
+    const levels = Array.isArray(fac.levels) ? fac.levels : [];
+    const levelIds = new Set(levels.map(l => l.id));
+    if (!levelIds.has(this.activeLevelId)) {
+      this.activeLevelId = levels[0]?.id || 'lv-1';
+    }
+
+    const zones = Array.isArray(fac.zones) ? fac.zones : [];
+    const zoneIds = new Set(zones.map(z => z.id));
+    if (!zoneIds.has(this.activeZoneId)) {
+      this.activeZoneId = zones[0]?.id || 'zone-a';
+    }
+
+    const lines = Array.isArray(fac.lines) ? fac.lines : [];
+    const lineIds = new Set(lines.map(l => l.id));
+    if (!lineIds.has(this.activeLineId)) {
+      this.activeLineId = lines[0]?.id || 'line-01';
+    }
+
+    const validWsIds = new Set((this.getWorkshops?.() || []).map(w => w.id));
+    if (this.activeWorkshopId && !validWsIds.has(this.activeWorkshopId)) {
+      this.activeWorkshopId = this.getActiveWorkshop?.()?.id || null;
+    }
+
+    const pruneSet = (s, valid) => {
+      if (!(s instanceof Set)) return;
+      for (const id of [...s]) {
+        if (!valid.has(id)) s.delete(id);
+      }
+    };
+    const partIds = new Set((fac.parts || []).map(p => p.id));
+    const slabIds = new Set((fac.slabs || []).map(s => s.id));
+    const fmIds = new Set((fac.floorMarkings || []).map(f => f.id));
+    const pathIds = new Set((fac.paths || []).map(p => p.id));
+
+    pruneSet(this.selectedIds, partIds);
+    pruneSet(this.hiddenLevelIds, levelIds);
+    pruneSet(this.ghostLevelIds, levelIds);
+    pruneSet(this.hiddenWorkshopIds, validWsIds);
+    pruneSet(this.ghostWorkshopIds, validWsIds);
+
+    if (this.soloLevelId && !levelIds.has(this.soloLevelId)) this.soloLevelId = null;
+    if (this.soloWorkshopId && !validWsIds.has(this.soloWorkshopId)) this.soloWorkshopId = null;
+    if (this.selectedSlabId && !slabIds.has(this.selectedSlabId)) this.selectedSlabId = null;
+    if (this.selectedMarkingId && !fmIds.has(this.selectedMarkingId)) this.selectedMarkingId = null;
+    if (this.selectedPathId && !pathIds.has(this.selectedPathId)) this.selectedPathId = null;
+
+    if (this.isolateTarget) {
+      const { kind, id } = this.isolateTarget;
+      const validIso = (
+        (kind === 'level' && levelIds.has(id)) ||
+        (kind === 'zone' && zoneIds.has(id)) ||
+        (kind === 'line' && lineIds.has(id)) ||
+        (kind === 'part' && partIds.has(id)) ||
+        (kind === 'workshop' && validWsIds.has(id))
+      );
+      if (!validIso) this.isolateTarget = null;
+    }
   }
 
   snapshot() {
@@ -214,11 +317,14 @@ export class FactoryStore {
     if (!this.undoStack.length) return false;
     this.redoStack.push(this._packHistoryState());
     const prev = JSON.parse(this.undoStack.pop());
+    if (!Array.isArray(prev.customCatalog)) prev.customCatalog = [];
+    if (!Array.isArray(prev.assemblies)) prev.assemblies = [];
     Object.assign(this.factory, prev);
     this.selectedIds.clear();
     this.selectedSlabId = null;
     this.selectedMarkingId = null;
     this.selectedPathId = null;
+    this._reconcileTransientSpatialState();
     this.emit('geometry');
     return true;
   }
@@ -227,11 +333,14 @@ export class FactoryStore {
     if (!this.redoStack.length) return false;
     this.undoStack.push(this._packHistoryState());
     const next = JSON.parse(this.redoStack.pop());
+    if (!Array.isArray(next.customCatalog)) next.customCatalog = [];
+    if (!Array.isArray(next.assemblies)) next.assemblies = [];
     Object.assign(this.factory, next);
     this.selectedIds.clear();
     this.selectedSlabId = null;
     this.selectedMarkingId = null;
     this.selectedPathId = null;
+    this._reconcileTransientSpatialState();
     this.emit('geometry');
     return true;
   }
@@ -257,6 +366,7 @@ export class FactoryStore {
     this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'cutaway' : 'cutaway';
     this.undoStack = [];
     this.redoStack = [];
+    this._reconcileTransientSpatialState();
     this.emit('geometry');
   }
 
@@ -2254,6 +2364,7 @@ export class FactoryStore {
     for (const p of this.factory.parts) {
       if (p.linkedOpId && removedIds.has(p.linkedOpId)) delete p.linkedOpId;
       if (p.supportPartId && removedIds.has(p.supportPartId)) delete p.supportPartId;
+      if (p.seatPartId && removedIds.has(p.seatPartId)) delete p.seatPartId;
     }
     this.factory.paths = this.factory.paths.filter(pt => !removedIds.has(pt.id));
     this.selectedIds.clear();
@@ -2301,6 +2412,9 @@ export class FactoryStore {
       if (copy.supportPartId) {
         copy.supportPartId = idRemap.get(copy.supportPartId) || null;
       }
+      if (copy.seatPartId) {
+        copy.seatPartId = idRemap.get(copy.seatPartId) || null;
+      }
       if (isElevatorPart(copy)) {
         copy.flowLabel = this.nextSequentialFlowLabel('E');
         copy.cutsUpperSlab = true;
@@ -2318,6 +2432,77 @@ export class FactoryStore {
       this.factory.parts.push(copy);
     }
     this.selectedIds = new Set(newIds);
+    if (copiedOp) this.syncRoutingFromOperators(false);
+    if (copiedVehicleFlow) this.syncVehicleRoutingFromScene(false);
+    if (copiedCrowdFlow) this.syncCrowdRoutingFromScene(false);
+    this.emit('geometry');
+    return newIds;
+  }
+
+  copySelectionToClipboard() {
+    const sel = this.getSelectedParts();
+    if (!sel.length) return 0;
+    this._partClipboard = sel.map(p => JSON.parse(JSON.stringify(p)));
+    return this._partClipboard.length;
+  }
+
+  pasteClipboardToActiveLevel(offsetMm = { x: 800, y: 800 }) {
+    if (!Array.isArray(this._partClipboard) || !this._partClipboard.length) return [];
+    const offX = typeof offsetMm === 'number' ? offsetMm : Number(offsetMm?.x ?? 800);
+    const offY = typeof offsetMm === 'number' ? offsetMm : Number(offsetMm?.y ?? 800);
+    const targetLevelId = this.activeLevelId || this.factory.levels?.[0]?.id || 'lv-1';
+
+    this.snapshot();
+    const newIds = [];
+    const idRemap = new Map();
+    const copies = [];
+    let copiedOp = false;
+    let copiedVehicleFlow = false;
+    let copiedCrowdFlow = false;
+
+    for (const src of this._partClipboard) {
+      this.factory._partSeq = Math.max(Number(this.factory._partSeq || 0), (this.factory.parts || []).length) + 1;
+      const newId = uid('part');
+      idRemap.set(src.id, newId);
+      const copy = {
+        ...JSON.parse(JSON.stringify(src)),
+        id: newId,
+        levelId: targetLevelId,
+        code: `${src.code}-P`,
+        createdOrder: this.factory._partSeq,
+        x: (Number(src.x) || 0) + offX,
+        y: (Number(src.y) || 0) + offY
+      };
+      if (isOpPart(copy)) copiedOp = true;
+      if (isVehicleCapablePart(copy) || isPalletLikePart(copy) || isElevatorPart(copy)) copiedVehicleFlow = true;
+      if (isCrowdGroupPart(copy) || isWaypointPinPart(copy)) copiedCrowdFlow = true;
+      copies.push(copy);
+      newIds.push(newId);
+    }
+
+    for (const copy of copies) {
+      if (copy.linkedOpId) copy.linkedOpId = idRemap.get(copy.linkedOpId) || null;
+      if (copy.supportPartId) copy.supportPartId = idRemap.get(copy.supportPartId) || null;
+      if (copy.seatPartId) copy.seatPartId = idRemap.get(copy.seatPartId) || null;
+      if (isElevatorPart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('E');
+        copy.cutsUpperSlab = true;
+      } else if (isVehicleCapablePart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('V');
+      } else if (isPalletLikePart(copy)) {
+        copy.flowLabel = this.nextSequentialFlowLabel('P');
+      } else if (isCrowdGroupPart(copy)) {
+        copy.crowdCode = this.nextSequentialFlowLabel('G');
+        copy.flowLabel = copy.crowdCode;
+      } else if (isWaypointPinPart(copy)) {
+        copy.pinCode = this.nextSequentialFlowLabel('M');
+        copy.flowLabel = copy.pinCode;
+      }
+      this.factory.parts.push(copy);
+    }
+
+    this.selectedIds = new Set(newIds);
+    this.selectedSlabId = null;
     if (copiedOp) this.syncRoutingFromOperators(false);
     if (copiedVehicleFlow) this.syncVehicleRoutingFromScene(false);
     if (copiedCrowdFlow) this.syncCrowdRoutingFromScene(false);

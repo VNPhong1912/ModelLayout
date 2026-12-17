@@ -147,6 +147,8 @@ export class FactorySimEngine {
     this.crowdFlow = new CrowdFlowEngine(store, scene3d);
     this._crowdSig = '';
     this._origPartLinks = new Map();
+    this._origFlowLabels = new Map();
+    this._lastProcessedPruneSimT = 0;
     this.palletStations = [];
     this.lineIndex = null;
     this.streamIndex = null;
@@ -636,8 +638,7 @@ export class FactorySimEngine {
     this.edges.clear();
     this.sources = [];
     this.agvs = [];
-    for (const mat of this._matCache.values()) mat.dispose?.();
-    this._matCache.clear();
+    this._clearMatCache();
 
     const parts = this.store.factory.parts || [];
     const floorMarkings = this.store.factory.floorMarkings || [];
@@ -2075,6 +2076,10 @@ export class FactorySimEngine {
         inputContainerIds,
         outputContainerIds,
         hadInitialOutputContainers: outputContainerIds.length > 0 || Boolean(prevStats.hadInitialOutputContainers),
+        usesCartonMode: Boolean(prevStats.usesCartonMode) || outputContainerIds.some(cid => {
+          const cObj = this.containers.get(cid);
+          return cObj && !isPalletLikePart(cObj.part);
+        }),
         jigContainerIds,
         activeInputContainerId: null,
         activeOutputContainerId: null,
@@ -2313,6 +2318,8 @@ export class FactorySimEngine {
           bestRobot.rb.targetConveyorId = convNode.part.id;
           bestRobot.rb.pickDistM = bestRobot.distAlong;
           bestRobot.rb.transferTarget = rbXfer;
+          bestRobot.rb.isJigUnloader = Boolean(isDownLifterBoundary);
+          bestRobot.rb.downLifterId = downLifter?.part?.id || null;
           continue;
         }
       }
@@ -2443,10 +2450,10 @@ export class FactorySimEngine {
       return false;
     });
     this._reconcileAfterRebuild();
-    // Build or refresh Pedestrian Crowd Flow whenever at t=0 or crowd/pin topology changed
+    // Build or refresh Pedestrian Crowd Flow whenever at t=0 or crowd/pin topology (including levelId!) changed
     const crowdSigNow = JSON.stringify({
-      crowds: parts.filter(p => isCrowdGroupPart(p)).map(p => [p.id, p.x, p.y, p.crowdCode, p.crowdCount, p.crowdSpeedM_s, p.crowdGapSec, p.crowdLoop]),
-      pins: parts.filter(p => isWaypointPinPart(p)).map(p => [p.id, p.x, p.y, p.pinCode, p.pinRadiusM, p.pinDwellSec]),
+      crowds: parts.filter(p => isCrowdGroupPart(p)).map(p => [p.id, p.levelId || 'lv-1', p.x, p.y, p.crowdCode, p.crowdCount, p.crowdSpeedM_s, p.crowdGapSec, p.crowdLoop]),
+      pins: parts.filter(p => isWaypointPinPart(p)).map(p => [p.id, p.levelId || 'lv-1', p.x, p.y, p.pinCode, p.pinRadiusM, p.pinDwellSec]),
       edges: (this.store.factory?.crowdRouting?.edges || []).map(e => [e.from, e.to])
     });
     if (this.simTime === 0 || !this.crowdFlow.agents.length || crowdSigNow !== this._crowdSig) {
@@ -3146,16 +3153,20 @@ export class FactorySimEngine {
     rec[field] = (rec[field] || 0) + delta;
   }
 
-  syncLivePosesTo3D() {
+  syncLivePosesTo3D(forceReset = false) {
     const pGroups = this.scene3d?.partGroups;
-    if (!pGroups || this.simTime <= 0) return;
+    if (!pGroups || (this.simTime <= 0 && !forceReset)) return;
 
     const livePallets = [];
     for (const [cid, cnt] of this.containers.entries()) {
       const grp = pGroups.get(cid)?.group;
-      if (cnt.movedAway || cnt.carriedByAgvId || cnt.carriedByOpId || cnt.placedByPacker || cnt.replenishedByPacker) {
-        if (grp && cnt.curWorldPosM) {
-          grp.position.set(cnt.curWorldPosM.x, cnt.curWorldPosM.y, cnt.curWorldPosM.z);
+      const cPos = cnt.curWorldPosM || cnt.homePosM;
+      if (cPos && cnt.currentLevelId) {
+        this.scene3d.reparentPartGroupToLevel?.(cid, cnt.currentLevelId, cPos.x * 1000, cPos.z * 1000);
+      }
+      if (forceReset || cnt.movedAway || cnt.carriedByAgvId || cnt.carriedByOpId || cnt.placedByPacker || cnt.replenishedByPacker) {
+        if (grp && cPos) {
+          grp.position.set(cPos.x, cPos.y, cPos.z);
           if (cnt.curRotY !== undefined) grp.rotation.y = cnt.curRotY;
         }
       }
@@ -3465,12 +3476,43 @@ export class FactorySimEngine {
     }
   }
 
+  _disposeDeliveredObject(obj) {
+    if (!obj) return;
+    // deliveredGroup dùng bản sao nông từ partGroups nên CHỈ dispose tài nguyên gắn cờ _deliveredOwned === true để không bao giờ hủy nhầm VRAM của part đang sống!
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
+    const disposedTexs = new Set();
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+    obj.traverse?.((o) => {
+      const geo = o.geometry;
+      if (geo && geo.userData?._deliveredOwned === true && !disposedGeos.has(geo)) {
+        disposedGeos.add(geo);
+        geo.dispose?.();
+      }
+      const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+      for (const m of mats) {
+        if (!m || m.userData?._deliveredOwned !== true || disposedMats.has(m)) continue;
+        disposedMats.add(m);
+        for (const tk of texKeys) {
+          const tx = m[tk];
+          if (tx && tx.userData?._deliveredOwned === true && !disposedTexs.has(tx)) {
+            disposedTexs.add(tx);
+            tx.dispose?.();
+          }
+        }
+        m.dispose?.();
+      }
+    });
+  }
+
   _clearDeliveredVisuals() {
     if (!this.deliveredGroup) return;
     this.scene3d?.simGroup?.parent?.remove?.(this.deliveredGroup);
-    this.deliveredGroup.traverse?.(o => {
-      if (o.isMesh && o.geometry && o.geometry === this._itemGeo) return;
-    });
+    while (this.deliveredGroup.children.length > 0) {
+      const ch = this.deliveredGroup.children[0];
+      this.deliveredGroup.remove(ch);
+      this._disposeDeliveredObject(ch);
+    }
     this.deliveredGroup = null;
   }
 
@@ -3481,6 +3523,7 @@ export class FactorySimEngine {
     this._warmupCompleted = false;
     this._warmupSnap = null;
     this.simTime = 0;
+    this._lastProcessedPruneSimT = 0;
     this.spawned = 0;
     this.inputTotal = 0;
     this.testTotal = 0;
@@ -3501,6 +3544,13 @@ export class FactorySimEngine {
       if (p) p.linkedOpId = origOpId;
     }
     this._origPartLinks.clear();
+    if (this._origFlowLabels?.size) {
+      for (const [pid, origLabel] of this._origFlowLabels.entries()) {
+        const p = (this.store.factory.parts || []).find(x => x.id === pid);
+        if (p) p.flowLabel = origLabel;
+      }
+      this._origFlowLabels.clear();
+    }
     this.palletStations = [];
     for (const n of this.nodes.values()) {
       n.spawnedCount = 0;
@@ -3531,10 +3581,13 @@ export class FactorySimEngine {
     this.crowdFlow.reset();
     this._crowdSig = '';
     this._clearDeliveredVisuals();
+    this._clearMatCache();
     this.scene3d.setDynamicVehicleRoutes?.([]);
     this.scene3d.resetPalletLiveBadges?.();
     this._restoreAllMovableNodes();
     this.rebuildNetwork();
+    this.syncLivePosesTo3D(true);
+    this._syncVisuals();
     this.scene3d.requestRender();
     this.onUpdate?.(this.getMetrics());
   }
@@ -3700,7 +3753,9 @@ export class FactorySimEngine {
     let pressedAny = false;
     for (const dev of devs) {
       const devDistM = Math.max(0.08, Math.min(convNode.lengthM - 0.08, dev.posFrac * convNode.lengthM));
-      const nearDev = Math.abs(devDistM - distM) <= 1.35 || dev.scope === 'belt';
+      // Chỉ cho phép OP kích chạy nút START / cảm biến ở cùng vùng thao tác hoặc phía trước không quá 0.35m;
+      // tuyệt đối không để OP đầu chuyền kích nhầm nút START ở cuối băng!
+      const nearDev = devDistM <= distM + 0.35 && Math.abs(devDistM - distM) <= 1.35;
       if (!nearDev) continue;
       if (item) {
         if (!item.releasedRailIds) item.releasedRailIds = new Set();
@@ -3711,15 +3766,28 @@ export class FactorySimEngine {
         pressedAny = true;
         if (convNode.railState) {
           convNode.railState.pressedAtByDevId.set(dev.id, this.simTime);
-          if (dev.scope === 'belt') {
+          if (dev.scope === 'belt' && !convNode.isReturnConveyor) {
             const spd = Math.max(0.2, this._getLiveSpeed(convNode));
             const remainM = Math.max(0.6, convNode.lengthM - distM + 0.35);
+            const pulseSec = Math.min(18, remainM / spd + 0.45);
             convNode.railState.beltStartPulseTimer = Math.max(
               convNode.railState.beltStartPulseTimer || 0,
-              Math.min(18, remainM / spd + 0.45)
+              pulseSec
             );
             convNode.waitingForStartButton = false;
             convNode.statusNote = '▶ OP đã bấm START';
+            // Lan truyền xung mở băng sang các đoạn nối tiếp trực tiếp có nút belt-start để đồng bộ cả cụm băng
+            let fwdId = convNode.nextPartId;
+            for (let hops = 0; hops < 4 && fwdId && this.nodes.has(fwdId); hops++) {
+              const fn = this.nodes.get(fwdId);
+              if (fn.isReturnConveyor || fn.isLifter) break;
+              if (fn.railDevices?.some(d => (d.kind === 'start_button' || d.kind === 'trigger_sensor') && d.scope === 'belt')) {
+                if (!fn.railState) fn.railState = { beltStartPulseTimer: 0, pressedAtByDevId: new Map() };
+                fn.railState.beltStartPulseTimer = Math.max(fn.railState.beltStartPulseTimer || 0, pulseSec);
+                fn.waitingForStartButton = false;
+              }
+              fwdId = fn.nextPartId;
+            }
           }
         }
       }
@@ -3840,8 +3908,28 @@ export class FactorySimEngine {
     }
   }
 
+  _pruneProcessedIds() {
+    const validIds = new Set(this.items.map(it => it.id));
+    for (const op of this.operators) {
+      if (!op.processedIds || op.processedIds.size <= 32) continue;
+      for (const id of op.processedIds) {
+        if (!validIds.has(id)) op.processedIds.delete(id);
+      }
+    }
+    for (const rb of this.robots) {
+      if (!rb.processedIds || rb.processedIds.size <= 32) continue;
+      for (const id of rb.processedIds) {
+        if (!validIds.has(id)) rb.processedIds.delete(id);
+      }
+    }
+  }
+
   _stepPhysics(dt, skipVisuals = false) {
     this.simTime += dt;
+    if (this.simTime - (this._lastProcessedPruneSimT || 0) >= 20) {
+      this._lastProcessedPruneSimT = this.simTime;
+      this._pruneProcessedIds();
+    }
     if (this.simConfig.warmupSec > 0 && !this._warmupCompleted && this.simTime >= this.simConfig.warmupSec) {
       this._captureWarmupBaseline();
     }
@@ -4028,15 +4116,26 @@ export class FactorySimEngine {
       }
 
       // 2) Chế độ Băng tải chờ Nút ấn START toàn đoạn (scope === 'belt'):
-      // Mặc dù mô phỏng đang Chạy, đoạn băng tải vẫn DỪNG CHỜ cho tới khi OP đặt phôi lên Jig và bấm START!
-      const hasBeltStartGate = node.railDevices.some(
+      // Băng hồi Jig (isReturnConveyor) không bao giờ bị khóa bởi nút START; chỉ dừng băng chính khi không có Jig-unload đang chờ xả
+      const hasBeltStartGate = !node.isReturnConveyor && node.railDevices.some(
         d => (d.kind === 'start_button' || d.kind === 'trigger_sensor') && d.scope === 'belt'
       );
       if (hasBeltStartGate) {
         if (node.railState.beltStartPulseTimer > 0) {
           node.railState.beltStartPulseTimer = Math.max(0, node.railState.beltStartPulseTimer - dt);
         }
-        if (node.railState.beltStartPulseTimer <= 0) {
+        const hasPendingBeltProduct = arrNow.some(it => it.kind === 'product');
+        const beltStartBtns = node.railDevices.filter(
+          d => (d.kind === 'start_button' || d.kind === 'trigger_sensor') && d.scope === 'belt'
+        );
+        const maxGateDist = beltStartBtns.reduce(
+          (mx, d) => Math.max(mx, Math.max(0.08, Math.min(node.lengthM - 0.08, d.posFrac * node.lengthM))),
+          0
+        );
+        const allProductsPastGate = hasPendingBeltProduct && arrNow
+          .filter(it => it.kind === 'product')
+          .every(it => it.distM > maxGateDist + 0.35);
+        if (node.railState.beltStartPulseTimer <= 0 && !allProductsPastGate) {
           node.waitingForStartButton = true;
           node.beltStopped = true;
           node.statusNote = '⏸ Chờ OP bấm nút START';
@@ -4101,11 +4200,12 @@ export class FactorySimEngine {
           const entryBlocked =
             (targetNode.isLifter && targetNode.lifterMode === 'up' && node.isReturnConveyor && targetNode.lifterState?.active) ||
             (targetNode.isLifter && targetNode.lifterMode === 'down' && !node.isReturnConveyor && targetNode.lifterState?.active) ||
-            (targetId !== nid && targetNode.beltStopped) ||
+            (targetId !== nid && targetNode.beltStopped && !(targetNode.waitingForStartButton && !targetNode.sensorTriggered && lead.kind === 'jig')) ||
             nextArr.some(o => o !== lead && Math.abs(o.distM - entryDist) < minTargetGap);
           if (entryBlocked && targetId !== node.virtualLoopHeadId) {
             node.sensorTriggered = true;
             node.beltStopped = true;
+            if (targetNode.waitingForStartButton) node.waitingForStartButton = true;
             changed = true;
           }
         }
@@ -4161,13 +4261,15 @@ export class FactorySimEngine {
         continue;
       }
 
-      // If the whole conveyor belt is stopped by End Sensor, freeze ALL items on this belt in place!
+      // If the whole conveyor belt is stopped, freeze products cleanly while letting empty Jigs glide during wait-for-START so Jig return/loaders never starve
       if (node.beltStopped) {
-        it.waiting = true;
-        blockedNow += 1;
-        if (it.distM >= node.lengthM - 0.20) sensorStoppedNow += 1;
-        nextItems.push(it);
-        continue;
+        if (!(node.waitingForStartButton && !node.sensorTriggered && it.kind === 'jig')) {
+          it.waiting = true;
+          blockedNow += 1;
+          if (it.distM >= node.lengthM - 0.20) sensorStoppedNow += 1;
+          nextItems.push(it);
+          continue;
+        }
       }
 
       const nodePitch = this._getLivePitch(node);
@@ -5369,8 +5471,8 @@ export class FactorySimEngine {
         const hit = findInSubtree(cid);
         if (hit) return hit;
       }
-      // Nếu OP Output đang làm việc trực tiếp với Pallet (hoặc đã hết sạch thùng Carton rỗng) và vừa được OP Packing cấp Pallet mới tại station -> nhận ngay Pallet đó!
-      if (op.role === 'output' && this.palletStations?.length) {
+      // Nếu OP Output đang làm việc trực tiếp với Pallet (KHÔNG thuộc usesCartonMode) và vừa được OP Packing cấp Pallet mới tại station -> nhận ngay Pallet đó!
+      if (op.role === 'output' && !op.usesCartonMode && this.palletStations?.length) {
         const mySt = this.palletStations.find(s => s.outOpId === op.part.id);
         const stPal = mySt ? this._getActiveStationPallet(mySt) : null;
         if (stPal && !this._isContainerUnavailable(stPal)) {
@@ -5735,6 +5837,9 @@ export class FactorySimEngine {
             palCnt.replenishedByPacker = true;
             palCnt.role = 'output';
             if (!palCnt.part.flowLabel && station.flowLabel) {
+              if (this._origFlowLabels && !this._origFlowLabels.has(palCnt.part.id)) {
+                this._origFlowLabels.set(palCnt.part.id, palCnt.part.flowLabel ?? '');
+              }
               palCnt.part.flowLabel = station.flowLabel;
             }
             if (station.outOpId) {
@@ -5749,7 +5854,7 @@ export class FactorySimEngine {
                   const oc = this.containers.get(cid);
                   return oc && !isPalletLikePart(oc.part) && !this._isContainerUnavailable(oc) && oc.storedCount < oc.capacity;
                 });
-                if (!hasActiveNonPalletCarton) {
+                if (!outOp.usesCartonMode && !hasActiveNonPalletCarton) {
                   if (!Array.isArray(outOp.outputContainerIds)) outOp.outputContainerIds = [];
                   if (!outOp.outputContainerIds.includes(palCnt.part.id)) {
                     outOp.outputContainerIds.push(palCnt.part.id);
@@ -6326,16 +6431,18 @@ export class FactorySimEngine {
             if (d < freeDist) { freeDist = d; freeTs = candTs; }
           }
           if (freeTs) {
-            const findBeltCand = () => convNode ? this.items.find(it =>
-              it.location === 'flow' &&
-              it.nodeId === op.targetConveyorId &&
-              it.kind === 'product' &&
-              !it.onBeltHoldOpId &&
-              !op.processedIds.has(it.id) &&
-              itemMatchesOpStream(it, op) &&
-              (Math.abs(it.distM - op.pickDistM) <= 0.95 || ((it.waiting || convNode.beltStopped || it.stoppedByRailId) && Math.abs(it.distM - op.pickDistM) <= 1.75)) &&
-              this._matchesRuleInput(op.rule, it.stage)
-            ) : null;
+            const nextLifterNode = (convNode?.nextPartId && this.nodes.has(convNode.nextPartId))
+              ? (() => { const n = this.nodes.get(convNode.nextPartId); return (n && n.isLifter && n.lifterMode === 'down') ? n : null; })()
+              : null;
+            const findBeltCand = () => convNode ? this.items.find(it => {
+              if (it.location !== 'flow' || it.kind !== 'product' || it.onBeltHoldOpId) return false;
+              if (op.processedIds.has(it.id)) return false;
+              if (!itemMatchesOpStream(it, op)) return false;
+              if (!this._matchesRuleInput(op.rule, it.stage)) return false;
+              if (nextLifterNode && it.nodeId === nextLifterNode.part.id && it.onJig && it.waiting) return true;
+              if (it.nodeId !== op.targetConveyorId) return false;
+              return Math.abs(it.distM - op.pickDistM) <= 0.95 || ((it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35) && Math.abs(it.distM - op.pickDistM) <= 1.75);
+            }) : null;
             const findBenchCand = () => findBenchCandidateFor(op, it => this._matchesRuleInput(op.rule, it.stage));
             const candidate = op.primaryWorkspace === 'bench'
               ? (findBenchCand() || findBeltCand())
@@ -6343,22 +6450,24 @@ export class FactorySimEngine {
 
             if (candidate) {
               const fromBench = candidate.location === 'bench';
+              const candNode = !fromBench ? (this.nodes.get(candidate.nodeId) || convNode) : null;
               freeTs.state = 'RESERVED_LOAD';
               freeTs.claimedByOpId = op.part.id;
               op.activeTestStationId = freeTs.stationId || freeTs.part.id;
               op.pickOriginDistM = candidate.distM;
               const pickPt = fromBench
                 ? { ...(candidate.worldOverride || wb?.slotWorld || op.curPos) }
-                : this._sampleSpline(convNode.worldPts, convNode.cum, candidate.distM);
+                : this._sampleSpline(candNode.worldPts, candNode.cum, candidate.distM);
               op.pickOriginWorld = pickPt;
               // Khi OP Test nhấc sản phẩm vào máy Test ngoài chuyền: LUÔN tách Jig ở lại băng tải/vòng hồi (tuyệt đối không nhét cả Jig vào máy Test!)
-              // Nếu đang chạy vòng kín Jig (hasLineJigLoop), giữ nhẹ chiếc Jig trống đó ngay hạ nguồn 0.45m để OP đặt lại SP sau khi Test xong (tránh deadlock mất Jig)!
+              // Nếu lấy từ Down-Lifter liền kề -> thả Jig trực tiếp trên Down-Lifter để hạ xuống băng hồi!
               if (!fromBench && candidate.onJig) {
+                const onAdjLifter = Boolean(nextLifterNode && candNode?.part.id === nextLifterNode.part.id);
                 const parkD = Math.min(convNode.lengthM - 0.35, Math.max(op.placeDistM, candidate.distM) + 0.45);
-                this._releaseEmptyJigFromItem(candidate, convNode, retNode, op, {
+                this._releaseEmptyJigFromItem(candidate, candNode, retNode, op, {
                   forceKeepOnConv: true,
-                  parkForOpId: convNode.hasLineJigLoop ? op.part.id : null,
-                  parkDistM: convNode.hasLineJigLoop ? parkD : null
+                  parkForOpId: (!onAdjLifter && convNode.hasLineJigLoop && !op.isAutoLifterUnloader) ? op.part.id : null,
+                  parkDistM: (!onAdjLifter && convNode.hasLineJigLoop && !op.isAutoLifterUnloader) ? parkD : null
                 });
               }
               candidate.location = 'op';
@@ -7595,37 +7704,39 @@ export class FactorySimEngine {
       const cycleT = 0.55;
 
       if (rb.state === 'IDLE') {
-        const candidate = this.items.find(it =>
-          it.location === 'flow' &&
-          it.nodeId === rb.targetConveyorId &&
-          it.kind === 'product' &&
-          it.onJig &&
-          !it.onBeltHoldOpId &&
-          !rb.processedIds.has(it.id) &&
-          Math.abs(it.distM - rb.pickDistM) <= 0.65
-        );
+        const nextDownNode = rb.downLifterId ? this.nodes.get(rb.downLifterId) : null;
+        const candidate = this.items.find(it => {
+          if (it.location !== 'flow' || it.kind !== 'product' || !it.onJig || it.onBeltHoldOpId) return false;
+          if (rb.processedIds.has(it.id)) return false;
+          if (nextDownNode && it.nodeId === nextDownNode.part.id && it.waiting) return true;
+          return it.nodeId === rb.targetConveyorId &&
+            (Math.abs(it.distM - rb.pickDistM) <= 0.85 || it.distM >= convNode.lengthM - 0.35);
+        });
         if (candidate) {
-          this.items.push({
+          const srcNode = this.nodes.get(candidate.nodeId) || convNode;
+          const releaseJig = {
             id: `jig-${this._itemSeq++}`,
             kind: 'jig',
-            jigType: candidate.jigType || convNode.lineJigType || 'JIG_CARRIER_01',
-            loopGroupId: candidate.loopGroupId || convNode.lineJigGroupId || null,
+            jigType: candidate.jigType || srcNode.lineJigType || convNode.lineJigType || 'JIG_CARRIER_01',
+            loopGroupId: candidate.loopGroupId || srcNode.lineJigGroupId || convNode.lineJigGroupId || null,
             location: 'flow',
-            nodeId: convNode.part.id,
+            nodeId: srcNode.part.id,
             distM: candidate.distM,
             stage: 'JIG',
-            simLineKey: convNode.simLineKey || candidate.simLineKey || '',
+            simLineKey: srcNode.simLineKey || candidate.simLineKey || '',
             holdRemaining: 0,
             processedOnNode: null,
             waiting: false,
             worldOverride: null
-          });
+          };
+          this.items.push(releaseJig);
           candidate.onJig = false;
           candidate.jigType = null;
           candidate.loopGroupId = null;
           candidate.location = 'op';
           candidate.waiting = false;
-          candidate.worldOverride = this._sampleSpline(convNode.worldPts, convNode.cum, candidate.distM);
+          candidate.worldOverride = this._sampleSpline(srcNode.worldPts, srcNode.cum, candidate.distM);
+          rb.pickOriginNodeId = srcNode.part.id;
           rb.pickOriginDistM = candidate.distM;
           rb.heldItemId = candidate.id;
           rb.state = 'TRANSFER';
@@ -7636,7 +7747,8 @@ export class FactorySimEngine {
         if (!item) { rb.state = 'IDLE'; rb.heldItemId = null; continue; }
         rb.timer = Math.max(0, rb.timer - dt);
         const t = 1 - rb.timer / cycleT;
-        const pickPt = this._sampleSpline(convNode.worldPts, convNode.cum, rb.pickOriginDistM ?? rb.pickDistM);
+        const origNode = (rb.pickOriginNodeId && this.nodes.get(rb.pickOriginNodeId)) || convNode;
+        const pickPt = this._sampleSpline(origNode.worldPts, origNode.cum, rb.pickOriginDistM ?? rb.pickDistM);
         const dropPt = dropConv
           ? this._sampleSpline(dropConv.worldPts, dropConv.cum, rb.transferTarget.dropDistM)
           : { x: rb.centerWorld.x + 1.2, y: 0.80, z: rb.centerWorld.z };
@@ -7675,6 +7787,18 @@ export class FactorySimEngine {
               rb.heldItemId = null;
               rb.state = 'IDLE';
             }
+          } else {
+            // Terminal Robot Down-Lifter without a downstream conveyor: complete/unload item cleanly instead of hanging in TRANSFER
+            this.items = this.items.filter(x => x.id !== item.id);
+            if (normalizeLabelKey(item.stage) !== 'NG') {
+              this.completed += 1;
+              this._bumpLineStat(rb.simLineKey || item.simLineKey, 'outputTotal', 1);
+            }
+            rb.processedIds.add(item.id);
+            rb.opDone = (rb.opDone || 0) + 1;
+            this.opCompleted += 1;
+            rb.heldItemId = null;
+            rb.state = 'IDLE';
           }
         }
       }
@@ -7856,12 +7980,20 @@ export class FactorySimEngine {
         }
       }
       const agvLvId = agv.currentLevelId || agv.part.levelId || 'lv-1';
-      this.scene3d.reparentPartGroupToLevel?.(agv.part.id, agvLvId);
+      const agvXMm = (agv.curPosM?.x ?? 0) * 1000;
+      const agvYMm = (agv.curPosM?.z ?? 0) * 1000;
+      this.scene3d.reparentPartGroupToLevel?.(agv.part.id, agvLvId, agvXMm, agvYMm);
       if (agv.requiresOperator && agv.pusherOpId) {
-        this.scene3d.reparentPartGroupToLevel?.(agv.pusherOpId, agvLvId);
+        const pushOp = this.operators.find(o => o.part.id === agv.pusherOpId);
+        const pxMm = pushOp ? pushOp.curPos.x * 1000 : agvXMm;
+        const pyMm = pushOp ? pushOp.curPos.z * 1000 : agvYMm;
+        this.scene3d.reparentPartGroupToLevel?.(agv.pusherOpId, agvLvId, pxMm, pyMm);
       }
-      if (agv.mode !== 'manual' && agv.activeRoute?.pts?.length >= 2) {
-        if (this._isLevelShownInView(agvLvId)) {
+      if (!this.store.floorPickerOpen && agv.mode !== 'manual' && agv.activeRoute?.pts?.length >= 2) {
+        const ptMode = this.store.getSpatialPointDisplayMode
+          ? this.store.getSpatialPointDisplayMode(agvLvId, agvXMm, agvYMm)
+          : (this._isLevelShownInView(agvLvId) ? 'full' : 'hidden');
+        if (ptMode !== 'hidden') {
           const lvElev = this.store.getLevelElevationMm ? this.store.getLevelElevationMm(agvLvId) : 0;
           dynRoutes.push({
             levelId: agvLvId,
@@ -7913,7 +8045,7 @@ export class FactorySimEngine {
 
       if (agv.pendingPlacedCargo) agv.pendingPlacedCargo = null;
 
-      // Khi xe đặt hẳn cả cụm Pallet + thùng con sang điểm tập kết 5S (clone lưới 3D thật tại đích!)
+      // Khi xe đặt hẳn cả cụm Pallet + thùng con sang điểm tập kết 5S (clone lưới 3D thật tại đích, giới hạn tối đa 64 cụm!)
       if (agv.pendingDeliveredClone) {
         const dc = agv.pendingDeliveredClone;
         agv.pendingDeliveredClone = null;
@@ -7925,6 +8057,11 @@ export class FactorySimEngine {
               this.deliveredGroup.name = 'simDeliveredPallets';
               this.scene3d.simGroup.parent.add(this.deliveredGroup);
             }
+            while (this.deliveredGroup.children.length >= 64) {
+              const oldest = this.deliveredGroup.children[0];
+              this.deliveredGroup.remove(oldest);
+              this._disposeDeliveredObject(oldest);
+            }
             const cloneLvId = dc.levelId || agv.currentLevelId || agv.part?.levelId || 'lv-1';
             const spOff = this.store.getSpatialPointExplodeOffsetMm
               ? this.store.getSpatialPointExplodeOffsetMm(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
@@ -7933,20 +8070,33 @@ export class FactorySimEngine {
               ? this.store.getSpatialPointDisplayMode(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
               : (this._isLevelShownInView(cloneLvId) ? 'full' : 'hidden');
             const cloneVis = ptMode !== 'hidden';
-            const clonedRoot = rootGrp.clone();
-            clonedRoot.userData = {
-              ...(clonedRoot.userData || {}),
+
+            const cluster = new THREE.Group();
+            cluster.userData = {
               levelId: cloneLvId,
               workshopId: spOff.workshopId || null,
               baseRealX: dc.dropPosM.x,
               baseRealY: dc.dropPosM.y,
               baseRealZ: dc.dropPosM.z
             };
-            clonedRoot.position.set(dc.dropPosM.x + spOff.dx * 0.001, dc.dropPosM.y + spOff.dy * 0.001, dc.dropPosM.z + spOff.dz * 0.001);
+            cluster.position.set(dc.dropPosM.x + spOff.dx * 0.001, dc.dropPosM.y + spOff.dy * 0.001, dc.dropPosM.z + spOff.dz * 0.001);
+            cluster.visible = cloneVis;
+
+            const sanitizeDeliveredClone = (rootClone) => {
+              const dropNodes = [];
+              rootClone.traverse(o => {
+                if (o.userData) o.userData.partId = null;
+                if (o.userData?.isOpLinkBadge || o.userData?.isFlowBadge || o.isLineSegments) {
+                  dropNodes.push(o);
+                }
+              });
+              for (const dn of dropNodes) dn.parent?.remove?.(dn);
+            };
+            const clonedRoot = rootGrp.clone();
+            clonedRoot.position.set(0, 0, 0);
             clonedRoot.rotation.y = dc.dropRotY;
-            clonedRoot.visible = cloneVis;
-            clonedRoot.traverse(o => { if (o.userData) o.userData.partId = null; });
-            this.deliveredGroup.add(clonedRoot);
+            sanitizeDeliveredClone(clonedRoot);
+            cluster.add(clonedRoot);
 
             const cosD = Math.cos(dc.dropRotY);
             const sinD = Math.sin(dc.dropRotY);
@@ -7954,23 +8104,14 @@ export class FactorySimEngine {
               const cGrp = pGroups.get(ch.id)?.group;
               if (!cGrp?.clone) continue;
               const clonedCh = cGrp.clone();
-              const wx = dc.dropPosM.x + (ch.relX * cosD + ch.relZ * sinD);
-              const wz = dc.dropPosM.z + (-ch.relX * sinD + ch.relZ * cosD);
-              const wy = dc.dropPosM.y + ch.relY;
-              clonedCh.userData = {
-                ...(clonedCh.userData || {}),
-                levelId: cloneLvId,
-                workshopId: spOff.workshopId || null,
-                baseRealX: wx,
-                baseRealY: wy,
-                baseRealZ: wz
-              };
-              clonedCh.position.set(wx + spOff.dx * 0.001, wy + spOff.dy * 0.001, wz + spOff.dz * 0.001);
+              const rx = ch.relX * cosD + ch.relZ * sinD;
+              const rz = -ch.relX * sinD + ch.relZ * cosD;
+              clonedCh.position.set(rx, ch.relY, rz);
               clonedCh.rotation.y = dc.dropRotY + ch.relRotY;
-              clonedCh.visible = cloneVis;
-              clonedCh.traverse(o => { if (o.userData) o.userData.partId = null; });
-              this.deliveredGroup.add(clonedCh);
+              sanitizeDeliveredClone(clonedCh);
+              cluster.add(clonedCh);
             }
+            this.deliveredGroup.add(cluster);
           }
         }
       }
@@ -7984,7 +8125,7 @@ export class FactorySimEngine {
       for (const [cid, cnt] of this.containers.entries()) {
         if (!cnt.curWorldPosM) continue;
         if (cnt.currentLevelId) {
-          this.scene3d.reparentPartGroupToLevel?.(cid, cnt.currentLevelId);
+          this.scene3d.reparentPartGroupToLevel?.(cid, cnt.currentLevelId, cnt.curWorldPosM.x * 1000, cnt.curWorldPosM.z * 1000);
         }
         const grp = pGroups.get(cid)?.group;
         if (!grp) continue;
@@ -8255,7 +8396,7 @@ export class FactorySimEngine {
     for (const entry of pGroups.values()) {
       const p = entry.part;
       const origLvId = p.levelId || 'lv-1';
-      this.scene3d.reparentPartGroupToLevel?.(p.id, origLvId);
+      this.scene3d.reparentPartGroupToLevel?.(p.id, origLvId, p.x, p.y);
       const lvElevMm = this._getRealLevelElevMm(origLvId);
       entry.group.position.set(p.x * 0.001, (lvElevMm + (p.z || 0)) * 0.001, p.y * 0.001);
       entry.group.rotation.y = -degToRad(p.rotDeg || 0);
@@ -8372,12 +8513,27 @@ export class FactorySimEngine {
     const tex = new THREE.CanvasTexture(cvs);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
+    tex.userData = { _sharedCached: false };
     return tex;
+  }
+
+  _clearMatCache() {
+    for (const mat of this._matCache.values()) {
+      const mats = Array.isArray(mat) ? mat : [mat];
+      for (const m of mats) {
+        if (!m) continue;
+        if (m.map && m.map.userData && m.map.userData._sharedCached === false) {
+          m.map.dispose?.();
+        }
+        m.dispose?.();
+      }
+    }
+    this._matCache.clear();
   }
 
   setProductVisualStyle(style = 'pcb_psu') {
     this.store.productVisualStyle = ['pcb_psu', 'pcb_smt', 'box_finished'].includes(style) ? style : 'pcb_psu';
-    this._matCache.clear();
+    this._clearMatCache();
     this._syncVisuals();
     this.scene3d.requestRender?.();
   }
@@ -8533,7 +8689,8 @@ export class FactorySimEngine {
           mat: subMat,
           pos: { x: px + lx * cosR - lz * sinR, y: baseY + bodyH + dy, z: pz + lx * sinR + lz * cosR },
           rotY,
-          scale: [1, 1, 1]
+          scale: [1, 1, 1],
+          castShadow: false
         });
       };
       if (prodStyle === 'pcb_psu') {
@@ -8717,6 +8874,7 @@ export class FactorySimEngine {
       mesh.position.set(ent.pos.x + spOff.dx * 0.001, ent.pos.y + spOff.dy * 0.001, ent.pos.z + spOff.dz * 0.001);
       mesh.rotation.y = ent.rotY;
       mesh.scale.set(ent.scale[0], ent.scale[1], ent.scale[2]);
+      mesh.castShadow = !this.store.ecoMode && ent.castShadow !== false;
       mesh.visible = ptMode !== 'hidden';
     }
     if (this.deliveredGroup?.children?.length) {

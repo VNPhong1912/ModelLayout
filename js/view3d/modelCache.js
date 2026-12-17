@@ -3,6 +3,19 @@
 // Tải 1 lần duy nhất, chia sẻ BufferGeometry cho i5 + thu thập movable_nodes
 // ==========================================================================
 
+import { resolveGlbUrl, ensureGlbBlobUrlIdb } from '../io/idbAssetStore.js';
+
+const IDB_GLB_PREFIX = 'idb://glb/';
+
+function _normalizeModelInputUrl(url) {
+  if (typeof url !== 'string') return url;
+  const trimmed = url.trim();
+  if (trimmed.startsWith(`./${IDB_GLB_PREFIX}`)) {
+    return trimmed.slice(2);
+  }
+  return trimmed;
+}
+
 export class LibraryModelCache {
   constructor() {
     this.entries = new Map(); // cacheKey -> { status: 'loading'|'ready'|'error', proto, baseSize, waiters: Set }
@@ -20,8 +33,21 @@ export class LibraryModelCache {
     const rec = { status: 'loading', proto: null, baseSize: null, waiters: new Set() };
     this.entries.set(cacheKey, rec);
 
-    this._getLoader()
-      .then(loader => new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject)))
+    const normalizedUrl = _normalizeModelInputUrl(url);
+    const isIdbUrl = typeof normalizedUrl === 'string' && normalizedUrl.startsWith(IDB_GLB_PREFIX);
+
+    Promise.resolve()
+      .then(async () => {
+        let loadUrl = resolveGlbUrl(normalizedUrl);
+        if (isIdbUrl && !loadUrl) {
+          loadUrl = await ensureGlbBlobUrlIdb(normalizedUrl.slice(IDB_GLB_PREFIX.length));
+        }
+        if (!loadUrl) {
+          throw new Error(`Missing GLB URL for ${String(normalizedUrl || cacheKey)}`);
+        }
+        const loader = await this._getLoader();
+        return await new Promise((resolve, reject) => loader.load(loadUrl, resolve, undefined, reject));
+      })
       .then(gltf => {
         const scene = gltf.scene || gltf.scenes?.[0];
         scene.updateMatrixWorld(true);
@@ -81,8 +107,12 @@ export class LibraryModelCache {
    * Nạp trực tiếp từ URL .glb (cho Asset Contract JSON chuẩn SI) và trả về { object, movableNodes }
    */
   instantiateFromUrl(THREE, cacheKey, url, targetSizeM, partId, isSelected, pickablesOut, onReady, movableNames = []) {
+    const normalizedUrl = _normalizeModelInputUrl(url);
     let rec = this.entries.get(cacheKey);
-    if (!rec) rec = this._startLoadUrl(THREE, cacheKey, url, false);
+    if (rec && rec.status === 'error' && typeof normalizedUrl === 'string' && normalizedUrl.startsWith(IDB_GLB_PREFIX) && resolveGlbUrl(normalizedUrl)) {
+      rec = null;
+    }
+    if (!rec) rec = this._startLoadUrl(THREE, cacheKey, normalizedUrl, false);
 
     if (rec.status === 'loading') {
       if (onReady) rec.waiters.add(onReady);
@@ -124,7 +154,17 @@ export class LibraryModelCache {
           const targetName = obj.name;
           obj.traverse(sub => {
             if (sub.isMesh && sub.material) {
-              sub.material = sub.material.clone();
+              if (Array.isArray(sub.material)) {
+                sub.material = sub.material.map(m => {
+                  if (!m) return m;
+                  const c = m.clone();
+                  c.userData = { ...(c.userData || {}), _sharedCached: false };
+                  return c;
+                });
+              } else {
+                sub.material = sub.material.clone();
+                sub.material.userData = { ...(sub.material.userData || {}), _sharedCached: false };
+              }
               sub.name = targetName;
               if (!movableNodes.andonNodes) movableNodes.andonNodes = [];
               movableNodes.andonNodes.push(sub);
@@ -133,7 +173,17 @@ export class LibraryModelCache {
         } else if (obj.name === 'end_sensor_led') {
           obj.traverse(sub => {
             if (sub.isMesh && sub.material) {
-              sub.material = sub.material.clone();
+              if (Array.isArray(sub.material)) {
+                sub.material = sub.material.map(m => {
+                  if (!m) return m;
+                  const c = m.clone();
+                  c.userData = { ...(c.userData || {}), _sharedCached: false };
+                  return c;
+                });
+              } else {
+                sub.material = sub.material.clone();
+                sub.material.userData = { ...(sub.material.userData || {}), _sharedCached: false };
+              }
               movableNodes.end_sensor_led = sub;
             }
           });
@@ -175,7 +225,9 @@ export class LibraryModelCache {
     });
 
     if (isSelected) {
-      const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx + 0.04, sy + 0.04, sz + 0.04));
+      const tmpBoxGeo = new THREE.BoxGeometry(sx + 0.04, sy + 0.04, sz + 0.04);
+      const boxGeo = new THREE.EdgesGeometry(tmpBoxGeo);
+      tmpBoxGeo.dispose();
       const wire = new THREE.LineSegments(boxGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
       wire.position.set(0, sy * 0.5, 0);
       const wrap = new THREE.Group();
@@ -188,13 +240,30 @@ export class LibraryModelCache {
   }
 
   /**
-   * Tương thích ngược cho thư viện parts/ cũ
+   * Tương thích ngược cho thư viện parts/ cũ và URI IndexedDB idb://glb/<partId>
    */
   instantiate(THREE, def, part, isSelected, pickablesOut, onReady) {
-    const url = `${def.base}${def.model}`;
+    if (!def) return null;
+    const rawGlbUrl = typeof def.glbUrl === 'string' ? def.glbUrl.trim() : '';
+    const rawModel = typeof def.model === 'string' ? def.model.trim() : '';
+    let url = '';
+    if (rawGlbUrl.startsWith(IDB_GLB_PREFIX)) {
+      url = rawGlbUrl;
+    } else if (rawModel.startsWith(IDB_GLB_PREFIX)) {
+      url = rawModel;
+    } else if (/^(?:idb:\/\/|blob:|data:|https?:\/\/|\/|\.\/)/i.test(rawModel)) {
+      url = rawModel;
+    } else if (rawGlbUrl) {
+      url = rawGlbUrl;
+    } else if (rawModel) {
+      const base = typeof def.base === 'string' ? def.base : '';
+      url = `${base}${rawModel}`;
+    }
+    if (!url) return null;
+
     const res = this.instantiateFromUrl(
       THREE,
-      def.id,
+      def.id || url,
       url,
       { x: part.l * 0.001, y: part.h * 0.001, z: part.w * 0.001 },
       part.id,

@@ -955,11 +955,12 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
     const clusterByKey = new Map();
     const usedCodes = new Set();
 
-    const getOrCreateCluster = (clusterKey, explicitRaw = '') => {
+    const getOrCreateCluster = (clusterKey, explicitRaw = '', levelId = '') => {
       let cl = clusterByKey.get(clusterKey);
       if (!cl) {
         cl = {
           clusterKey,
+          levelId: levelId || '',
           explicitCode: explicitRaw ? String(explicitRaw).trim() : '',
           explicitNorm: normalizeStreamCode(explicitRaw),
           laneCompIds: new Set(),
@@ -989,26 +990,26 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
 
       let cl = null;
       if (normFs) {
-        cl = getOrCreateCluster(`EXPLICIT:${normFs}`, rawFs);
+        cl = getOrCreateCluster(`EXPLICIT:${lvId}:${normFs}`, rawFs, lvId);
       } else if (nearLane) {
-        cl = getOrCreateCluster(`LANE:${nearLane.compId}`, '');
+        cl = getOrCreateCluster(`LANE:${nearLane.compId}`, '', lvId);
       } else {
-        // Input thao tác trên bàn (không có băng tải): gộp nếu đứng sát nhau <= 2.6m
+        // Input thao tác trên bàn (không có băng tải): gộp nếu đứng sát nhau <= 2.6m cùng tầng
         cl = clusters.find(c =>
           c.clusterKey.startsWith('BENCH:') &&
           c.anchors.some(a => a.levelId === lvId && Math.hypot(a.xM - wxM, a.zM - wzM) <= 2.6)
-        ) || getOrCreateCluster(`BENCH:${inp.id}`, '');
+        ) || getOrCreateCluster(`BENCH:${inp.id}`, '', lvId);
       }
       if (nearLane) cl.laneCompIds.add(nearLane.compId);
       cl.inputPartIds.push(inp.id);
       cl.anchors.push({ xM: wxM, zM: wzM, levelId: lvId });
     }
 
-    // Bổ sung các luồng có nhãn `flowStream` thủ công trên OP/Máy kể cả khi chưa gắn lên Input
+    // Bổ sung các luồng có nhãn `flowStream` thủ công trên OP/Máy kể cả khi chưa gắn lên Input (tách theo tầng)
     for (const ex of lineExplicit) {
-      const existingByCode = clusters.find(c => c.explicitNorm === ex.norm);
-      const cl = existingByCode || getOrCreateCluster(`EXPLICIT:${ex.norm}`, ex.raw);
       const lvId = ex.part.levelId || 'lv-1';
+      const existingByCode = clusters.find(c => c.explicitNorm === ex.norm && (!c.levelId || c.levelId === lvId));
+      const cl = existingByCode || getOrCreateCluster(`EXPLICIT:${lvId}:${ex.norm}`, ex.raw, lvId);
       const wxM = ex.part.x * 0.001;
       const wzM = ex.part.y * 0.001;
       const ownFlow = flowByPartId.get(ex.part.id);
@@ -1066,6 +1067,7 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
           lineKey: lk,
           simLineKey: lk === DEFAULT_LINE_KEY ? '' : lk,
           lineCode,
+          levelId: cl.levelId || cl.anchors?.[0]?.levelId || '',
           streamCode: code,
           normStreamCode: normCode,
           label,
@@ -1082,8 +1084,8 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
     }
     streamsByLine.set(lk, builtStreams);
 
-    // 3b. Gán cả cụm làn băng tải nối tiếp (VD: Chặng 2 Multi-Jig đứng thẳng hàng sau Chặng 1) vào đúng luồng sở hữu
-    // để không bao giờ bị xé đôi 1 cụm băng tải sang luồng song song ở làn bên cạnh!
+    // 3b. Gán cả cụm làn băng tải nối tiếp (VD: Chặng 2 Multi-Jig đứng thẳng hàng sau Chặng 1) vào đúng luồng sở hữu cùng tầng
+    // để không bao giờ bị xé đôi 1 cụm băng tải sang luồng song song ở làn bên cạnh hoặc nhảy nhầm tầng!
     if (builtStreams.length >= 2) {
       const lineFlows = flowByLine.get(lk) || [];
       const ownedComps = new Set();
@@ -1095,7 +1097,7 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
         const uFlows = (polysByComp.get(uCid) || []).filter(fi => !fi.isReturn && !fi.isPureFlexMachine);
         const uList = uFlows.length ? uFlows : (polysByComp.get(uCid) || []);
         if (!uList.length) continue;
-        // Tìm điểm đầu (head) của cụm chưa sở hữu: đầu có tọa độ xa/gần đuôi các làn đã có nhất
+        // Tìm điểm đầu (head) của cụm chưa sở hữu cùng levelId: đầu có tọa độ xa/gần đuôi các làn đã có nhất
         let bestS = null;
         let bestScore = Infinity;
         for (const s of builtStreams) {
@@ -1113,6 +1115,7 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
               const nx = -tz;
               const nz = tx;
               for (const ufi of uList) {
+                if (ofi.levelId !== ufi.levelId) continue;
                 const dTailToHead = Math.hypot(ufi.head.x - oTail.x, ufi.head.z - oTail.z);
                 const relX = ufi.head.x - oTail.x;
                 const relZ = ufi.head.z - oTail.z;
@@ -1161,9 +1164,12 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
     }
     if (lineStreams.length === 1) return lineStreams[0];
 
-    // 1. Ưu tiên tuyệt đối nhãn `flowStream` do người dùng nhập tay
+    // 1. Ưu tiên tuyệt đối nhãn `flowStream` khớp tầng trước, rồi mới tới nhãn cùng tên
+    const lvId = part.levelId || 'lv-1';
     const normFs = normalizeStreamCode(part.flowStream || '');
     if (normFs) {
+      const exactSameLevel = lineStreams.find(s => s.normStreamCode === normFs && (!s.levelId || s.levelId === lvId));
+      if (exactSameLevel) return exactSameLevel;
       const exact = lineStreams.find(s => s.normStreamCode === normFs);
       if (exact) return exact;
     }
@@ -1175,8 +1181,7 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
       if (owners.length === 1) return owners[0];
     }
 
-    // 3. Tìm làn băng tải gần nhất (<= 2.6m) có chủ sở hữu duy nhất
-    const lvId = part.levelId || 'lv-1';
+    // 3. Tìm làn băng tải gần nhất (<= 2.6m) cùng tầng có chủ sở hữu duy nhất
     const wxM = (part.x || 0) * 0.001;
     const wzM = (part.y || 0) * 0.001;
     const nearLane = findNearestLaneComp(wxM, wzM, lk, lvId, 2.6);

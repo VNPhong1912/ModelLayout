@@ -5,7 +5,8 @@
 
 import { DOMAINS, MOUNT_TYPES } from '../core/catalog.js';
 import { loadLibrary } from '../core/library.js';
-import { getLocalizedDomain, getLocalizedMount, onLangChange } from '../core/i18n.js';
+import { t, getLocalizedDomain, getLocalizedMount, onLangChange } from '../core/i18n.js';
+import { saveCustomPartIdb } from '../io/idbAssetStore.js';
 import { parseDxfDocument, flattenDxfToPolylines, buildExtrudedGroupFromDxf2D } from './dxfReader.js';
 import { loadStepOrIgesBuffer, loadStandard3DBuffer } from './stepReader.js';
 import {
@@ -15,6 +16,11 @@ import {
   renderThumbnailDataUrl,
   exportRootToGlbBase64
 } from './normalize.js';
+
+function tr(key, fallback, vars = null) {
+  const val = t(key, vars);
+  return val && val !== key ? val : fallback;
+}
 
 function arrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -151,14 +157,31 @@ export class PartImportController {
 
       if (ext === 'dwg') {
         this._setStatus('Đang chuyển DWG sang DXF qua server.py (ODA Converter)…', false);
-        const resp = await fetch('/api/convert/dwg', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileBase64: arrayBufferToBase64(buf) })
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.error || 'Chưa chuyển đổi được DWG.');
+        const staticDwgMsg = tr(
+          'imp_err_dwg_static',
+          'Định dạng DWG cần máy chủ chuyển đổi; hãy dùng DXF, STEP, STL, OBJ hoặc GLB.'
+        );
+        let resp = null;
+        try {
+          resp = await fetch('/api/convert/dwg', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileBase64: arrayBufferToBase64(buf) })
+          });
+        } catch (_) {
+          throw new Error(staticDwgMsg);
+        }
+        const ct = resp.headers?.get?.('content-type') || '';
+        let data = null;
+        if (ct.includes('application/json')) {
+          try {
+            data = await resp.json();
+          } catch (_) {
+            data = null;
+          }
+        }
+        if (!resp.ok || !data?.ok || !data?.dxf) {
+          throw new Error(data?.error || staticDwgMsg);
         }
         await this._prepareFromDxfText(data.dxf, baseName);
       } else if (ext === 'dxf') {
@@ -361,7 +384,7 @@ export class PartImportController {
 
       const btn = document.getElementById('impBtnSave');
       btn.disabled = true;
-      this._setStatus('Đang đóng gói GLB, chụp icon và lưu vào thư mục parts/…', false);
+      this._setStatus('Đang đóng gói GLB, tạo ảnh đại diện và lưu vào thư viện…', false);
 
       try {
         const l = Math.max(20, Math.round(Number(document.getElementById('impL').value) || 1000));
@@ -371,15 +394,17 @@ export class PartImportController {
         const thumbDataUrl = renderThumbnailDataUrl(THREE, this.normalizedRoot, 256);
         const glbBase64 = await exportRootToGlbBase64(this.normalizedRoot);
 
+        const domSel = document.getElementById('impDomain');
+        const mountSelNow = document.getElementById('impMount');
         const tagsRaw = document.getElementById('impTags').value || '';
         const partPayload = {
           name: document.getElementById('impName').value.trim() || 'Part Mới',
-          domain: domSel.value,
+          domain: domSel?.value || DOMAINS[0]?.id || 'factory',
           category: document.getElementById('impCategory').value.trim() || 'Chung',
           tags: tagsRaw.split(',').map(s => s.trim()).filter(Boolean),
           color: document.getElementById('impColor').value || '#38bdf8',
           size: { l, w, h },
-          mount: mountSel.value,
+          mount: mountSelNow?.value || 'floor',
           elevation: Math.round(Number(document.getElementById('impElevation').value) || 0),
           hasPorts: document.getElementById('impHasPorts').checked,
           symbol2d: this.symbol2d || { polylines: [], circles: [] },
@@ -393,24 +418,59 @@ export class PartImportController {
           }
         };
 
-        const resp = await fetch('/api/parts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            part: partPayload,
-            glbBase64,
-            thumbBase64: thumbDataUrl
-          })
-        });
-        const res = await resp.json();
-        if (!resp.ok || !res.ok) {
-          throw new Error(res.error || 'Không lưu được vào thư mục parts/.');
+        let savedPart = null;
+        let savedViaIdb = false;
+        let serverRes = null;
+
+        try {
+          const resp = await fetch('/api/parts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              part: partPayload,
+              glbBase64,
+              thumbBase64: thumbDataUrl
+            })
+          });
+          if (resp.ok) {
+            const ct = resp.headers?.get?.('content-type') || '';
+            if (ct.includes('application/json')) {
+              const data = await resp.json();
+              if (data?.ok && data?.part) {
+                serverRes = data;
+              }
+            }
+          }
+        } catch (_) {
+          // Chế độ web tĩnh hoặc ngoại tuyến: chuyển sang lưu IndexedDB
+        }
+
+        if (serverRes?.part) {
+          savedPart = serverRes.part;
+        } else {
+          const idbRes = await saveCustomPartIdb(partPayload, glbBase64, thumbDataUrl);
+          if (!idbRes || idbRes.ok === false || !idbRes.part) {
+            throw new Error(idbRes?.error || 'Không lưu được Part vào bộ nhớ trình duyệt (IndexedDB).');
+          }
+          const partId = idbRes.part.id;
+          const glbUri = idbRes.glbUrl || `idb://glb/${partId}`;
+          savedPart = {
+            ...idbRes.part,
+            base: '',
+            model: glbUri,
+            glbUrl: glbUri,
+            thumb: idbRes.part.thumb || idbRes.part.thumbUrl || thumbDataUrl || null
+          };
+          savedViaIdb = true;
         }
 
         await loadLibrary(this.store);
         this.modal.classList.add('hidden');
-        this.cb.onToast?.(`Đã lưu "${res.part.name}" vào thư viện parts/${res.part.domain}/${res.part.id}/`);
-        this.cb.onImported?.(res.part);
+        const toastMsg = savedViaIdb
+          ? `${tr('imp_saved_idb', 'Đã lưu Part tùy chỉnh vào bộ nhớ trình duyệt (IndexedDB)')}: "${savedPart.name}"`
+          : `Đã lưu "${savedPart.name}" vào thư viện parts/${savedPart.domain}/${savedPart.id}/`;
+        this.cb.onToast?.(toastMsg);
+        this.cb.onImported?.(savedPart);
       } catch (err) {
         this._setStatus(err.message || String(err), true);
       } finally {

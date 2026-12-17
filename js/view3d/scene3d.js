@@ -47,6 +47,10 @@ export class FactoryScene3D {
     this._spotlightLineKey = null;
     this._spotlightSolo = false;
     this._dimmedOriginals = new WeakMap();
+    this._dimmedClones = new Set();
+    this._sharedRouteMats = new Map();
+    this._postRenderHook = null;
+    this._recordingSizeLock = null;
     this.projectionMode = 'persp';
     this.showFloatingLabels = true;
 
@@ -136,7 +140,7 @@ export class FactoryScene3D {
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas,
         antialias: true,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
         powerPreference: 'high-performance'
       });
     } catch (_) {
@@ -534,10 +538,7 @@ export class FactoryScene3D {
   _rebuildCleanroomCeiling() {
     if (!this.ceilingGroup || !this.THREE) return;
     const THREE = this.THREE;
-    while (this.ceilingGroup.children.length) {
-      const ch = this.ceilingGroup.children.pop();
-      this.ceilingGroup.remove(ch);
-    }
+    this._disposeOverlayGroup(this.ceilingGroup);
 
     const fac = this.store.factory;
     const lv = this.store.getActiveLevel?.() || fac.levels?.[0];
@@ -1320,22 +1321,36 @@ export class FactoryScene3D {
     return grp;
   }
 
-  reparentPartGroupToLevel(partId, levelId) {
+  reparentPartGroupToLevel(partId, levelId, liveXMm = null, liveYMm = null) {
     if (this.mode !== 'three' || !partId || !levelId) return;
     const entry = this.partGroups?.get(partId);
     if (!entry?.group) return;
     const p = this.store?.getPart?.(partId) || entry.part;
+    const px = Number.isFinite(liveXMm) ? liveXMm : p?.x;
+    const py = Number.isFinite(liveYMm) ? liveYMm : p?.y;
     const wsId = (p && this.store?.resolveWorkshopIdForPoint)
-      ? this.store.resolveWorkshopIdForPoint(levelId, p.x, p.y)
+      ? this.store.resolveWorkshopIdForPoint(levelId, px, py)
       : null;
     const targetGrp = this._getOrCreateWorkshopGroup(levelId, wsId);
+    const visMode = (p && this.store?.getSpatialPointDisplayMode)
+      ? this.store.getSpatialPointDisplayMode(levelId, px, py)
+      : (this.store.isLevelShown?.(levelId) ? 'full' : 'hidden');
+    const nextVis = visMode !== 'hidden';
+    if (
+      entry._lastLevelId === levelId &&
+      entry._lastWorkshopId === wsId &&
+      entry._lastVisible === nextVis &&
+      entry.group.parent === targetGrp
+    ) {
+      return;
+    }
+    entry._lastLevelId = levelId;
+    entry._lastWorkshopId = wsId;
+    entry._lastVisible = nextVis;
     if (entry.group.parent !== targetGrp) {
       targetGrp.add(entry.group);
     }
-    const visMode = (p && this.store?.getSpatialPointDisplayMode)
-      ? this.store.getSpatialPointDisplayMode(levelId, p.x, p.y)
-      : (this.store.isLevelShown?.(levelId) ? 'full' : 'hidden');
-    entry.group.visible = visMode !== 'hidden';
+    entry.group.visible = nextVis;
   }
 
   _isObjectChainVisible(obj) {
@@ -1725,7 +1740,11 @@ export class FactoryScene3D {
     while (this.rootGroup.children.length > 0) {
       this.rootGroup.remove(this.rootGroup.children[0]);
     }
-    this._dimmedOriginals?.clear?.();
+    if (this._dimmedClones) {
+      for (const cm of this._dimmedClones) cm?.dispose?.();
+      this._dimmedClones.clear();
+    }
+    this._dimmedOriginals = new WeakMap();
     this._dimmedMatCache = new WeakMap();
     this._floorPickerHoverKey = '';
     this.activeFloorGuideGroup = null;
@@ -1938,15 +1957,40 @@ export class FactoryScene3D {
 
   _disposeOverlayGroup(grp) {
     if (!grp) return;
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
+    const disposedTexs = new Set();
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
     while (grp.children.length > 0) {
       const ch = grp.children[0];
       grp.remove(ch);
-      if (ch.geometry && ch.geometry !== this.unitBox && ch.geometry !== this.unitCyl) {
-        ch.geometry.dispose?.();
-      }
-      if (ch.material && !Array.isArray(ch.material)) {
-        ch.material.dispose?.();
-      }
+      ch.traverse?.((obj) => {
+        const geo = obj.geometry;
+        if (
+          geo &&
+          !disposedGeos.has(geo) &&
+          geo !== this.unitBox &&
+          geo !== this.unitCyl &&
+          geo !== this.unitPlane &&
+          !geo.userData?._sharedCached
+        ) {
+          disposedGeos.add(geo);
+          geo.dispose?.();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+        for (const mat of mats) {
+          if (!mat || disposedMats.has(mat) || mat.userData?._sharedCached) continue;
+          disposedMats.add(mat);
+          for (const tk of texKeys) {
+            const tx = mat[tk];
+            if (tx && !disposedTexs.has(tx) && !tx.userData?._sharedCached) {
+              disposedTexs.add(tx);
+              tx.dispose?.();
+            }
+          }
+          mat.dispose?.();
+        }
+      });
     }
   }
 
@@ -2067,23 +2111,35 @@ export class FactoryScene3D {
     }
   }
 
+  _getRouteSharedMat(hexColor, opacity = 1.0, transparent = false, depthWrite = true) {
+    if (!this._sharedRouteMats) this._sharedRouteMats = new Map();
+    const key = `${hexColor}_${opacity}_${transparent ? 1 : 0}_${depthWrite ? 1 : 0}`;
+    let mat = this._sharedRouteMats.get(key);
+    if (!mat) {
+      mat = new this.THREE.MeshBasicMaterial({
+        color: hexColor,
+        transparent,
+        opacity,
+        depthWrite
+      });
+      mat.userData = { _sharedCached: true };
+      this._sharedRouteMats.set(key, mat);
+    }
+    return mat;
+  }
+
   _drawPolylineRoute(targetGrp, pts, elevMm, hexColor = 0xfacc15, closed = false, hitMeta = null) {
     const THREE = this.THREE;
     if (!pts || pts.length < 1) return;
     const yM = elevMm * MM_TO_M + 0.022;
     const isHov = Boolean(hitMeta?.hoverActive);
     const activeHex = isHov ? 0xf43f5e : hexColor;
-    const stripMat = new THREE.MeshBasicMaterial({
-      color: activeHex,
-      transparent: true,
-      opacity: isHov ? 0.86 : 0.52,
-      depthWrite: false
-    });
-    const startMat = new THREE.MeshBasicMaterial({ color: isHov ? 0xf43f5e : 0x22c55e });
-    const midMat = new THREE.MeshBasicMaterial({ color: activeHex });
-    const endMat = new THREE.MeshBasicMaterial({ color: isHov ? 0xf43f5e : 0x38bdf8 });
+    const stripMat = this._getRouteSharedMat(activeHex, isHov ? 0.86 : 0.52, true, false);
+    const startMat = this._getRouteSharedMat(isHov ? 0xf43f5e : 0x22c55e, 1, false, true);
+    const midMat = this._getRouteSharedMat(activeHex, 1, false, true);
+    const endMat = this._getRouteSharedMat(isHov ? 0xf43f5e : 0x38bdf8, 1, false, true);
     const hitMat = hitMeta
-      ? new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.001, depthWrite: false })
+      ? this._getRouteSharedMat(0x38bdf8, 0.001, true, false)
       : null;
 
     const count = closed && pts.length >= 2 ? pts.length : pts.length - 1;
@@ -2252,9 +2308,7 @@ export class FactoryScene3D {
    */
   setDynamicVehicleRoutes(routes = []) {
     if (!this.dynamicRouteGroup || !this.THREE) return;
-    while (this.dynamicRouteGroup.children.length > 0) {
-      this.dynamicRouteGroup.remove(this.dynamicRouteGroup.children[0]);
-    }
+    this._disposeOverlayGroup(this.dynamicRouteGroup);
     for (const rt of routes) {
       if (!rt.ptsMm || rt.ptsMm.length < 2) continue;
       this._drawPolylineRoute(this.dynamicRouteGroup, rt.ptsMm, rt.elevMm || 0, rt.carrying ? 0x22c55e : 0x38bdf8, false);
@@ -2264,9 +2318,7 @@ export class FactoryScene3D {
 
   setRouteDraftOverlay(points = [], elevMm = 0) {
     if (!this.routeDraftGroup || !this.THREE) return;
-    while (this.routeDraftGroup.children.length > 0) {
-      this.routeDraftGroup.remove(this.routeDraftGroup.children[0]);
-    }
+    this._disposeOverlayGroup(this.routeDraftGroup);
     if (points.length) {
       this._drawPolylineRoute(this.routeDraftGroup, points, elevMm, 0x38bdf8, false);
     }
@@ -2499,6 +2551,7 @@ export class FactoryScene3D {
         if (!tex) {
           tex = loader.load(tile.dataUrl, () => this.requestRender());
           tex.colorSpace = THREE.SRGBColorSpace;
+          tex.userData = { ...(tex.userData || {}), _sharedCached: true };
           this.floorTexCache.set(tile.id, tex);
         }
         const planeGeo = new THREE.PlaneGeometry(tile.w * MM_TO_M, tile.h * MM_TO_M);
@@ -2826,12 +2879,20 @@ export class FactoryScene3D {
             this.wallPickables.push(skirt);
             wallGrp.add(skirt);
 
-            // Vật liệu Tường Panel EPS phòng sạch chia khe dọc 1.2m
-            const panelMap = (lightTheme ? pbr.wallEpsLightMap : pbr.wallEpsDarkMap)?.clone?.() || null;
-            const panelBump = (lightTheme ? pbr.wallEpsLightBump : pbr.wallEpsDarkBump)?.clone?.() || null;
+            // Vật liệu Tường Panel EPS phòng sạch chia khe dọc 1.2m (chỉ clone texture khi không chọn tường & gắn _sharedCached=false)
+            const panelMap = !isSelWall ? ((lightTheme ? pbr.wallEpsLightMap : pbr.wallEpsDarkMap)?.clone?.() || null) : null;
+            const panelBump = !isSelWall ? ((lightTheme ? pbr.wallEpsLightBump : pbr.wallEpsDarkBump)?.clone?.() || null) : null;
             const repX = Math.max(1, Math.round(len / 2.4));
-            if (panelMap) { panelMap.repeat.set(repX, 1); panelMap.needsUpdate = true; }
-            if (panelBump) { panelBump.repeat.set(repX, 1); panelBump.needsUpdate = true; }
+            if (panelMap) {
+              panelMap.userData = { ...(panelMap.userData || {}), _sharedCached: false };
+              panelMap.repeat.set(repX, 1);
+              panelMap.needsUpdate = true;
+            }
+            if (panelBump) {
+              panelBump.userData = { ...(panelBump.userData || {}), _sharedCached: false };
+              panelBump.repeat.set(repX, 1);
+              panelBump.needsUpdate = true;
+            }
 
             if (useWallCutaway) {
               // Tường thấp phòng sạch 44cm + kính mờ kiến trúc phía trên để vừa đẹp vừa không che tầm nhìn kéo thả
@@ -3030,7 +3091,10 @@ export class FactoryScene3D {
         if (obj.name === 'roller_group') movableNodes.roller_group = obj;
         if (obj.name === 'belt_pitch_marks') movableNodes.belt_pitch_marks = obj;
         if (obj.name === 'end_sensor_led') {
-          if (obj.material) obj.material = obj.material.clone();
+          if (obj.material) {
+            obj.material = obj.material.clone();
+            obj.material.userData = { ...(obj.material.userData || {}), _sharedCached: false };
+          }
           movableNodes.end_sensor_led = obj;
         }
         if (obj.name === 'end_sensor_beam') movableNodes.end_sensor_beam = obj;
@@ -3088,10 +3152,17 @@ export class FactoryScene3D {
       return g;
     }
 
-    // Asset Contract .glb chuẩn SI (Placeholder-First nếu đang tải) — chuẩn hóa relative './' cho GitHub Pages subpath
+    // Asset Contract .glb chuẩn SI (Placeholder-First nếu đang tải) — giữ nguyên idb://glb/ & blob:, chuẩn hóa relative './' cho GitHub Pages
     const contractMeshUrl = part.meshUrl || part.contract?.mesh_url;
     if (contractMeshUrl && part.id !== '__ghost__') {
-      const cleanUrl = contractMeshUrl.startsWith('./')
+      const cleanUrl = (
+        contractMeshUrl.startsWith('./') ||
+        contractMeshUrl.startsWith('idb://') ||
+        contractMeshUrl.startsWith('blob:') ||
+        contractMeshUrl.startsWith('data:') ||
+        contractMeshUrl.startsWith('http://') ||
+        contractMeshUrl.startsWith('https://')
+      )
         ? contractMeshUrl
         : (contractMeshUrl.startsWith('/') && !contractMeshUrl.startsWith('//'))
           ? `.${contractMeshUrl}`
@@ -3196,7 +3267,10 @@ export class FactoryScene3D {
           const accGrp = buildConveyorAccessoriesStandalone(THREE, part);
           accGrp.traverse(obj => {
             if (obj.name === 'end_sensor_led') {
-              if (obj.material) obj.material = obj.material.clone();
+              if (obj.material) {
+                obj.material = obj.material.clone();
+                obj.material.userData = { ...(obj.material.userData || {}), _sharedCached: false };
+              }
               realRes.movableNodes.end_sensor_led = obj;
             }
             if (obj.name === 'end_sensor_beam') realRes.movableNodes.end_sensor_beam = obj;
@@ -3640,7 +3714,7 @@ export class FactoryScene3D {
     this.requestRender();
   }
 
-  _applyPoseToThreeCamera() {
+  _applyPoseToThreeCamera(opts = {}) {
     if (!this.camera) return;
     this.camera.position.set(
       this.camPosMm.x * MM_TO_M,
@@ -3654,7 +3728,6 @@ export class FactoryScene3D {
         this.camTargetMm.y * MM_TO_M
       );
       this.controls.update();
-    this._notifyCameraChange();
     } else {
       this.camera.lookAt(
         this.camTargetMm.x * MM_TO_M,
@@ -3663,7 +3736,9 @@ export class FactoryScene3D {
       );
     }
     this._updateUndersideFloorVisibility();
-    this._notifyCameraChange();
+    if (!opts.skipNotify) {
+      this._notifyCameraChange();
+    }
   }
 
   _syncPoseFromThreeCamera() {
@@ -4032,12 +4107,20 @@ export class FactoryScene3D {
           this.orthoCamera.zoom = 1;
           this._updateOrthoFrustum();
         }
-        this._applyPoseToThreeCamera();
+        this._applyPoseToThreeCamera({ skipNotify: true });
+        if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
+          this._lastFlyCubeSync = nowVal;
+          this._notifyCameraChange();
+        }
       } else {
         const dx = this.camPosMm.x - this.camTargetMm.x;
         const dy = this.camPosMm.y - this.camTargetMm.y;
         const dz = this.camPosMm.z - this.camTargetMm.z;
         this.fbDist = Math.max(8000, Math.hypot(dx, dy, dz));
+        if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
+          this._lastFlyCubeSync = nowVal;
+          this._notifyCameraChange();
+        }
       }
       this.requestRender();
 
@@ -4610,9 +4693,11 @@ export class FactoryScene3D {
         this._dimmedOriginals.set(obj, obj.material);
         const cloneMat = (m) => {
           const c = m.clone();
+          c.userData = { ...(c.userData || {}), _sharedCached: false };
           c.transparent = true;
           c.opacity = Math.min(c.opacity ?? 1, opacityVal);
           c.depthWrite = false;
+          this._dimmedClones?.add(c);
           return c;
         };
         obj.material = Array.isArray(obj.material) ? obj.material.map(cloneMat) : cloneMat(obj.material);
@@ -4628,8 +4713,12 @@ export class FactoryScene3D {
         const cur = obj.material;
         obj.material = orig;
         this._dimmedOriginals.delete(obj);
-        if (Array.isArray(cur)) cur.forEach(m => m?.dispose?.());
-        else cur?.dispose?.();
+        if (Array.isArray(cur)) {
+          cur.forEach(m => { this._dimmedClones?.delete(m); m?.dispose?.(); });
+        } else if (cur) {
+          this._dimmedClones?.delete(cur);
+          cur.dispose?.();
+        }
       }
     });
   }
@@ -4673,9 +4762,10 @@ export class FactoryScene3D {
             const origCastShadow = Boolean(obj.castShadow);
             const mkClone = (m) => {
               const c = m.clone();
-              c.userData = { ...(c.userData || {}), baseOpacity: m.opacity ?? 1.0 };
+              c.userData = { ...(c.userData || {}), _sharedCached: false, baseOpacity: m.opacity ?? 1.0 };
               c.transparent = true;
               c.depthWrite = false;
+              this._dimmedClones?.add(c);
               return c;
             };
             const clone = Array.isArray(orig) ? orig.map(mkClone) : mkClone(orig);
@@ -5860,8 +5950,7 @@ export class FactoryScene3D {
       }
     }
 
-    if (this.rootGroup) this.rootGroup.updateMatrixWorld(true);
-    if (this.floorPickerGroup?.visible) this.floorPickerGroup.updateMatrixWorld(true);
+    // Bỏ updateMatrixWorld(true) dư thừa trên mỗi khung hình Spring (renderer tự đồng bộ ma trận trước render)
     this.requestRender();
   }
 
@@ -6061,6 +6150,18 @@ export class FactoryScene3D {
   }
 
   resize() {
+    if (this._recordingSizeLock && this.mode === 'three' && this.renderer) {
+      const { w, h } = this._recordingSizeLock;
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(w, h, false);
+      if (this.perspCamera) {
+        this.perspCamera.aspect = w / h;
+        this.perspCamera.updateProjectionMatrix();
+      }
+      if (this.orthoCamera) this._updateOrthoFrustum();
+      this.requestRender();
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const tier = this._getGraphicsTier();
@@ -6093,6 +6194,47 @@ export class FactoryScene3D {
     this._preRenderHook = typeof fn === 'function' ? fn : null;
   }
 
+  setPostRenderHook(fn) {
+    this._postRenderHook = typeof fn === 'function' ? fn : null;
+  }
+
+  renderNowForRecorder() {
+    if (this.mode === 'three' && this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+      this._postRenderHook?.();
+    } else if (this.mode === 'fallback') {
+      this._renderFallback3D();
+      this._postRenderHook?.();
+    }
+  }
+
+  lockRecordingResolution(width = 1920, height = 1080) {
+    const w = Math.max(2, Math.floor(Number(width) || 1920) & ~1);
+    const h = Math.max(2, Math.floor(Number(height) || 1080) & ~1);
+    this._recordingSizeLock = { w, h };
+    if (this.mode === 'three' && this.renderer) {
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(w, h, false);
+      if (this.perspCamera) {
+        this.perspCamera.aspect = w / h;
+        this.perspCamera.updateProjectionMatrix();
+      }
+      if (this.orthoCamera) this._updateOrthoFrustum();
+      this.renderNowForRecorder();
+    } else if (this.mode === 'fallback' && this.ctx2d) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.renderNowForRecorder();
+    }
+    return { width: w, height: h };
+  }
+
+  unlockRecordingResolution() {
+    if (!this._recordingSizeLock) return;
+    this._recordingSizeLock = null;
+    this.resize();
+  }
+
   isSimLoopActive() {
     return Boolean(this._simRaf);
   }
@@ -6120,6 +6262,7 @@ export class FactoryScene3D {
           }
         }
         this.renderer.render(this.scene, this.camera);
+        this._postRenderHook?.();
       }
       if (this._simRaf) {
         this._simRaf = requestAnimationFrame(tick);
@@ -6144,8 +6287,10 @@ export class FactoryScene3D {
       this._rafId = null;
       if (this.mode === 'three' && this.renderer) {
         this.renderer.render(this.scene, this.camera);
+        this._postRenderHook?.();
       } else if (this.mode === 'fallback') {
         this._renderFallback3D();
+        this._postRenderHook?.();
       }
     });
   }

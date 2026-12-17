@@ -17,6 +17,10 @@ function getMatShelfGeos(THREE) {
     shadowDisc: new THREE.CircleGeometry(0.036, 14)
   };
   _matShelfGeos.shadowDisc.rotateX(-Math.PI / 2);
+  for (const [k, item] of Object.entries(_matShelfGeos)) {
+    if (k === 'THREE' || !item) continue;
+    item.userData = { ...(item.userData || {}), _sharedCached: true };
+  }
   return _matShelfGeos;
 }
 
@@ -31,6 +35,16 @@ function getMatShelfMats(THREE) {
     esdLower: std('#0d6947', 0.06, 0.60),
     trimDark: std('#1e293b', 0.15, 0.58)
   };
+  const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+  for (const [k, item] of Object.entries(_matShelfMats)) {
+    if (k === 'THREE' || !item) continue;
+    item.userData = { ...(item.userData || {}), _sharedCached: true };
+    for (const tk of texKeys) {
+      if (item[tk]) {
+        item[tk].userData = { ...(item[tk].userData || {}), _sharedCached: true };
+      }
+    }
+  }
   return _matShelfMats;
 }
 

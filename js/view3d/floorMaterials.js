@@ -12,16 +12,31 @@ import { degToRad } from '../core/snap.js';
 import { isElevatorPart } from '../core/assetContract.js';
 
 const MM = 0.001;
+const MAX_FLOOR_CACHE_ENTRIES = 24;
+
+function _tagSharedGpu(obj) {
+  if (!obj) return obj;
+  obj.userData = { ...(obj.userData || {}), _sharedCached: true };
+  return obj;
+}
 
 export class FloorMaterialSystem {
-  constructor(THREE) {
+  constructor(THREE, maxCacheEntries = MAX_FLOOR_CACHE_ENTRIES) {
     this.THREE = THREE;
-    this.patternCache = new Map(); // surface|color -> { mapCanvas, bumpCanvas, unitW_mm, unitL_mm, matProps }
+    this.maxCacheEntries = Math.max(1, Math.min(MAX_FLOOR_CACHE_ENTRIES, Number(maxCacheEntries) || MAX_FLOOR_CACHE_ENTRIES));
+    this.patternCache = new Map(); // surface|color -> { mapCanvas, normalCanvas, roughCanvas, matProps }
+    this.slabMatCache = new Map(); // cacheKey -> { material, mapTex, normTex, roughTex }
+    this._sideMats = null;
   }
 
   _buildBasePattern(surface, hexColor) {
-    const key = `${surface}|${hexColor}`;
-    if (this.patternCache.has(key)) return this.patternCache.get(key);
+    const key = `${surface}|${String(hexColor || '#cbd5e1').toLowerCase()}`;
+    if (this.patternCache.has(key)) {
+      const hit = this.patternCache.get(key);
+      this.patternCache.delete(key);
+      this.patternCache.set(key, hit);
+      return hit;
+    }
 
     const THREE = this.THREE;
     const S = 512;
@@ -233,6 +248,11 @@ export class FloorMaterialSystem {
     const nc = this._heightToNormalCanvas(bc, 2.2);
 
     const rec = { mapCanvas: c, normalCanvas: nc, roughCanvas: rc, matProps };
+    while (this.patternCache.size >= this.maxCacheEntries) {
+      const oldestKey = this.patternCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.patternCache.delete(oldestKey);
+    }
     this.patternCache.set(key, rec);
     return rec;
   }
@@ -268,54 +288,115 @@ export class FloorMaterialSystem {
     return outC;
   }
 
-  /**
-   * Tạo vật liệu riêng cho 1 tấm sàn (Slab) với tỷ lệ lặp khớp đúng kích thước ô gạch mm!
-   */
-  createSlabMaterial(slab, isSelected = false, isExtrudedMmUV = false) {
+  _disposeSlabCacheEntry(entry) {
+    if (!entry) return;
+    for (const tex of [entry.mapTex, entry.normTex, entry.roughTex]) {
+      if (tex) {
+        if (tex.userData) tex.userData._sharedCached = false;
+        tex.dispose?.();
+      }
+    }
+    if (entry.material) {
+      if (entry.material.userData) entry.material.userData._sharedCached = false;
+      entry.material.dispose?.();
+    }
+  }
+
+  _getSideMaterial(isSelected = false) {
     const THREE = this.THREE;
-    const pat = this._buildBasePattern(slab.surface || 'tile', slab.color || '#cbd5e1');
+    if (!this._sideMats) {
+      this._sideMats = {
+        normal: _tagSharedGpu(new THREE.MeshStandardMaterial({
+          color: '#182232',
+          roughness: 0.72,
+          metalness: 0.12
+        })),
+        selected: _tagSharedGpu(new THREE.MeshStandardMaterial({
+          color: '#0369a1',
+          roughness: 0.72,
+          metalness: 0.12
+        }))
+      };
+    }
+    return isSelected ? this._sideMats.selected : this._sideMats.normal;
+  }
+
+  dispose() {
+    for (const entry of this.slabMatCache.values()) {
+      this._disposeSlabCacheEntry(entry);
+    }
+    this.slabMatCache.clear();
+    this.patternCache.clear();
+    if (this._sideMats) {
+      for (const m of Object.values(this._sideMats)) {
+        if (!m) continue;
+        if (m.userData) m.userData._sharedCached = false;
+        m.dispose?.();
+      }
+      this._sideMats = null;
+    }
+  }
+
+  /**
+   * Tạo vật liệu cho 1 tấm sàn (Slab) qua bộ đệm LRU giới hạn <= 24 mục,
+   * đánh dấu _sharedCached = true và giải phóng mục bị loại sạch VRAM.
+   */
+  createSlabMaterial(slab = {}, isSelected = false, isExtrudedMmUV = false) {
+    const THREE = this.THREE;
+    const surface = slab?.surface || 'tile';
+    const hexColor = slab?.color || '#cbd5e1';
 
     // Kích thước thực tế (mm) của 1 chu kỳ hoa văn
-    let periodX = slab.tileW || 600;
-    let periodY = slab.tileL || 600;
-    if (slab.surface === 'checker_metal') { periodX = 240; periodY = 240; }
-    else if (slab.surface === 'epoxy_esd') { periodX = 3000; periodY = 3000; }
-    else if (slab.surface === 'concrete') { periodX = 6000; periodY = 6000; }
-    else if (slab.surface === 'wood') { periodX = 400; periodY = 1200; }
+    let periodX = slab?.tileW || 600;
+    let periodY = slab?.tileL || 600;
+    if (surface === 'checker_metal') { periodX = 240; periodY = 240; }
+    else if (surface === 'epoxy_esd') { periodX = 3000; periodY = 3000; }
+    else if (surface === 'concrete') { periodX = 6000; periodY = 6000; }
+    else if (surface === 'wood') { periodX = 400; periodY = 1200; }
 
-    const mapTex = new THREE.CanvasTexture(pat.mapCanvas);
-    mapTex.wrapS = THREE.RepeatWrapping;
-    mapTex.wrapT = THREE.RepeatWrapping;
-    mapTex.colorSpace = THREE.SRGBColorSpace;
-
-    const normTex = new THREE.CanvasTexture(pat.normalCanvas);
-    normTex.wrapS = THREE.RepeatWrapping;
-    normTex.wrapT = THREE.RepeatWrapping;
-
-    const roughTex = new THREE.CanvasTexture(pat.roughCanvas);
-    roughTex.wrapS = THREE.RepeatWrapping;
-    roughTex.wrapT = THREE.RepeatWrapping;
-
+    let repX;
+    let repY;
     if (isExtrudedMmUV) {
       const pxM = Math.max(0.1, periodX * MM);
       const pyM = Math.max(0.1, periodY * MM);
-      mapTex.repeat.set(1 / pxM, 1 / pyM);
-      normTex.repeat.set(1 / pxM, 1 / pyM);
-      roughTex.repeat.set(1 / pxM, 1 / pyM);
+      repX = 1 / pxM;
+      repY = 1 / pyM;
     } else {
-      const repX = Math.max(1, slab.w / Math.max(50, periodX));
-      const repY = Math.max(1, slab.d / Math.max(50, periodY));
-      mapTex.repeat.set(repX, repY);
-      normTex.repeat.set(repX, repY);
-      roughTex.repeat.set(repX, repY);
+      repX = Math.max(1, (Number(slab?.w) || 0) / Math.max(50, periodX));
+      repY = Math.max(1, (Number(slab?.d) || 0) / Math.max(50, periodY));
     }
 
+    const cacheKey = `${surface}|${String(hexColor).toLowerCase()}|${repX.toFixed(4)}|${repY.toFixed(4)}|${isSelected ? 1 : 0}|${isExtrudedMmUV ? 1 : 0}`;
+    if (this.slabMatCache.has(cacheKey)) {
+      const hit = this.slabMatCache.get(cacheKey);
+      this.slabMatCache.delete(cacheKey);
+      this.slabMatCache.set(cacheKey, hit);
+      return hit.material;
+    }
+
+    const pat = this._buildBasePattern(surface, hexColor);
+
+    const mapTex = _tagSharedGpu(new THREE.CanvasTexture(pat.mapCanvas));
+    mapTex.wrapS = THREE.RepeatWrapping;
+    mapTex.wrapT = THREE.RepeatWrapping;
+    mapTex.colorSpace = THREE.SRGBColorSpace;
+    mapTex.repeat.set(repX, repY);
     mapTex.anisotropy = 4;
+
+    const normTex = _tagSharedGpu(new THREE.CanvasTexture(pat.normalCanvas));
+    normTex.wrapS = THREE.RepeatWrapping;
+    normTex.wrapT = THREE.RepeatWrapping;
+    normTex.repeat.set(repX, repY);
     normTex.anisotropy = 4;
+
+    const roughTex = _tagSharedGpu(new THREE.CanvasTexture(pat.roughCanvas));
+    roughTex.wrapS = THREE.RepeatWrapping;
+    roughTex.wrapT = THREE.RepeatWrapping;
+    roughTex.repeat.set(repX, repY);
     roughTex.anisotropy = 4;
 
     const nScale = pat.matProps.normalScale ?? 0.45;
-    return new THREE.MeshStandardMaterial({
+    const mat = _tagSharedGpu(new THREE.MeshStandardMaterial({
       map: mapTex,
       normalMap: normTex,
       normalScale: new THREE.Vector2(nScale, nScale),
@@ -325,7 +406,18 @@ export class FloorMaterialSystem {
       envMapIntensity: pat.matProps.envMapIntensity ?? 0.78,
       emissive: isSelected ? new THREE.Color('#0284c7') : new THREE.Color(0x000000),
       emissiveIntensity: isSelected ? 0.35 : 0
-    });
+    }));
+
+    while (this.slabMatCache.size >= this.maxCacheEntries) {
+      const oldestKey = this.slabMatCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const evicted = this.slabMatCache.get(oldestKey);
+      this.slabMatCache.delete(oldestKey);
+      this._disposeSlabCacheEntry(evicted);
+    }
+
+    this.slabMatCache.set(cacheKey, { material: mat, mapTex, normTex, roughTex });
+    return mat;
   }
 
   /**
@@ -412,11 +504,7 @@ export class FloorMaterialSystem {
       group.add(mesh);
     } else {
       const topMat = this.createSlabMaterial(slab, isSelected, false);
-      const sideMat = new THREE.MeshStandardMaterial({
-        color: isSelected ? '#0369a1' : '#182232',
-        roughness: 0.72,
-        metalness: 0.12
-      });
+      const sideMat = this._getSideMaterial(isSelected);
       const geo = new THREE.BoxGeometry(sw, thickM, sd);
       const mesh = new THREE.Mesh(geo, [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]);
       mesh.position.set((slab.x + slab.w * 0.5) * MM, yTopM - thickM * 0.5, (slab.y + slab.d * 0.5) * MM);

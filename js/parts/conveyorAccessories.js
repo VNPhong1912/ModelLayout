@@ -355,12 +355,25 @@ function accessoryMaterials(THREE) {
     ionizerBody: std('#eef2f6', 0.14, 0.36, pbr.powderRoughMap ? { roughnessMap: pbr.powderRoughMap } : {}),
     cable: std('#111827', 0.1, 0.6),
     sensorBody: std('#1e293b', 0.2, 0.4),
-    sensorBeam: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.45 })
+    sensorBeam: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.45 }),
+    trigBeam: new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.45 }),
+    hitInvisible: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.001, depthWrite: false }),
+    miniIonLed: std('#22c55e', 0.0, 0.25, { emissive: new THREE.Color('#16a34a'), emissiveIntensity: 1.4 }),
+    ribbonGreen: std('#22c55e', 0.0, 0.65),
+    endSensorLedBase: std('#22c55e', 0.0, 0.25, { emissive: new THREE.Color('#16a34a'), emissiveIntensity: 1.4 }),
+    startBtnBase: std('#22c55e', 0.0, 0.25, { emissive: new THREE.Color('#15803d'), emissiveIntensity: 1.35 }),
+    stopLedBase: std('#ef4444', 0.0, 0.28, { emissive: new THREE.Color('#b91c1c'), emissiveIntensity: 1.3 }),
+    trigLedBase: std('#06b6d4', 0.0, 0.25, { emissive: new THREE.Color('#0e7490'), emissiveIntensity: 1.4 })
   };
+  const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
   for (const [k, mat] of Object.entries(_accMats)) {
     if (k === 'THREE' || !mat) continue;
-    mat.userData = mat.userData || {};
-    mat.userData._sharedCached = true;
+    mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+    for (const tk of texKeys) {
+      if (mat[tk]) {
+        mat[tk].userData = { ...(mat[tk].userData || {}), _sharedCached: true };
+      }
+    }
   }
   return _accMats;
 }
@@ -464,12 +477,8 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       addBox(0.014, 0.052, 0.008, sx, drumY + 0.042, s * (outer - 0.004), mats.stainless);
       addBox(0.026, 0.028, 0.024, sx, sy, sz, am.sensorBody);
     }
-    const ledMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#22c55e'),
-      emissive: new THREE.Color('#16a34a'),
-      emissiveIntensity: 1.4,
-      roughness: 0.25
-    });
+    const ledMat = am.endSensorLedBase.clone();
+    ledMat.userData = { ...(ledMat.userData || {}), _sharedCached: false };
     const led = addBox(0.014, 0.014, 0.014, sx, sy + 0.019, -(outer - 0.012), ledMat);
     led.name = 'end_sensor_led';
     const beam = addBox(0.003, 0.003, (outer - 0.024) * 2, sx, sy, 0, am.sensorBeam);
@@ -479,26 +488,11 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   // ---------------- CẢM BIẾN & NÚT ẤN START TRƯỢT TỰ DO DỌC RAY BĂNG TẢI ----------------
   const railDevs = normalizeRailDevices(acc.railDevices);
   if (railDevs.length) {
-    const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.001, depthWrite: false });
-    const startBtnMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#22c55e'),
-      emissive: new THREE.Color('#15803d'),
-      emissiveIntensity: 1.35,
-      roughness: 0.25
-    });
-    const stopLedMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#ef4444'),
-      emissive: new THREE.Color('#b91c1c'),
-      emissiveIntensity: 1.3,
-      roughness: 0.28
-    });
-    const trigLedMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#06b6d4'),
-      emissive: new THREE.Color('#0e7490'),
-      emissiveIntensity: 1.4,
-      roughness: 0.25
-    });
-    const trigBeamMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.45 });
+    const hitMat = am.hitInvisible;
+    const startBtnMat = am.startBtnBase;
+    const stopLedMat = am.stopLedBase;
+    const trigLedMat = am.trigLedBase;
+    const trigBeamMat = am.trigBeam;
 
     const tagRailMesh = (mesh, dev) => {
       if (!mesh) return mesh;
@@ -518,7 +512,9 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
         // Hộp nút ấn START công nghiệp trượt trên ray (vỏ vàng an toàn + nút bấm xanh lá phát sáng!)
         tagRailMesh(addBox(0.064, 0.048, 0.056, dx, H - 0.015, zSide, mats.safetyYellow), dev);
         tagRailMesh(addBox(0.022, 0.028, 0.044, dx, H - 0.025, sideSign * (outer + 0.008), mats.aluminum), dev);
-        const cap = addBox(0.036, 0.020, 0.036, dx, H + 0.019, zSide, startBtnMat.clone());
+        const capMat = startBtnMat.clone();
+        capMat.userData = { ...(capMat.userData || {}), _sharedCached: false };
+        const cap = addBox(0.036, 0.020, 0.036, dx, H + 0.019, zSide, capMat);
         cap.name = `rail_dev_led_${dev.id}`;
         tagRailMesh(cap, dev);
         // Vùng kéo trượt lớn dễ nắm chuột trên 3D
@@ -533,7 +529,9 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
           tagRailMesh(addBox(0.016, 0.056, 0.010, dx, drumY + 0.044, s * (outer - 0.004), mats.stainless), dev);
           tagRailMesh(addBox(0.030, 0.032, 0.028, dx, sy, s * (outer - 0.012), am.sensorBody), dev);
         }
-        const led = addBox(0.018, 0.018, 0.018, dx, sy + 0.022, sideSign * (outer - 0.012), (isTrig ? trigLedMat : stopLedMat).clone());
+        const ledDevMat = (isTrig ? trigLedMat : stopLedMat).clone();
+        ledDevMat.userData = { ...(ledDevMat.userData || {}), _sharedCached: false };
+        const led = addBox(0.018, 0.018, 0.018, dx, sy + 0.022, sideSign * (outer - 0.012), ledDevMat);
         led.name = `rail_dev_led_${dev.id}`;
         tagRailMesh(led, dev);
         const bMesh = addBox(0.004, 0.004, (outer - 0.024) * 2, dx, sy, 0, isTrig ? trigBeamMat : am.sensorBeam);
@@ -549,15 +547,9 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   // ---------------- PHỤ KIỆN TRẠM ĐƠN LẺ KÉO TRƯỢT DỌC CHUYỀN (KHÔNG SINH HÀNG LOẠT!) ----------------
   // Bao gồm: Khay liệu (tray), Quạt Ion nhỏ (ionizer_mini), Máy bắt vít (screw), Hộp ESD (esd_bin), Quạt Ion dài (ionizer_bar)
   const mountedList = normalizeMountedItems(acc.mountedItems, acc);
-  const hitMatMounted = mountedList.length
-    ? new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.001, depthWrite: false })
-    : null;
-  const miniIonLedMat = mountedList.some(m => m.kind === 'ionizer_mini' || m.kind === 'ionizer_bar')
-    ? new THREE.MeshStandardMaterial({ color: new THREE.Color('#22c55e'), emissive: new THREE.Color('#16a34a'), emissiveIntensity: 1.4, roughness: 0.25 })
-    : null;
-  const ribbonGreenMat = mountedList.some(m => m.kind === 'ionizer_bar')
-    ? new THREE.MeshStandardMaterial({ color: new THREE.Color('#22c55e'), roughness: 0.65 })
-    : null;
+  const hitMatMounted = am.hitInvisible;
+  const miniIonLedMat = am.miniIonLed;
+  const ribbonGreenMat = am.ribbonGreen;
 
   const tagMountedMesh = (mesh, item) => {
     if (!mesh) return mesh;
@@ -691,8 +683,11 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
         root.add(cap);
 
         const gMat = am.andonGreen.clone();
+        gMat.userData = { ...(gMat.userData || {}), _sharedCached: false };
         const aMat = am.andonAmber.clone();
+        aMat.userData = { ...(aMat.userData || {}), _sharedCached: false };
         const rMat = am.andonRed.clone();
+        rMat.userData = { ...(rMat.userData || {}), _sharedCached: false };
         const gTier = new THREE.Mesh(geos.unitCylX, gMat);
         gTier.name = 'andon_green';
         gTier.scale.set(0.026, 0.032, 0.026);
@@ -712,6 +707,9 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 
         const halo = createGlowHaloSprite(THREE, '#22c55e', 0.24, 0.42);
         halo.name = 'andon_halo';
+        if (halo.material) {
+          halo.material.userData = { ...(halo.material.userData || {}), _sharedCached: false };
+        }
         halo.position.set(x, topY + 0.098, bz);
         root.add(halo);
       }
@@ -858,7 +856,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 let _pthFanCache = null;
 function getPthFanShared(THREE) {
   if (_pthFanCache && _pthFanCache.THREE === THREE) return _pthFanCache;
-  const mark = (o) => { o.userData = { _sharedCached: true }; return o; };
+  const mark = (o) => { o.userData = { ...(o.userData || {}), _sharedCached: true }; return o; };
   const hoodNavy = mark(new THREE.MeshStandardMaterial({ color: 0x263750, metalness: 0.28, roughness: 0.36 }));
   const shroudDark = mark(new THREE.MeshStandardMaterial({ color: 0x161a22, metalness: 0.22, roughness: 0.50 }));
   const bladeMat = mark(new THREE.MeshStandardMaterial({ color: 0x1e2430, metalness: 0.26, roughness: 0.42 }));
@@ -1051,8 +1049,8 @@ function getStandaloneGeos(THREE) {
   if (_standaloneGeos && _standaloneGeos.THREE === THREE) return _standaloneGeos;
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const unitCylX = new THREE.CylinderGeometry(1, 1, 1, 16);
-  unitBox.userData = { _sharedCached: true };
-  unitCylX.userData = { _sharedCached: true };
+  unitBox.userData = { ...(unitBox.userData || {}), _sharedCached: true };
+  unitCylX.userData = { ...(unitCylX.userData || {}), _sharedCached: true };
   _standaloneGeos = {
     THREE,
     unitBox,

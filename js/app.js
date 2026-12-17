@@ -14,8 +14,10 @@ import {
   exportProjectJson,
   exportAutoCadDxf,
   exportModel3D,
-  exportScreenshotPng
+  exportScreenshotPng,
+  parseAndValidateProjectJson
 } from './io/projectStore.js';
+import { t } from './core/i18n.js';
 
 const store = new FactoryStore();
 let toastTimer = null;
@@ -734,17 +736,15 @@ function bindStudioUI() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const obj = JSON.parse(String(reader.result));
-        if (obj && obj.parts && obj.zones) {
-          store.loadProject(obj);
-          cad2d.fitAll();
-          scene3d.frameVisibleOrSelected(false);
-          showToast(`Đã mở dự án "${obj.meta?.name || file.name}"`);
-        }
-      } catch (_) {
-        showToast('File JSON không hợp lệ!');
+      const parsed = parseAndValidateProjectJson(String(reader.result || ''));
+      if (!parsed.ok || !parsed.project) {
+        showToast(parsed.error || t('proj_invalid_json'));
+        return;
       }
+      store.loadProject(parsed.project);
+      cad2d.fitAll();
+      scene3d.frameVisibleOrSelected(false);
+      showToast(`${t('proj_loaded_json')}: "${parsed.project.meta?.name || file.name}"`);
     };
     reader.readAsText(file);
   });

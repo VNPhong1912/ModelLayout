@@ -89,7 +89,9 @@ import { FactoryScene3D } from '../view3d/scene3d.js';
 import { studioThumbRenderer, compactCatalogTitle, BATCH_OP_ASSET_ID } from '../view3d/thumbRenderer.js';
 import { ViewCube3D } from '../ui/viewCube.js';
 import { FactorySimEngine } from '../sim/simEngine.js';
-import { exportAutoCadDxf } from '../io/projectStore.js';
+import { exportAutoCadDxf, exportProjectJson, parseAndValidateProjectJson } from '../io/projectStore.js';
+import { saveCustomPartIdb } from '../io/idbAssetStore.js';
+import { CinemaRecorder } from '../io/cinemaRecorder.js';
 import { PartImportController } from '../import/importPart.js';
 import { computeSmartAlignment } from './smartAlign.js';
 import {
@@ -1841,6 +1843,7 @@ function setWorkspaceMode(ws) {
   stage.classList.remove('zen-hud');
   stopPlacing();
   clearBuildDrafts();
+  const hadSelection = Boolean(store.selectedIds.size || store.selectedSlabId || store.selectedMarkingId || store.selectedPathId);
   store.selectedIds.clear();
   store.selectedSlabId = null;
   store.selectedMarkingId = null;
@@ -1860,7 +1863,11 @@ function setWorkspaceMode(ws) {
   if (normalized === 'furnish' && simEngine.running) {
     simEngine.pause();
   }
-  store.emit('selection');
+  if (hadSelection) {
+    store.emit('selection');
+  } else {
+    updateSelToolbar();
+  }
 
   if (normalized === 'present') {
     if (buildTool) setBuildTool(null);
@@ -5329,7 +5336,12 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   dropOverlay.classList.add('hidden');
-  importer.importFile(e.dataTransfer.files[0]);
+  const file = e.dataTransfer.files[0];
+  if (file && /\.(factory\.)?json$/i.test(file.name)) {
+    openProjectJsonFile(file);
+    return;
+  }
+  importer.importFile(file);
 });
 
 // ==================== CHUỘT TRÊN KHUNG 3D ====================
@@ -6757,6 +6769,22 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); store.undo(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); store.redo(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); copySelected(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'c') {
+    if (store.copySelectionToClipboard() > 0) {
+      e.preventDefault();
+      toast(t('clipboard_copied'));
+    }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && k === 'v') {
+    const pasted = store.pasteClipboardToActiveLevel();
+    if (pasted.length > 0) {
+      e.preventDefault();
+      toast(t('clipboard_pasted'));
+      updateSelToolbar();
+    }
+    return;
+  }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && k === 'i') {
     e.preventDefault();
     toggleLineResourceBoard();
@@ -6927,6 +6955,7 @@ function closeAllMenus() {
   langMenuPop?.classList.add('hidden');
   document.getElementById('cpLineSelectPop')?.classList.add('hidden');
   document.getElementById('presLinePop')?.classList.add('hidden');
+  document.getElementById('cinemaRecordPop')?.classList.add('hidden');
   document.getElementById('btnLangToggle')?.classList.remove('active');
   document.getElementById('btnSimLineFilter')?.classList.remove('open');
 }
@@ -8156,6 +8185,46 @@ document.getElementById('btnNameEdit').addEventListener('click', () => {
   const name = prompt('Tên dự án:', store.factory.meta.name);
   if (name && name.trim()) { store.factory.meta.name = name.trim(); store.emit('change'); }
 });
+function openProjectJsonFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const parsed = parseAndValidateProjectJson(String(reader.result || ''));
+    if (!parsed.ok || !parsed.project) {
+      toast(parsed.error || t('proj_invalid_json'));
+      return;
+    }
+    store.loadProject(parsed.project);
+    simEngine.setActiveLines('ALL');
+    simEngine.reset();
+    refreshSimLineOptions();
+    syncGroundPlaneToActiveLevel();
+    scene3d.frameVisibleOrSelected(false, false);
+    toast(`${t('proj_loaded_json')}: "${parsed.project.meta?.name || file.name}"`);
+  };
+  reader.readAsText(file);
+}
+
+document.getElementById('btnSaveProjectJson')?.addEventListener('click', () => {
+  closeAllMenus();
+  exportProjectJson(store);
+  toast(t('proj_save_json'));
+});
+document.getElementById('btnOpenProjectJson')?.addEventListener('click', () => {
+  closeAllMenus();
+  document.getElementById('inpProjectJsonFile')?.click();
+});
+document.getElementById('inpProjectJsonFile')?.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) openProjectJsonFile(file);
+  e.target.value = '';
+});
+document.getElementById('btnMenuRecord')?.addEventListener('click', () => {
+  closeAllMenus();
+  if (workspaceMode !== 'present') setWorkspaceMode('present');
+  document.getElementById('cinemaRecordPop')?.classList.remove('hidden');
+});
+
 document.getElementById('btnExport').addEventListener('click', () => {
   closeAllMenus();
   exportAutoCadDxf(store, 'all');
@@ -10452,14 +10521,28 @@ document.getElementById('btnSaveAccPreset').addEventListener('click', async () =
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ part: partPayload, thumbBase64 })
     });
+    const ctype = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+    if (!resp.ok || !ctype.includes('application/json')) {
+      throw new Error('Static server or HTTP error');
+    }
     const res = await resp.json();
-    if (!resp.ok || !res.ok) throw new Error(res.error || 'Server error');
+    if (!res.ok) throw new Error(res.error || 'Server error');
     await loadLibrary(store);
     activeTab = 'all';
     renderTray();
     toast(`Đã lưu mẫu "${res.part.name}" vào Thư viện mẫu (giữ nguyên toàn bộ phụ kiện)`);
   } catch (_) {
-    // Dự phòng nếu chạy tĩnh không có server.py
+    // Web tĩnh / GitHub Pages: lưu bền vững vào IndexedDB kèm fallback customCatalog nếu IDB lỗi
+    try {
+      const idbRes = await saveCustomPartIdb(partPayload, null, thumbBase64);
+      if (idbRes?.ok) {
+        await loadLibrary(store);
+        activeTab = 'all';
+        renderTray();
+        toast(`${t('imp_saved_idb')}: "${partPayload.name}"`);
+        return;
+      }
+    } catch (__) {}
     const tpl = {
       tplId: uid('conv-preset'),
       moduleId: 'belt_conveyor_1m',
@@ -10591,6 +10674,107 @@ const presState = {
   chromeIdle: false,
   hoveringChrome: false
 };
+
+let cinemaRecorder = null;
+let cinemaHudTimerId = null;
+
+function formatRecClock(secFloat) {
+  const tot = Math.max(0, Math.floor(Number(secFloat) || 0));
+  const m = Math.floor(tot / 60);
+  const s = tot % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function syncCinemaRecorderUI(stInfo = null) {
+  const info = stInfo || cinemaRecorder?.getState?.() || { state: 'idle', config: { resolution: '1080p', fps: 60 }, elapsedSec: 0 };
+  const active = info.state === 'recording' || info.state === 'paused';
+  const hud = document.getElementById('cinemaRecHud');
+  const btnPresRec = document.getElementById('btnPresRecord');
+  if (btnPresRec) btnPresRec.classList.toggle('is-recording', active);
+  if (!hud) return;
+
+  hud.classList.toggle('hidden', !active);
+  hud.classList.toggle('paused', info.state === 'paused');
+
+  const lblState = document.getElementById('lblRecStateText');
+  if (lblState) lblState.textContent = info.state === 'paused' ? t('rec_paused') : t('rec_recording');
+
+  const lblTimer = document.getElementById('lblRecTimer');
+  if (lblTimer) lblTimer.textContent = formatRecClock(info.elapsedSec);
+
+  const lblMeta = document.getElementById('lblRecMeta');
+  if (lblMeta) {
+    const resTag = info.resolution?.height >= 1400 ? '1440p' : (info.resolution?.height >= 1000 ? '1080p' : `${info.resolution?.width || ''}×${info.resolution?.height || ''}`);
+    const fmtTag = (info.activeFormat || info.config?.formatPref || 'auto').toUpperCase();
+    lblMeta.textContent = `${resTag} · ${info.fps || 60}fps · ${fmtTag}`;
+  }
+
+  const btnPause = document.getElementById('btnRecPauseResume');
+  if (btnPause) {
+    const isPaused = info.state === 'paused';
+    btnPause.textContent = isPaused ? '▶' : '⏸';
+    btnPause.title = isPaused ? t('rec_resume') : t('rec_pause');
+  }
+
+  if (active && !cinemaHudTimerId) {
+    cinemaHudTimerId = setInterval(() => {
+      if (!cinemaRecorder) return;
+      const cur = cinemaRecorder.getState();
+      const tEl = document.getElementById('lblRecTimer');
+      if (tEl) tEl.textContent = formatRecClock(cur.elapsedSec);
+      if (cur.state !== 'recording' && cur.state !== 'paused') {
+        clearInterval(cinemaHudTimerId);
+        cinemaHudTimerId = null;
+      }
+    }, 250);
+  } else if (!active && cinemaHudTimerId) {
+    clearInterval(cinemaHudTimerId);
+    cinemaHudTimerId = null;
+  }
+}
+
+cinemaRecorder = new CinemaRecorder({
+  canvas,
+  renderNow: () => scene3d.renderNowForRecorder?.(),
+  getViewportSize: () => {
+    const rect = canvas.getBoundingClientRect();
+    return { width: rect.width || window.innerWidth, height: rect.height || window.innerHeight };
+  },
+  onLockResolution: (w, h) => scene3d.lockRecordingResolution?.(w, h),
+  onUnlockResolution: () => scene3d.unlockRecordingResolution?.(),
+  getPresentationState: () => ({
+    mode: workspaceMode,
+    camMode: presState.camMode,
+    trackIdx: presState.trackIdx,
+    trackKey: presState.tracks[presState.trackIdx]?.key || 'ALL',
+    tracksCount: presState.tracks.length
+  }),
+  getHudStats: () => {
+    const m = simEngine.getMetrics();
+    const cur = presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory') };
+    const rep = m.report || {};
+    const scopedSum = (cur.key !== 'ALL' && rep.byLine?.[cur.key]?.summary)
+      ? rep.byLine[cur.key].summary
+      : (rep.summary || {});
+    const outTot = Number(scopedSum.outputTotal || 0);
+    const ngTot = Number(scopedSum.ngTotal || 0);
+    const liveUph = Number(scopedSum.throughputPerHour || 0);
+    const simSec = Number(m.simTime || 0);
+    const actualCt = outTot >= 2 && simSec > 0.5 ? (simSec / outTot) : 0;
+    const testedTot = outTot + ngTot;
+    return {
+      running: Boolean(m.running),
+      lineName: cur.label || t('all_factory'),
+      simTime: simSec,
+      outputTotal: outTot,
+      uph: liveUph > 0 ? liveUph : (presState.designTargetUph || 0),
+      ctSec: actualCt > 0 ? actualCt : (presState.designCtSec || 0),
+      yieldPct: testedTot > 0 ? Math.round((outTot / testedTot) * 1000) / 10 : 100
+    };
+  },
+  onStateChange: (info) => syncCinemaRecorderUI(info),
+  onAutoStop: () => toast(t('rec_saved_file'))
+});
 
 function invalidatePresentationCache() {
   presState.cachedTrackKey = null;
@@ -11286,7 +11470,24 @@ function tickPresentationCamera(rawDt, now) {
       return;
     }
 
-    presState.tourElapsed = (presState.tourElapsed + dt) % totalDur;
+    const nextElapsed = presState.tourElapsed + dt;
+    if (nextElapsed >= totalDur) {
+      presState.tourElapsed = nextElapsed % totalDur;
+      const curTr = presState.tracks[presState.trackIdx];
+      const lineTracksCount = Math.max(1, presState.tracks.filter(tr => tr.key !== 'ALL').length || presState.tracks.length);
+      const autoStopped = cinemaRecorder?.notifyTourCycleComplete?.({
+        trackKey: curTr?.key,
+        trackIdx: presState.trackIdx,
+        tracksCount: presState.tracks.length,
+        lineTracksCount
+      });
+      if (!autoStopped && cinemaRecorder?.getState?.().state === 'recording' && cinemaRecorder?.getState?.().config?.scope === 'all_lines_tour' && presState.tracks.length > 1) {
+        stepPresentationTrack(1);
+        return;
+      }
+    } else {
+      presState.tourElapsed = nextElapsed;
+    }
     let acc = 0;
     let sIdx = 0;
     let localT = 0;
@@ -11456,6 +11657,10 @@ function enterPresentationMode() {
 }
 
 function exitPresentationMode() {
+  const recSt = cinemaRecorder?.getState?.()?.state;
+  if (recSt === 'recording' || recSt === 'paused') {
+    void cinemaRecorder.stop('exit_present');
+  }
   stopPresentationAnimLoop();
   clearPresentationIdleTimer();
   exitFpsWalkMode();
@@ -11627,6 +11832,49 @@ document.getElementById('btnPresFullscreen')?.addEventListener('click', () => {
     document.exitFullscreen?.().catch?.(() => {});
   }
 });
+document.getElementById('btnPresRecord')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById('cinemaRecordPop');
+  if (!pop) return;
+  const willOpen = pop.classList.contains('hidden');
+  document.getElementById('presLinePop')?.classList.add('hidden');
+  pop.classList.toggle('hidden', !willOpen);
+});
+document.getElementById('cinemaRecordPop')?.addEventListener('click', (e) => e.stopPropagation());
+document.getElementById('btnRecStartNow')?.addEventListener('click', async () => {
+  if (!cinemaRecorder) return;
+  const caps = CinemaRecorder.detectCapabilities();
+  if (!caps.supported) {
+    toast(t('rec_unsupported'));
+    return;
+  }
+  const resolution = document.getElementById('selRecRes')?.value || '1080p';
+  const fps = Number(document.getElementById('selRecFps')?.value || 60);
+  const formatPref = document.getElementById('selRecFormat')?.value || 'auto';
+  const scope = document.getElementById('selRecScope')?.value || 'free';
+  const overlayKpi = Boolean(document.getElementById('chkRecOverlayKpi')?.checked);
+
+  document.getElementById('cinemaRecordPop')?.classList.add('hidden');
+  if (workspaceMode !== 'present') setWorkspaceMode('present');
+  if ((scope === 'single_tour' || scope === 'all_lines_tour') && presState.camMode !== 'tour') {
+    setPresentationCamMode('tour', true);
+  }
+  if (!simEngine.running) simEngine.play();
+
+  const res = await cinemaRecorder.start({ resolution, fps, formatPref, scope, overlayKpi });
+  if (!res?.ok) {
+    toast(res?.reason === 'unsupported' ? t('rec_unsupported') : `${t('rec_error')}: ${res?.error || res?.reason || ''}`);
+  }
+});
+document.getElementById('btnRecPauseResume')?.addEventListener('click', () => {
+  const stNow = cinemaRecorder?.getState?.()?.state;
+  if (stNow === 'recording') cinemaRecorder.pause();
+  else if (stNow === 'paused') void cinemaRecorder.resume();
+});
+document.getElementById('btnRecStopNow')?.addEventListener('click', async () => {
+  const out = await cinemaRecorder?.stop?.('manual');
+  if (out?.ok) toast(t('rec_saved_file'));
+});
 document.getElementById('btnPresExit')?.addEventListener('click', () => {
   setWorkspaceMode('furnish');
 });
@@ -11679,18 +11927,26 @@ renderViewChips();
 refreshSimLineOptions();
 requestAnimationFrame(updateModeSliderThumb);
 loadLibrary(store);
-const _hadSavedProject = (() => {
-  try { return Boolean(localStorage.getItem('web_factory_cad_project_v1')); } catch (_) { return false; }
-})();
 const _wantShowcase = (() => {
   try { return new URLSearchParams(window.location.search).get('showcase') === '1'; } catch (_) { return false; }
 })();
-loadAssetContracts(store).then((assets) => {
-  if ((_wantShowcase || !_hadSavedProject) && assets && assets.length) {
+Promise.all([
+  loadAssetContracts(store),
+  !_wantShowcase ? store.restoreAutosaveFromIdb() : Promise.resolve(false)
+]).then(([assets, restoredIdb]) => {
+  const hasSavedProject = store.hasLocalStorageProject() || Boolean(restoredIdb);
+  if ((_wantShowcase || !hasSavedProject) && assets && assets.length) {
     store.newProjectFromTemplate('smart-factory-showcase');
     simEngine.setActiveLines('ALL');
     simEngine.reset();
     syncGroundPlaneToActiveLevel();
     scene3d.frameVisibleOrSelected(false, false);
+  } else if (restoredIdb) {
+    simEngine.setActiveLines('ALL');
+    simEngine.reset();
+    refreshSimLineOptions();
+    syncGroundPlaneToActiveLevel();
+    scene3d.frameVisibleOrSelected(false, false);
+    toast(t('proj_autosaved_restored'));
   }
 });
