@@ -363,7 +363,7 @@ export class FactoryStore {
     this.floorPickerOpen = false;
     this._explodedLevels = false;
     this.explodeProgress = 0;
-    this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'cutaway' : 'cutaway';
+    this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'all' : 'cutaway';
     this.undoStack = [];
     this.redoStack = [];
     this._reconcileTransientSpatialState();
@@ -1744,6 +1744,11 @@ export class FactoryStore {
   resolveWorkshopIdForSlab(slab) {
     if (!slab) return null;
     return slab.workshopId || slab.id;
+  }
+
+  resolveWorkshopIdForPart(part) {
+    if (!part) return null;
+    return this.resolveWorkshopIdForPoint(part.levelId || 'lv-1', part.x, part.y);
   }
 
   resolveWorkshopIdForPoint(levelId, xMm, yMm) {

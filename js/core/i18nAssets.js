@@ -167,50 +167,15 @@ export const TPL_NAMES_I18N = {
 };
 
 export const PROJECT_TPL_I18N = {
-  'smart-factory-showcase': {
-    vi: { name: 'Xưởng Thông Minh 3 Chuyền (Full Tính Năng)', desc: 'Xưởng 38×24m: SMT Hồi Jig ngang 4 góc 90° + AOI Inline · Lắp ráp 2 Luồng Input + Đa Jig + Nút START trượt + Test 2 khuôn + OP Pallet Packing · Đội xe 5S Đa chuyền' },
-    zh: { name: '三线智能工厂（全功能示范）', desc: '38×24m 车间：SMT 四角 90° 水平回流 + 在线 AOI · 装配双上料流 + 多治具 + 滑动 START 按钮 + 双机测试 + 码垛 OP · 跨线 5S 车队' },
-    en: { name: '3-Line Smart Factory Showcase (Full Features)', desc: '38×24m plant: SMT 4-corner 90° Jig Return + Inline AOI · Dual-Stream Assembly + Multi-Jig + Sliding START + Dual Test + Pallet Packing · Multi-Line 5S Fleet' }
-  },
-  'sim-demo-line': {
-    vi: { name: 'Chuyền Mẫu Chuẩn + Mô phỏng', desc: 'Chuyền khép kín 10 nhóm Asset Contract (FlowRack → Băng tải → Bàn → Stopper → Máy Test → Cua 90° → Lifter + AGV)' },
-    zh: { name: '标准示范产线 + 仿真', desc: '全流程 10 类标准资产闭环产线（流利架 → 输送线 → 工位 → 阻挡器 → 测试机 → 90° 转弯 → 升降机 + AGV）' },
-    en: { name: 'Standard Simulation Demo Line', desc: 'Closed-loop 10-group line (Flow Rack → Belt → Station → Stopper → Tester → 90° Curve → Lifter + AGV)' }
+  'ems-3floor-megafactory': {
+    vi: { name: 'Nhà Máy Điện Tử 3 Tầng (10 Chuyền SMT)', desc: 'Tầng 3: 10 chuyền SMT hồi Jig ngang 90° · Tầng 2: 5 đại chuyền PTH → Hàn sóng → AS → Điểm keo → Test 2 máy → Đóng gói Carton/Pallet · Tầng 1: Kho kệ Selective & 4 cửa Dock' },
+    zh: { name: '三层电子智造工厂（10条SMT产线）', desc: '三层：10条SMT四角90°回流产线 · 二层：5条PTH波峰焊→装配→双道点胶→双机测试→装箱码垛综合线 · 一层：立体货架仓库与4出货月台' },
+    en: { name: '3-Floor Electronics Megafactory (10 SMT Lines)', desc: 'F3: 10 closed-loop 90° SMT lines · F2: 5 balanced PTH → Wave Solder → AS → Glue → Dual Test → Carton/Pallet lines · F1: Selective Rack Warehouse & 4 Shipping Docks' }
   },
   'custom-free': {
     vi: { name: 'Tự xây mặt bằng từ số 0', desc: 'Đất trống hoàn toàn — tự kéo vẽ sàn gạch/epoxy/tôn nhám, xây tường, thêm tầng' },
     zh: { name: '从零自建场地布局', desc: '全空白网格 — 自由绘制地砖/防静电环氧/防滑金属地面、围墙与多层结构' },
     en: { name: 'Blank Floorplan from Scratch', desc: 'Empty canvas — draw tile/ESD epoxy/metal slabs, walls, 5S zones, and multiple floors freely' }
-  },
-  'factory-sample': {
-    vi: { name: 'Nhà máy mẫu (3 khu)', desc: 'Sàn Epoxy ESD + Gạch 60×60 + Bê tông, chuyền 96 m' },
-    zh: { name: '大型工厂样板（三分区）', desc: 'ESD 防静电环氧 + 60×60 地砖 + 混凝土，96 米主产线' },
-    en: { name: '3-Zone Sample Factory', desc: 'ESD Epoxy + 60×60 Tile + Concrete slabs with 96 m production line' }
-  },
-  'factory': {
-    vi: { name: 'Khung Xưởng Epoxy ESD', desc: '48 × 24 m, sàn Epoxy tĩnh điện xanh' },
-    zh: { name: 'ESD 环氧标准厂房框架', desc: '48 × 24 m，绿色防静电环氧地坪' },
-    en: { name: 'ESD Epoxy Factory Shell', desc: '48 × 24 m cleanroom green ESD epoxy floor' }
-  },
-  'office': {
-    vi: { name: 'Văn phòng Gạch 60×60', desc: '24 × 15 m, sàn gạch men 600×600 mm' },
-    zh: { name: '60×60 地砖办公区', desc: '24 × 15 m，600×600 mm 标准地砖' },
-    en: { name: '60×60 Tile Office Layout', desc: '24 × 15 m ceramic tile floor (600×600 mm)' }
-  },
-  'mezzanine': {
-    vi: { name: 'Xưởng 2 Tầng + Cầu thang', desc: '30 × 18 m, có sẵn Tầng 2 sàn Tôn nhám chống trượt + Cầu thang' },
-    zh: { name: '双层夹层厂房 + 楼梯', desc: '30 × 18 m，预设防滑钢板二层夹层与钢楼梯' },
-    en: { name: '2-Floor Mezzanine Factory', desc: '30 × 18 m with checker-metal mezzanine floor and steel stairs' }
-  },
-  'apartment': {
-    vi: { name: 'Căn hộ / Nhà ở', desc: '12 × 9 m, sàn gạch 80×80 hoặc sàn gỗ' },
-    zh: { name: '公寓 / 室内空间', desc: '12 × 9 m，木地板或 80×80 地砖' },
-    en: { name: 'Interior / Room Space', desc: '12 × 9 m hardwood or tile flooring' }
-  },
-  'retail': {
-    vi: { name: 'Cửa hàng / Showroom', desc: '20 × 14 m, sàn gạch lớn 800×800 mm' },
-    zh: { name: '展厅 / 商业门店', desc: '20 × 14 m，800×800 mm 大尺寸地砖' },
-    en: { name: 'Showroom / Retail Floor', desc: '20 × 14 m large 800×800 mm floor tiles' }
   }
 };
 

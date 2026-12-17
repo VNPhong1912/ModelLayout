@@ -85,9 +85,19 @@ export function splitLabelList(raw = '') {
 export function parseLineZoneTag(rawLabel = '') {
   const raw = String(rawLabel || '').trim();
   if (!raw) return null;
-  const dashIdx = raw.indexOf('-');
-  const lineCode = (dashIdx >= 0 ? raw.slice(0, dashIdx) : raw).trim();
-  const segmentNote = (dashIdx >= 0 ? raw.slice(dashIdx + 1) : '').trim();
+  // Giữ nguyên số thứ tự chuyền cho mã dạng chữ-số (VD: SMT-01..SMT-10, ASM-01..ASM-05, SMT-01-IN),
+  // đồng thời giữ nguyên quy tắc tách đoạn cho mã đã có số từ gốc (VD: L1-ASM -> lineCode='L1', segmentNote='ASM')
+  const numberedLine = raw.match(/^([A-Za-zÀ-ỹ]+-\d+)(?:-(.+))?$/);
+  let lineCode;
+  let segmentNote;
+  if (numberedLine) {
+    lineCode = numberedLine[1].trim();
+    segmentNote = (numberedLine[2] || '').trim();
+  } else {
+    const dashIdx = raw.indexOf('-');
+    lineCode = (dashIdx >= 0 ? raw.slice(0, dashIdx) : raw).trim();
+    segmentNote = (dashIdx >= 0 ? raw.slice(dashIdx + 1) : '').trim();
+  }
   const lineKey = normalizeLabelKey(lineCode);
   if (!lineKey) return null;
   return {
@@ -1682,9 +1692,11 @@ export function computeLineBalanceData(parts = [], floorMarkings = [], scopeKey 
       machineParts.push(p);
       if (isFlexibleMachinePart(p) || isCycleTimeControllablePart(p)) {
         const testLike = isTestLikeMachinePart(p);
+        const mMode = p.machineMode || 'inline';
+        const defaultHandling = mMode === 'offline' ? 1 : 0;
         const baseCt = testLike
-          ? Math.max(0.2, Number(p.testTimeSec ?? p.cycleTimeSec ?? 3) + Number(p.handlingTimeSec ?? 1))
-          : Math.max(0.2, Number(p.cycleTimeSec ?? 4));
+          ? Math.max(0.2, Number(p.testTimeSec ?? p.cycleTimeSec ?? 3) + Number(p.handlingTimeSec ?? defaultHandling))
+          : Math.max(0.2, Number(p.cycleTimeSec ?? p.testTimeSec ?? 4));
         const effPct = Math.max(10, Math.min(200, Number(p.efficiencyPct ?? 100)));
         const failPct = Math.max(0, Math.min(100, Number(p.failRatePct ?? 0)));
         const effCt = Math.round((baseCt * 100 / effPct) * 100) / 100;
@@ -1700,7 +1712,7 @@ export function computeLineBalanceData(parts = [], floorMarkings = [], scopeKey 
           effPct,
           failPct,
           manualCycleTime: Boolean(p.manualCycleTime),
-          machineMode: p.machineMode || 'inline',
+          machineMode: mMode,
           lineKey: lk,
           x: Number(p.x || 0),
           y: Number(p.y || 0),
@@ -1718,6 +1730,25 @@ export function computeLineBalanceData(parts = [], floorMarkings = [], scopeKey 
   conveyorParts.sort((a, b) => ((partLineMap.get(a.id) || '').localeCompare(partLineMap.get(b.id) || '')) || (Number(a.x || 0) - Number(b.x || 0)));
   operatorParts.sort((a, b) => ((ROLE_ORDER[a.opRole || 'station'] ?? 1) - (ROLE_ORDER[b.opRole || 'station'] ?? 1)) || (Number(a.x || 0) - Number(b.x || 0)));
   machineParts.sort((a, b) => (Number(a.x || 0) - Number(b.x || 0)) || String(a.name || '').localeCompare(String(b.name || '')));
+
+  // Chia tải chu kỳ hiệu dụng cho các cụm máy Offline song song dùng chung mã trạm (VD: 2 máy Test T1 chạy song song -> C.T hiệu dụng giảm còn 1/2)
+  const parallelOfflineCounts = new Map();
+  for (const st of stations) {
+    if (st.kind === 'machine' && st.machineMode === 'offline' && st.code && st.lineKey && st.lineKey !== '__OUTSIDE__') {
+      const pKey = `${st.lineKey}::${normalizeLabelKey(st.code)}`;
+      parallelOfflineCounts.set(pKey, (parallelOfflineCounts.get(pKey) || 0) + 1);
+    }
+  }
+  for (const st of stations) {
+    if (st.kind === 'machine' && st.machineMode === 'offline' && st.code && st.lineKey && st.lineKey !== '__OUTSIDE__') {
+      const pKey = `${st.lineKey}::${normalizeLabelKey(st.code)}`;
+      const nPar = parallelOfflineCounts.get(pKey) || 1;
+      if (nPar > 1) {
+        st.parallelCount = nPar;
+        st.ctSec = Math.max(0.2, Math.round((st.ctSec / nPar) * 100) / 100);
+      }
+    }
+  }
 
   const stationCount = stations.length;
   let sumCtSec = 0;

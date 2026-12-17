@@ -24,7 +24,7 @@ const DICT = {
     // Top Dynamic Island & Project menu
     project: 'Dự án',
     new_project: 'Dự án mới',
-    smart_factory: 'Xưởng mẫu 3 chuyền',
+    smart_factory: 'Nhà máy 3 tầng (10 SMT)',
     sample_line: 'Chuyền mẫu',
     theme_toggle: 'Đổi giao diện Sáng / Tối',
     theme_cream: 'Kem sữa',
@@ -890,7 +890,7 @@ const DICT = {
     // Top Dynamic Island & Project menu
     project: '项目',
     new_project: '新建项目',
-    smart_factory: '三线智能工厂',
+    smart_factory: '三层十线智能工厂',
     sample_line: '示例产线',
     theme_toggle: '切换亮/暗主题',
     theme_cream: '奶油米白',
@@ -1756,7 +1756,7 @@ const DICT = {
     // Top Dynamic Island & Project menu
     project: 'Project',
     new_project: 'New Project',
-    smart_factory: '3-Line Smart Factory',
+    smart_factory: '3-Floor 10-SMT Factory',
     sample_line: 'Sample Line',
     theme_toggle: 'Switch Light / Dark Theme',
     theme_cream: 'Warm Cream',
@@ -2760,13 +2760,9 @@ export function localizeProjectName(rawName) {
   if (!s) return t('new_project');
   if (currentLang === 'vi') return s;
   const known = {
-    'Xưởng Thông Minh 3 Chuyền · Atelier Showcase': {
-      zh: '三线智能工厂 · 旗舰示例',
-      en: '3-Line Smart Factory · Showcase'
-    },
-    'Chuyền Chuẩn Input → A1-A3 → Test T1/T2 → Output': {
-      zh: '标准产线 Input → A1-A3 → 测试 T1/T2 → Output',
-      en: 'Standard Line Input → A1-A3 → Test T1/T2 → Output'
+    'Nhà Máy Điện Tử 3 Tầng (10 Chuyền SMT)': {
+      zh: '三层电子智造工厂（10条SMT产线）',
+      en: '3-Floor Electronics Megafactory (10 SMT Lines)'
     },
     'Dự án Tự Xây Mặt Bằng': {
       zh: '自由新建厂区布局项目',
@@ -2775,10 +2771,6 @@ export function localizeProjectName(rawName) {
     'Nhà Máy Mới': {
       zh: '新建工厂项目',
       en: 'New Factory Project'
-    },
-    'Nhà Máy Trung Tâm (3 Xưởng • Chuyền 96m)': {
-      zh: '中心制造厂 (3车间 · 96米主线)',
-      en: 'Central Plant (3 Halls · 96m Line)'
     }
   };
   if (known[s]?.[currentLang]) return known[s][currentLang];

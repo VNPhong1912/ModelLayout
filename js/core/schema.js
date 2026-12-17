@@ -1,6 +1,6 @@
 // ==========================================================================
 // Cấu trúc Dữ liệu Toàn Nhà Máy (Đơn vị chuẩn: mm)
-// Bao gồm Bộ sinh Mô hình Mẫu "Nhà Máy 3 Xưởng & Chuyền 96m"
+// Bao gồm Bộ sinh Mô hình "Nhà Máy Điện Tử 3 Tầng (10 Chuyền SMT)"
 // ==========================================================================
 import {
   buildRoutingFromOperators,
@@ -186,268 +186,6 @@ export function createBlankFactory() {
   };
 }
 
-export function createMegaSampleFactory(catalog) {
-  const byId = Object.fromEntries(catalog.map(c => [c.tplId, c]));
-  const parts = [];
-  let seq = 1;
-  const add = (tplId, ov) => {
-    const tpl = byId[tplId] || catalog[0];
-    parts.push(createPartFromTemplate(tpl, { seqNum: seq++, ...ov }));
-  };
-
-  // ========================================================================
-  // 1. HỆ CỘT THÉP CHỮ H NHÀ XƯỞNG (Bước cột 6m × 8m cho khu nhà máy 102m × 48m)
-  // ========================================================================
-  for (let gx = 0; gx <= 102000; gx += 6000) {
-    for (const gy of [0, 24000, 48000]) {
-      add('st-column-h', {
-        code: `COL-${gx / 6000 + 1}`,
-        name: `Cột thép Trục ${gx / 6000 + 1}`,
-        zoneId: gy <= 24000 ? 'zone-a' : (gx <= 54000 ? 'zone-b' : 'zone-c'),
-        lineId: 'line-struct',
-        x: gx, y: gy, rotDeg: 0
-      });
-    }
-  }
-
-  // ========================================================================
-  // 2. XƯỞNG A — CHUYỀN 01: DÂY CHUYỀN TỰ ĐỘNG DÀI 96 MÉT (0m -> 96,000mm)
-  // ========================================================================
-  // Đầu cấp phôi Pallet (0m - 5m)
-  add('lg-pallet', { zoneId: 'zone-a', lineId: 'line-01', x: 2200, y: 3800, code: 'S01-P1', name: 'S01: Pallet Phôi Đầu Vào A' });
-  add('lg-pallet', { zoneId: 'zone-a', lineId: 'line-01', x: 2200, y: 5400, code: 'S01-P2', name: 'S01: Pallet Phôi Đầu Vào B' });
-
-  // Trục băng tải xương sống chạy xuyên suốt 96m (y = 7500 mm)
-  for (let cx = 6000; cx <= 90000; cx += 6000) {
-    add('cv-belt-6m', {
-      zoneId: 'zone-a', lineId: 'line-01',
-      x: cx, y: 7500,
-      code: `CV1-${String(cx / 6000).padStart(2, '0')}`,
-      name: `Băng tải chính Chuyền 1 (${cx / 1000 - 3}m–${cx / 1000 + 3}m)`
-    });
-  }
-
-  // Cụm Máy Gia Công Định Hình đầu chuyền (6m - 18m)
-  add('mc-cnc', { zoneId: 'zone-a', lineId: 'line-01', x: 8500,  y: 4600, code: 'S02-MC1', name: 'S02: Máy Gia công CNC #1', note: 'Khí nén 0.6MPa, hút phoi' });
-  add('mc-cnc', { zoneId: 'zone-a', lineId: 'line-01', x: 14500, y: 4600, code: 'S02-MC2', name: 'S02: Máy Gia công CNC #2', note: 'Khí nén 0.6MPa' });
-  add('mc-plc-cab', { zoneId: 'zone-a', lineId: 'line-01', x: 11600, y: 4200, code: 'CAB-01', name: 'Tủ PLC Cụm Gia Công' });
-
-  // Cụm 16 Bàn Lắp Ráp dọc 2 bên băng tải (19m - 43m)
-  for (let i = 0; i < 8; i++) {
-    const wx = 20500 + i * 2800;
-    add('ws-sop-rack', {
-      zoneId: 'zone-a', lineId: 'line-01',
-      x: wx, y: 5600,
-      code: `S03-W${i + 1}A`,
-      name: `S03: Trạm Lắp cụm chính #${i + 1}A`,
-      cycle: 19 + (i % 3)
-    });
-    add('ws-single', {
-      zoneId: 'zone-a', lineId: 'line-01',
-      x: wx, y: 9300, rotDeg: 180,
-      code: `S03-W${i + 1}B`,
-      name: `S03: Trạm Lắp phụ trợ #${i + 1}B`,
-      cycle: 18
-    });
-  }
-
-  // Cụm Cell Robot Hàn / Bắn vít & Kiểm tra AOI (45m - 56m)
-  add('mc-robot-cell', { zoneId: 'zone-a', lineId: 'line-01', x: 46000, y: 4800, code: 'S04-RB1', name: 'S04: Robot Hàn Laser #1' });
-  add('mc-robot-cell', { zoneId: 'zone-a', lineId: 'line-01', x: 50500, y: 4800, code: 'S04-RB2', name: 'S04: Robot Lắp Cụm #2' });
-  add('mc-aoi',        { zoneId: 'zone-a', lineId: 'line-01', x: 54800, y: 7500, code: 'S04-AOI', name: 'S04: Cổng Camera AOI Soi Lỗi' });
-
-  // Lò sấy nhiệt hầm xuyên 9m (58m - 68m)
-  add('mc-oven-9m', { zoneId: 'zone-a', lineId: 'line-01', x: 62500, y: 7500, code: 'S05-OVN', name: 'S05: Lò Sấy Tuần Hoàn Nhiệt 9m', note: 'Nhiệt độ 140°C' });
-  add('mc-plc-cab', { zoneId: 'zone-a', lineId: 'line-01', x: 58500, y: 4800, code: 'CAB-OVN', name: 'Tủ Nguồn Lò Sấy 35kW' });
-
-  // Cụm Test Chức Năng & QC Cuối chuyền (69m - 83m)
-  for (let i = 0; i < 5; i++) {
-    add('ws-qc', {
-      zoneId: 'zone-a', lineId: 'line-01',
-      x: 70000 + i * 2800, y: 5600,
-      code: `S06-QC${i + 1}`,
-      name: `S06: Trạm Test Điện & QC #${i + 1}`
-    });
-  }
-
-  // Máy Đóng thùng & Khu Pallet cuối chuyền 96m (85m - 96m)
-  add('mc-packer', { zoneId: 'zone-a', lineId: 'line-01', x: 86500, y: 7500, code: 'S07-PK1', name: 'S07: Máy Dựng & Đóng Thùng Tự Động' });
-  add('cv-roller-2.4m', { zoneId: 'zone-a', lineId: 'line-01', x: 91500, y: 7500, code: 'CV-OUT', name: 'Băng tải con lăn ra hàng' });
-  add('lg-pallet', { zoneId: 'zone-a', lineId: 'line-01', x: 94800, y: 6500, code: 'S08-OUT1', name: 'S08: Pallet Thành Phẩm #1' });
-  add('lg-pallet', { zoneId: 'zone-a', lineId: 'line-01', x: 94800, y: 8500, code: 'S08-OUT2', name: 'S08: Pallet Thành Phẩm #2' });
-
-  // ========================================================================
-  // 3. XƯỞNG A — CHUYỀN 02: CHUYỀN LẮP RÁP MODULE PHỤ 54m (Song song ở y = 17,500mm)
-  // ========================================================================
-  for (let cx = 9000; cx <= 57000; cx += 6000) {
-    add('cv-belt-6m', {
-      zoneId: 'zone-a', lineId: 'line-02',
-      x: cx, y: 17500,
-      code: `CV2-${cx / 6000}`,
-      name: `Băng tải Chuyền 2`
-    });
-  }
-  for (let i = 0; i < 8; i++) {
-    add('ws-single', {
-      zoneId: 'zone-a', lineId: 'line-02',
-      x: 10000 + i * 5600, y: 15800,
-      code: `L2-WS${i + 1}`,
-      name: `Chuyền 2: Bàn Lắp Module #${i + 1}`
-    });
-    add('ws-qc', {
-      zoneId: 'zone-a', lineId: 'line-02',
-      x: 12800 + i * 5600, y: 19200, rotDeg: 180,
-      code: `L2-QC${i + 1}`,
-      name: `Chuyền 2: Kiểm tra Module #${i + 1}`
-    });
-  }
-
-  // ========================================================================
-  // 4. XƯỞNG B — KHU ĐÓNG GÓI & HOÀN THIỆN BAO BÌ (0..54m, y = 26..48m)
-  // ========================================================================
-  for (let cx = 9000; cx <= 45000; cx += 6000) {
-    add('cv-belt-6m', { zoneId: 'zone-b', lineId: 'line-03', x: cx, y: 36000, code: `CV3-${cx / 6000}`, name: 'Băng tải Xưởng Đóng Gói B' });
-  }
-  add('mc-packer', { zoneId: 'zone-b', lineId: 'line-03', x: 14000, y: 36000, code: 'B-PK1', name: 'Máy Đóng Gói Tốc Độ Cao #1' });
-  add('mc-packer', { zoneId: 'zone-b', lineId: 'line-03', x: 28000, y: 36000, code: 'B-PK2', name: 'Máy Quấn Màng Co & Đai Thùng #2' });
-  add('mc-aoi',    { zoneId: 'zone-b', lineId: 'line-03', x: 39000, y: 36000, code: 'B-CHK', name: 'Cân Trọng Lượng & Quét Barcode' });
-  for (let i = 0; i < 4; i++) {
-    add('ws-single', { zoneId: 'zone-b', lineId: 'line-03', x: 18000 + i * 6500, y: 33500, code: `B-WS${i + 1}`, name: `Bàn Soạn Phụ Kiện #${i + 1}` });
-  }
-
-  // ========================================================================
-  // 5. KHU KHO C — HỆ KỆ CAO TẦNG 4.2m & XE NÂNG LOGISTICS (56..102m, y = 26..48m)
-  // ========================================================================
-  for (const ry of [30500, 35500, 41500, 45000]) {
-    for (let rx = 62000; rx <= 95000; rx += 3200) {
-      add('lg-rack-3t', {
-        zoneId: 'zone-c', lineId: 'line-wh',
-        x: rx, y: ry,
-        code: `RK-${Math.round(rx / 1000)}-${Math.round(ry / 1000)}`,
-        name: 'Kệ Kho Selective 3 Tầng (Cao 4.2m)'
-      });
-    }
-  }
-  add('lg-forklift', { zoneId: 'zone-c', lineId: 'line-wh', x: 58500, y: 38500, rotDeg: 0,   code: 'FL-01', name: 'Xe Nâng Điện Reach Truck #01' });
-  add('lg-forklift', { zoneId: 'zone-c', lineId: 'line-wh', x: 76000, y: 38500, rotDeg: 180, code: 'FL-02', name: 'Xe Nâng Điện Forklift #02' });
-
-  // ========================================================================
-  // TƯỜNG BAO & HÀNH LANG AN TOÀN XE NÂNG (2.5m)
-  // ========================================================================
-  const paths = [
-    {
-      id: 'wall-outer',
-      kind: 'wall',
-      layer: '1_COLUMN_WALL',
-      zoneId: 'zone-a',
-      width: 240,
-      height: 5200,
-      points: [
-        { x: 0, y: 0 }, { x: 102000, y: 0 },
-        { x: 102000, y: 48000 }, { x: 0, y: 48000 }, { x: 0, y: 0 }
-      ]
-    },
-    {
-      id: 'wall-mid-ab',
-      kind: 'wall',
-      layer: '1_COLUMN_WALL',
-      zoneId: 'zone-a',
-      width: 200,
-      height: 3600,
-      points: [
-        { x: 0, y: 24000 }, { x: 46000, y: 24000 }
-      ]
-    },
-    {
-      id: 'walkway-main-100m',
-      kind: 'walkway',
-      layer: '2_WALKWAY',
-      zoneId: 'zone-a',
-      width: 2400,
-      height: 20,
-      points: [
-        { x: 1500, y: 12500 }, { x: 99000, y: 12500 }
-      ]
-    },
-    {
-      id: 'walkway-cross',
-      kind: 'walkway',
-      layer: '2_WALKWAY',
-      zoneId: 'zone-b',
-      width: 2600,
-      height: 20,
-      points: [
-        { x: 54000, y: 12500 }, { x: 54000, y: 46000 }
-      ]
-    }
-  ];
-
-  return {
-    version: '1.0',
-    meta: {
-      name: 'Nhà Máy Trung Tâm (3 Xưởng • Chuyền 96m)',
-      width: 102000,
-      depth: 48000,
-      gridStepX: 6000,
-      gridStepY: 8000
-    },
-    zones: [
-      { id: 'zone-a', name: 'Xưởng A — Gia công & Lắp ráp (102m×24m)', x: 0,     y: 0,     w: 102000, d: 24000, color: '#0ea5e9', visible: true },
-      { id: 'zone-b', name: 'Xưởng B — Hoàn thiện & Đóng gói (54m×24m)', x: 0,   y: 24000, w: 54000,  d: 24000, color: '#10b981', visible: true },
-      { id: 'zone-c', name: 'Khu Kho C — Kho Kệ Cao Tầng (48m×24m)',    x: 54000, y: 24000, w: 48000,  d: 24000, color: '#a855f7', visible: true }
-    ],
-    lines: [
-      { id: 'line-01',     zoneId: 'zone-a', name: 'Chuyền 01 — Tự động hóa 96m',    color: '#0ea5e9', visible: true },
-      { id: 'line-02',     zoneId: 'zone-a', name: 'Chuyền 02 — Lắp Module phụ 54m', color: '#f59e0b', visible: true },
-      { id: 'line-03',     zoneId: 'zone-b', name: 'Chuyền 03 — Đóng gói bao bì 45m',color: '#10b981', visible: true },
-      { id: 'line-wh',     zoneId: 'zone-c', name: 'Hệ Kệ Kho Selective & Xe nâng',  color: '#a855f7', visible: true },
-      { id: 'line-struct', zoneId: 'zone-a', name: 'Hệ Cột Kết Cấu Nhà Xưởng',       color: '#64748b', visible: true }
-    ],
-    parts,
-    paths,
-    floorTiles: [],
-    assemblies: [],
-    customCatalog: [],
-    bookmarks: [
-      {
-        id: 'bm-all',
-        name: '1. Toàn cảnh Nhà máy 3 Xưởng (5,000 m²)',
-        isolateTarget: null,
-        camPos: { x: 51000, y: 84000, z: 54000 },
-        camTarget: { x: 51000, y: 24000, z: 0 }
-      },
-      {
-        id: 'bm-line1',
-        name: '2. Chỉ Show: Chuyền 01 Dài 96m (X-Ray)',
-        isolateTarget: { kind: 'line', id: 'line-01' },
-        camPos: { x: 48000, y: 42000, z: 26000 },
-        camTarget: { x: 48000, y: 7500, z: 1000 }
-      },
-      {
-        id: 'bm-robot',
-        name: '3. Cận cảnh: Cụm Robot Hàn & Lò Sấy 9m',
-        isolateTarget: { kind: 'line', id: 'line-01' },
-        camPos: { x: 53000, y: 20500, z: 10500 },
-        camTarget: { x: 55000, y: 6800, z: 1200 }
-      },
-      {
-        id: 'bm-zoneb',
-        name: '4. Chỉ Show: Xưởng B Đóng Gói',
-        isolateTarget: { kind: 'zone', id: 'zone-b' },
-        camPos: { x: 27000, y: 62000, z: 22000 },
-        camTarget: { x: 27000, y: 36000, z: 1000 }
-      },
-      {
-        id: 'bm-warehouse',
-        name: '5. Chỉ Show: Kho Cao Tầng & Xe Nâng',
-        isolateTarget: { kind: 'zone', id: 'zone-c' },
-        camPos: { x: 78000, y: 65000, z: 25000 },
-        camTarget: { x: 78000, y: 37000, z: 1800 }
-      }
-    ]
-  };
-}
-
 // ==========================================================================
 // Chuẩn hóa Đa Tầng (Levels) & Phân Loại Mặt Sàn (Slabs) cho mọi dự án cũ/mới
 // ==========================================================================
@@ -462,7 +200,6 @@ export function ensureMultiFloorSchema(project) {
     ];
   }
   if (!Array.isArray(project.slabs)) {
-    // Chuyển các khu xưởng cũ thành các tấm sàn phân loại mẫu (Epoxy ESD, Gạch 60x60, Bê tông)
     const surfCycle = ['epoxy_esd', 'tile', 'concrete'];
     const colorCycle = ['#1d6b52', '#cbd5e1', '#334155'];
     project.slabs = (project.zones || []).map((z, idx) => ({
@@ -525,372 +262,536 @@ export function ensureMultiFloorSchema(project) {
 }
 
 // ==========================================================================
-// Mẫu Dự Án Mới (Ưu tiên số 1: Tự tạo mặt bằng trắng từ con số 0!)
+// Danh mục Mẫu Dự Án (2 mẫu chuẩn: Nhà máy EMS 3 Tầng 10 SMT & Tự xây từ số 0)
 // ==========================================================================
 export const PROJECT_TEMPLATES = [
-  { id: 'smart-factory-showcase', name: 'Xưởng Thông Minh 3 Chuyền (Full Tính Năng)', icon: '✨', desc: 'Xưởng 38×24m: SMT Hồi Jig ngang 4 góc 90° + AOI Inline · Lắp ráp 2 Luồng Input + Đa Jig + Nút START trượt + Test 2 khuôn + OP Pallet Packing · Đội xe 5S Đa chuyền' },
-  { id: 'sim-demo-line',  name: 'Chuyền Mẫu Chuẩn + Mô phỏng', icon: '🧪', desc: 'Chuyền khép kín 10 nhóm Asset Contract (FlowRack → Băng tải → Bàn → Stopper → Máy Test → Cua 90° → Lifter + AGV)' },
-  { id: 'custom-free',    name: 'Tự xây mặt bằng từ số 0', icon: '✏️', desc: 'Đất trống hoàn toàn — tự kéo vẽ sàn gạch/epoxy/tôn nhám, xây tường, thêm tầng' },
-  { id: 'factory-sample', name: 'Nhà máy mẫu (3 khu)',     icon: '🏭', desc: 'Sàn Epoxy ESD + Gạch 60×60 + Bê tông, chuyền 96 m' },
-  { id: 'factory',   name: 'Khung Xưởng Epoxy ESD', icon: '🏗️', desc: '48 × 24 m, sàn Epoxy tĩnh điện xanh', w: 48000, d: 24000, gx: 6000, gy: 8000, wallH: 4800, surf: 'epoxy_esd', col: '#1d6b52' },
-  { id: 'office',    name: 'Văn phòng Gạch 60×60',  icon: '💼', desc: '24 × 15 m, sàn gạch men 600×600 mm', w: 24000, d: 15000, gx: 6000, gy: 5000, wallH: 3400, surf: 'tile', col: '#dbe4ee', tw: 600, tl: 600 },
-  { id: 'mezzanine', name: 'Xưởng 2 Tầng + Cầu thang', icon: '🪜', desc: '30 × 18 m, có sẵn Tầng 2 sàn Tôn nhám chống trượt + Cầu thang', w: 30000, d: 18000, gx: 6000, gy: 6000, wallH: 3600, surf: 'epoxy_esd', col: '#1d6b52', withMezz: true },
-  { id: 'apartment', name: 'Căn hộ / Nhà ở',        icon: '🏠', desc: '12 × 9 m, sàn gạch 80×80 hoặc sàn gỗ', w: 12000, d: 9000, gx: 3000, gy: 3000, wallH: 3200, surf: 'wood', col: '#8b5a2b', tw: 200, tl: 1200 },
-  { id: 'retail',    name: 'Cửa hàng / Showroom',   icon: '🛍️', desc: '20 × 14 m, sàn gạch lớn 800×800 mm', w: 20000, d: 14000, gx: 5000, gy: 7000, wallH: 3800, surf: 'tile', col: '#e2e8f0', tw: 800, tl: 800 }
+  {
+    id: 'ems-3floor-megafactory',
+    name: 'Nhà Máy Điện Tử 3 Tầng (10 Chuyền SMT)',
+    icon: '🏭',
+    desc: 'Tầng 3: 10 chuyền SMT hồi Jig ngang 90° · Tầng 2: 5 đại chuyền PTH → Hàn sóng → AS → Điểm keo → Test 2 máy → Đóng gói Carton/Pallet · Tầng 1: Kho kệ Selective & 4 cửa Dock'
+  },
+  {
+    id: 'custom-free',
+    name: 'Tự xây mặt bằng từ số 0',
+    icon: '✏️',
+    desc: 'Đất trống hoàn toàn — tự kéo vẽ sàn gạch/epoxy/tôn nhám, xây tường, thêm tầng'
+  }
 ];
 
-export function createSimDemoProject(catalog) {
-  const byAsset = Object.fromEntries(catalog.filter(c => c.assetId).map(c => [c.assetId, c]));
-  const byTpl = Object.fromEntries(catalog.map(c => [c.tplId, c]));
-  const pick = (assetId, fallbackTpl) => byAsset[assetId] || byTpl[fallbackTpl] || catalog[0];
+// Kích thước vật lý chuẩn từ Asset Contracts (mm) để khởi tạo chính xác ngay cả khi gọi với DEFAULT_PART_CATALOG
+const FALLBACK_ASSET_SPECS = {
+  FAC_FREIGHT_ELEVATOR_01: { l: 2580, w: 2822, h: 3880, shape: 'elevator', hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  CNV_BELT_1M_01:          { l: 1000, w: 600,  h: 800,  shape: 'parametric_module', hasInOutPorts: true, layer: '3_CONVEYOR', moduleId: 'belt_conveyor_1m' },
+  MCH_STENCIL_PRINT_01:    { l: 1300, w: 1250, h: 1650, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  MCH_PICK_PLACE_01:       { l: 1800, w: 1400, h: 1620, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  MCH_REFLOW_OVEN_01:      { l: 3600, w: 1350, h: 1550, shape: 'oven',    hasInOutPorts: true,  layer: '4_MACHINE' },
+  MCH_AOI_INLINE_01:       { l: 1200, w: 1250, h: 1820, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  CNV_JIG_XFER_CROSS_01:   { l: 1200, w: 570,  h: 800,  shape: 'parametric_module', hasInOutPorts: true, layer: '3_CONVEYOR' },
+  CNV_JIG_RETURN_HORIZ_01: { l: 1490, w: 428,  h: 800,  shape: 'parametric_module', hasInOutPorts: true, layer: '3_CONVEYOR' },
+  OPR_OPERATOR_01:         { l: 508,  w: 399,  h: 1676, shape: 'operator', hasInOutPorts: false, layer: '5_WORKSTATION' },
+  OPR_OPERATOR_SEATED_01:  { l: 508,  w: 519,  h: 1336, shape: 'operator', hasInOutPorts: false, layer: '5_WORKSTATION' },
+  CNT_SMT_MAGAZINE_01:     { l: 458,  w: 401,  h: 560,  shape: 'tote',     hasInOutPorts: false, layer: '6_STORAGE' },
+  CNT_TOTE_KLT_01:         { l: 600,  w: 400,  h: 280,  shape: 'tote',     hasInOutPorts: false, layer: '6_STORAGE' },
+  CNT_PALLET_ESD_01:       { l: 1100, w: 1100, h: 140,  shape: 'pallet',   hasInOutPorts: false, layer: '6_STORAGE' },
+  CNT_PALLET_PLASTIC_01:   { l: 1200, w: 1000, h: 150,  shape: 'pallet',   hasInOutPorts: false, layer: '6_STORAGE' },
+  CNT_PALLET_WOOD_01:      { l: 1200, w: 1000, h: 150,  shape: 'pallet',   hasInOutPorts: false, layer: '6_STORAGE' },
+  CNT_CARTON_BOX_01:       { l: 506,  w: 403,  h: 360,  shape: 'carton',   hasInOutPorts: false, layer: '6_STORAGE' },
+  VEH_AGV_FORK_01:         { l: 900,  w: 1600, h: 1350, shape: 'forklift', hasInOutPorts: false, layer: '6_STORAGE' },
+  VEH_FORKLIFT_ELEC_01:    { l: 1120, w: 2240, h: 2090, shape: 'forklift', hasInOutPorts: false, layer: '6_STORAGE' },
+  VEH_REACH_TRUCK_01:      { l: 1130, w: 2229, h: 2540, shape: 'forklift', hasInOutPorts: false, layer: '6_STORAGE' },
+  STR_DRY_CABINET_01:      { l: 1190, w: 707,  h: 1844, shape: 'rack',     hasInOutPorts: false, layer: '6_STORAGE' },
+  LGC_PLC_CABINET_01:      { l: 990,  w: 674,  h: 1920, shape: 'model',    hasInOutPorts: false, layer: '4_MACHINE' },
+  LGC_ANDON_BOARD_01:      { l: 1580, w: 520,  h: 2148, shape: 'model',    hasInOutPorts: false, layer: '4_MACHINE' },
+  JIG_LIFTER_01:           { l: 1000, w: 800,  h: 850,  shape: 'model',    hasInOutPorts: true,  layer: '4_MACHINE' },
+  STN_ESD_CHAIR_01:        { l: 501,  w: 527,  h: 980,  shape: 'stool',    hasInOutPorts: false, layer: '4_MACHINE' },
+  STR_SHELF_MEDIUM_01:     { l: 2000, w: 660,  h: 1998, shape: 'rack',     hasInOutPorts: false, layer: '6_STORAGE' },
+  STR_MAT_SHELF_01:        { l: 1400, w: 620,  h: 1580, shape: 'parametric_module', hasInOutPorts: false, layer: '6_STORAGE', moduleId: 'material_shelf_rack' },
+  MCH_FLUX_SPRAY_01:       { l: 1100, w: 1050, h: 1700, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  MCH_WAVE_SOLDER_PTH_01:  { l: 2580, w: 1374, h: 1760, shape: 'oven',    hasInOutPorts: true,  layer: '4_MACHINE' },
+  CNV_PTH_CHAIN_01:        { l: 1496, w: 562,  h: 800,  shape: 'parametric_module', hasInOutPorts: true, layer: '3_CONVEYOR' },
+  CNV_JIG_RETURN_01:       { l: 1000, w: 420,  h: 250,  shape: 'parametric_module', hasInOutPorts: true, layer: '3_CONVEYOR', moduleId: 'belt_conveyor_1m' },
+  MCH_GLUE_SEMI_DUAL_01:   { l: 1116, w: 1041, h: 1461, shape: 'machine', hasInOutPorts: false, layer: '4_MACHINE' },
+  MCH_SCREW_XY_01:         { l: 1100, w: 950,  h: 1720, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  MCH_TEST_AUTO_01:        { l: 1600, w: 1200, h: 1850, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  STN_QC_MICROSCOPE_01:    { l: 1390, w: 790,  h: 1502, shape: 'workstation', hasInOutPorts: false, layer: '4_MACHINE' },
+  MCH_LASER_MARK_01:       { l: 950,  w: 950,  h: 1750, shape: 'machine', hasInOutPorts: true,  layer: '4_MACHINE' },
+  STN_PACKING_BENCH_01:    { l: 1790, w: 880,  h: 1742, shape: 'workstation', hasInOutPorts: false, layer: '4_MACHINE' },
+  STR_PALLET_RACK_01:      { l: 2740, w: 1120, h: 3782, shape: 'rack',     hasInOutPorts: false, layer: '6_STORAGE' },
+  MCH_PALLET_WRAPPER_01:   { l: 2529, w: 1580, h: 2350, shape: 'machine', hasInOutPorts: false, layer: '4_MACHINE' },
+  FAC_HIGHSPEED_DOOR_01:   { l: 3180, w: 465,  h: 3400, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  FAC_DOCK_LEVELER_01:     { l: 2800, w: 2320, h: 3180, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  LGC_AGV_CHARGER_01:      { l: 580,  w: 465,  h: 876,  shape: 'model',    hasInOutPorts: false, layer: '4_MACHINE' },
+  FAC_OFFICE_BOOTH_01:     { l: 3210, w: 2410, h: 2600, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  FAC_AIR_SHOWER_01:       { l: 1800, w: 1501, h: 2340, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  FAC_ESD_TURNSTILE_01:    { l: 1284, w: 889,  h: 1176, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  FAC_AIR_COMPRESSOR_01:   { l: 2180, w: 1060, h: 1940, shape: 'model',    hasInOutPorts: false, layer: '1_COLUMN_WALL' },
+  LGC_FIRE_STATION_01:     { l: 840,  w: 350,  h: 1448, shape: 'model',    hasInOutPorts: false, layer: '4_MACHINE' },
+  OPR_CROWD_GROUP_01:      { l: 1240, w: 1240, h: 1676, shape: 'crowd_group',  hasInOutPorts: false, layer: '5_WORKSTATION' },
+  LGC_WAYPOINT_PIN_01:     { l: 480,  w: 480,  h: 1078, shape: 'waypoint_pin', hasInOutPorts: false, layer: '4_MACHINE' }
+};
 
-  const p = createBlankFactory();
-  p.meta = { name: 'Chuyền Chuẩn Input → A1-A3 → Test T1/T2 → Output', width: 22000, depth: 12500, gridStepX: 6000, gridStepY: 6000 };
-  p.levels = [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 3800, visible: true }];
-  p.slabs = [{
-    id: uid('slab'),
-    levelId: 'lv-1',
-    name: 'Sàn Epoxy ESD Chuyền 01',
-    x: 0, y: 0, w: 22000, d: 12500,
-    surface: 'epoxy_esd',
-    tileW: 3000, tileL: 3000,
-    color: '#2c3747',
-    thickness: 220
-  }];
-  p.zones = [{ id: 'zone-a', name: 'Chuyền Mẫu 01', x: 0, y: 0, w: 22000, d: 12500, color: '#10b981', visible: true }];
-  p.lines = [{ id: 'line-01', zoneId: 'zone-a', name: 'Line Chuẩn SI', color: '#10b981', visible: true }];
-  p.paths = [
-    {
-      id: 'aisle-demo-main',
-      kind: 'aisle_5s',
-      flowDir: 'bi',
-      levelId: 'lv-1',
-      layer: '2_WALKWAY',
-      zoneId: 'zone-a',
-      width: 1500,
-      floorLabel: 'LỐI ĐI AGV / XE NÂNG · 5S',
-      points: [
-        { x: 2600, y: 10400 },
-        { x: 17100, y: 10400 },
-        { x: 17100, y: 7400 }
-      ]
-    }
-  ];
-  p.floorMarkings = [
-    {
-      id: 'fm-demo-esd',
-      levelId: 'lv-1',
-      markingType: 'yellow_esd',
-      label: 'ESD-01',
-      name: 'Khu lắp ráp kiểm soát ESD',
-      x: 2200, y: 1600, w: 15800, d: 6800
-    },
-    {
-      id: 'fm-demo-pccc',
-      levelId: 'lv-1',
-      markingType: 'red_white_keepclear',
-      label: 'PCCC',
-      name: 'Họng PCCC & Tủ điện (Giữ trống)',
-      x: 9200, y: 8600, w: 1800, d: 1000
-    },
-    {
-      id: 'fm-demo-ok-c',
-      levelId: 'lv-1',
-      markingType: 'green_ok_wip_fg',
-      label: 'C',
-      name: 'Điểm tập kết Thành phẩm C',
-      x: 1300, y: 9500, w: 2200, d: 1800
-    },
-    {
-      id: 'fm-demo-ng',
-      levelId: 'lv-1',
-      markingType: 'red_ng',
-      label: 'NG',
-      name: 'Khu NG / Gia công lại',
-      x: 18400, y: 5100, w: 1600, d: 1400
-    }
-  ];
-  p.parts = [
-    createPartFromTemplate(pick('STR_FLOW_RACK_01', 'lg-rack-3t'), {
-      name: 'Kệ cấp liệu (Tự động tắt)', autoInput: false, inputCycleSec: 2.5, capacity: 24, useJig: true,
-      x: 1500, y: 5000, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('JIG_LIFTER_01', 'cv-turn-1m'), {
-      name: 'Lifter Nâng Jig (0.25→0.8m)', lifterMode: 'up',
-      x: 2900, y: 5000, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('CNV_BELT_1M_01', 'mod-belt-1m'), {
-      name: 'Băng tải chính 8m', pitchCm: 30, pitchSec: 2.0, speedM_s: 0.15,
-      x: 7400, y: 5000, l: 8000, w: 600, h: 800, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01',
-      accessories: { endSensor: { on: true } }
-    }),
-    createPartFromTemplate(pick('CNV_JIG_RETURN_01', 'cv-roller-2.4m'), {
-      name: 'Băng tải hồi Jig dưới (8m)', moduleId: 'belt_conveyor_1m',
-      pitchCm: 30, pitchSec: null, speedM_s: null,
-      x: 7400, y: 5000, l: 8000, w: 420, h: 250, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01',
-      accessories: { endSensor: { on: false } }
-    }),
-    createPartFromTemplate(pick('JIG_LIFTER_01', 'cv-turn-1m'), {
-      name: 'Lifter Hạ Jig (0.8→0.25m)', lifterMode: 'down',
-      x: 11900, y: 5000, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('CNV_BELT_1M_01', 'mod-belt-1m'), {
-      name: 'Băng tải ra & Test (4m)', pitchCm: 30, pitchSec: 2.0, speedM_s: 0.15,
-      x: 14400, y: 5000, l: 4000, w: 600, h: 800, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01',
-      accessories: { endSensor: { on: true } }
-    }),
-    createPartFromTemplate(pick('CNT_TOTE_KLT_01', 'lg-tote-klt'), {
-      name: 'Khay nguyên liệu Input', capacity: 20, containerKind: 'product',
-      x: 3400, y: 6350, z: 0, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('CNT_TOTE_KLT_01', 'lg-jig-tray'), {
-      name: 'Khay chứa Jig', capacity: 10, containerKind: 'jig', color: '#475569',
-      l: 700, w: 500, h: 320,
-      x: 4200, y: 7150, z: 0, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Input (Cấp phôi + Jig)', opRole: 'input', stationCode: 'IN',
-      cycleTimeSec: 0.4, pickTimeSec: 1.0, placeTimeSec: 1.0, useJig: true,
-      x: 4200, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Trạm A1', opRole: 'station', stationCode: 'A1', cycleTimeSec: 1.2,
-      x: 6000, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('STN_BENCH_ASM_01', 'ws-single'), {
-      name: 'Bàn thao tác A1',
-      x: 6000, y: 7150, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Trạm A2', opRole: 'station', stationCode: 'A2', cycleTimeSec: 1.2,
-      x: 8000, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('STN_BENCH_ASM_01', 'ws-single'), {
-      name: 'Bàn thao tác A2',
-      x: 8000, y: 7150, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Trạm A3', opRole: 'station', stationCode: 'A3', cycleTimeSec: 1.2, releaseJig: false,
-      x: 10900, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('STN_BENCH_ASM_01', 'ws-single'), {
-      name: 'Bàn thao tác A3',
-      x: 10900, y: 7150, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Test T1', opRole: 'test', stationCode: 'T1', cycleTimeSec: 1.2, pickTimeSec: 1.0, placeTimeSec: 1.0,
-      x: 13200, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('MCH_TEST_AUTO_01', 'mc-aoi'), {
-      name: 'Máy/Khuôn Test T1', testCode: 'T1', handlingTimeSec: 1.2, testTimeSec: 5.5,
-      x: 13200, y: 7650, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('MCH_TEST_AUTO_01', 'mc-aoi'), {
-      name: 'Máy/Khuôn Test T1 (Khuôn 2)', testCode: 'T1', handlingTimeSec: 1.2, testTimeSec: 5.5,
-      x: 15000, y: 7650, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Test T2', opRole: 'test', stationCode: 'T2', cycleTimeSec: 1.2, pickTimeSec: 1.0, placeTimeSec: 1.0,
-      x: 14600, y: 4050, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('MCH_TEST_AUTO_01', 'mc-aoi'), {
-      name: 'Máy/Khuôn Test T2', testCode: 'T2', handlingTimeSec: 1.2, testTimeSec: 5.5,
-      x: 14600, y: 2350, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('OPR_OPERATOR_01', 'ws-single'), {
-      name: 'OP Output (Đóng khay)', opRole: 'output', stationCode: 'OUT', cycleTimeSec: 1.4,
-      x: 16150, y: 5950, rotDeg: 180, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('CNT_PALLET_PLASTIC_01', 'lg-pallet'), {
-      name: 'Pallet Nhựa thành phẩm P1', capacity: 8, flowLabel: 'P1', containerKind: 'output',
-      x: 17100, y: 5950, z: 0, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('VEH_AGV_FORK_01', 'lg-forklift'), {
-      name: 'Xe AGV Luân chuyển V1', flowLabel: 'V1', vehMode: 'auto_flow', vehSpeedM_s: 1.5, vehLoadSec: 2.0,
-      x: 4200, y: 10400, rotDeg: 90, zoneId: 'zone-a', lineId: 'line-01',
-      routeLoop: false,
-      waypoints: [{ x: 4200, y: 10400 }, { x: 17100, y: 10400 }, { x: 17100, y: 8000 }]
-    }),
-    createPartFromTemplate(pick('CNT_TOTE_KLT_01', 'lg-tote-klt'), {
-      x: 1600, y: 8200, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    }),
-    createPartFromTemplate(pick('CNT_TOTE_KLT_01', 'lg-tote-klt'), {
-      x: 1600, y: 8200, z: 280, rotDeg: 0, zoneId: 'zone-a', lineId: 'line-01'
-    })
-  ];
-  p.bookmarks = [];
-  return p;
-}
-
-export function createSmartFactoryShowcaseProject(catalog) {
-  const byAsset = Object.fromEntries(catalog.filter(c => c.assetId).map(c => [c.assetId, c]));
-  const byTpl = Object.fromEntries(catalog.map(c => [c.tplId, c]));
-  const pick = (assetId, fallbackTpl) => byAsset[assetId] || byTpl[fallbackTpl] || catalog[0];
+export function createEms3FloorMegafactoryProject(catalog = []) {
+  const safeCatalog = Array.isArray(catalog) ? catalog : [];
+  const byAsset = Object.fromEntries(safeCatalog.filter(c => c && c.assetId).map(c => [c.assetId, c]));
+  const byTpl = Object.fromEntries(safeCatalog.filter(c => c && c.tplId).map(c => [c.tplId, c]));
 
   const p = createBlankFactory();
   p.meta = {
-    name: 'Xưởng Thông Minh 3 Chuyền · Atelier Showcase',
-    width: 38000,
-    depth: 24000,
+    name: 'Nhà Máy Điện Tử 3 Tầng (10 Chuyền SMT)',
+    width: 58000,
+    depth: 40000,
     gridStepX: 6000,
     gridStepY: 6000
   };
-  p.levels = [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 4200, visible: true }];
+  p.levels = [
+    { id: 'lv-1', name: 'Tầng 1', elevation: 0,    height: 4500, visible: true },
+    { id: 'lv-2', name: 'Tầng 2', elevation: 4500, height: 3900, visible: true },
+    { id: 'lv-3', name: 'Tầng 3', elevation: 8400, height: 3900, visible: true }
+  ];
   p.slabs = [
     {
-      id: uid('slab'),
+      id: 'slab-lv1-dock',
       levelId: 'lv-1',
-      name: 'Sàn Cleanroom SMT & Lắp ráp',
-      x: 0, y: 0, w: 28000, d: 24000,
-      surface: 'epoxy_esd',
-      tileW: 3000, tileL: 3000,
-      color: '#2e4946',
+      name: 'Sân Bãi Cửa Dock Xuất Hàng',
+      x: 0, y: 0, w: 3000, d: 40000,
+      surface: 'concrete',
+      tileW: 4000, tileL: 4000,
+      color: '#475569',
       thickness: 220,
-      floorLabel: 'ESD CLEANROOM · PRODUCTION'
+      floorLabel: 'SHIPPING DOCK'
     },
     {
-      id: uid('slab'),
+      id: 'slab-lv1-wh',
       levelId: 'lv-1',
-      name: 'Sàn Kho Thành phẩm & Logistics',
-      x: 28000, y: 0, w: 10000, d: 24000,
+      name: 'Sàn Kho Kệ Selective & Tập Kết Thành Phẩm',
+      x: 3000, y: 0, w: 55000, d: 40000,
       surface: 'tile',
       tileW: 800, tileL: 800,
-      color: '#d9d1c3',
+      color: '#d6cfc2',
       thickness: 220,
-      floorLabel: 'SMART WAREHOUSE · 5S'
+      floorLabel: 'F1 · SELECTIVE WAREHOUSE & FG STAGING'
+    },
+    {
+      id: 'slab-lv2-asm',
+      levelId: 'lv-2',
+      name: 'Sàn Phòng Sạch Tầng 2 (5 Đại Chuyền PTH · AS · Test · PK)',
+      x: 0, y: 0, w: 58000, d: 40000,
+      surface: 'epoxy_esd',
+      tileW: 3000, tileL: 3000,
+      color: '#2c3b4d',
+      thickness: 220,
+      floorLabel: 'F2 · PTH · WAVE SOLDER · ASSEMBLY · TEST · PACKING'
+    },
+    {
+      id: 'slab-lv3-smt',
+      levelId: 'lv-3',
+      name: 'Sàn Phòng Sạch Tầng 3 (10 Chuyền SMT Hồi Jig Ngang)',
+      x: 0, y: 0, w: 58000, d: 40000,
+      surface: 'epoxy_esd',
+      tileW: 3000, tileL: 3000,
+      color: '#2b4644',
+      thickness: 220,
+      floorLabel: 'F3 · 10 HIGH-SPEED SMT CLEANROOM LINES'
     }
   ];
+
   p.zones = [
-    { id: 'zone-smt', name: 'Khu SMT Tự Động', x: 0, y: 0, w: 28000, d: 7200, color: '#0d9488', visible: true },
-    { id: 'zone-asm', name: 'Khu Lắp Ráp & Test', x: 0, y: 7200, w: 28000, d: 16800, color: '#10b981', visible: true },
-    { id: 'zone-log', name: 'Kho & Đội Xe 5S', x: 28000, y: 0, w: 10000, d: 24000, color: '#d97706', visible: true }
+    { id: 'zone-f3-smt', name: 'Tầng 3 — Phòng sạch 10 Chuyền SMT', x: 0, y: 0, w: 58000, d: 40000, color: '#0d9488', visible: true },
+    { id: 'zone-f2-asm', name: 'Tầng 2 — 5 Đại chuyền PTH · AS · Test · PK', x: 0, y: 0, w: 58000, d: 40000, color: '#2563eb', visible: true },
+    { id: 'zone-f1-wh',  name: 'Tầng 1 — Kho Kệ Selective & 4 Cửa Dock', x: 0, y: 0, w: 58000, d: 40000, color: '#d97706', visible: true }
   ];
+
+  const smtLineDefs = Array.from({ length: 10 }, (_, idx) => {
+    const code = `SMT-${String(idx + 1).padStart(2, '0')}`;
+    return {
+      id: `line-smt-${String(idx + 1).padStart(2, '0')}`,
+      zoneId: 'zone-f3-smt',
+      name: `${code} (Hồi Jig Ngang 90°)`,
+      color: idx < 5 ? '#0d9488' : '#14b8a6',
+      visible: true
+    };
+  });
+  const asmLineDefs = Array.from({ length: 5 }, (_, idx) => {
+    const code = `ASM-${String(idx + 1).padStart(2, '0')}`;
+    return {
+      id: `line-asm-${String(idx + 1).padStart(2, '0')}`,
+      zoneId: 'zone-f2-asm',
+      name: `${code} (PTH → Hàn sóng → AS → Test → PK)`,
+      color: '#2563eb',
+      visible: true
+    };
+  });
   p.lines = [
-    { id: 'line-smt', zoneId: 'zone-smt', name: 'SMT-01 (Hồi Jig Ngang)', color: '#0d9488', visible: true },
-    { id: 'line-asm', zoneId: 'zone-asm', name: 'ASM-01 (2 Luồng + Đa Jig)', color: '#10b981', visible: true },
-    { id: 'line-log', zoneId: 'zone-log', name: 'Logistics 5S', color: '#f59e0b', visible: true }
+    ...smtLineDefs,
+    ...asmLineDefs,
+    { id: 'line-log',    zoneId: 'zone-f1-wh', name: 'Đội Xe AGV & Thang Máy Đa Tầng', color: '#f59e0b', visible: true },
+    { id: 'line-struct', zoneId: 'zone-f1-wh', name: 'Kết Cấu Kho & Hạ Tầng Phòng Sạch', color: '#64748b', visible: true }
   ];
 
-  // Tường khung Cleanroom + Lối đi Vàng 5S trục chữ L phục vụ toàn bộ 3 khu
+  // ==========================================================================
+  // TƯỜNG BAO 3 TẦNG (CHỪA 4 CỬA DOCK TẦNG 1) & ĐẠI LỘ VẠCH VÀNG 5S ĐA TẦNG
+  // ==========================================================================
   p.paths = [
+    // --- Tường bao & Đại lộ 5S Tầng 3 (lv-3) ---
     {
-      id: 'wall-north',
+      id: 'wall-lv3-perimeter',
+      kind: 'wall',
+      levelId: 'lv-3',
+      layer: '1_COLUMN_WALL',
+      zoneId: 'zone-f3-smt',
+      width: 220,
+      height: 3900,
+      points: [{ x: 0, y: 0 }, { x: 58000, y: 0 }, { x: 58000, y: 40000 }, { x: 0, y: 40000 }, { x: 0, y: 0 }]
+    },
+    {
+      id: 'aisle-lv3-central',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 2800,
+      floorLabel: 'ĐẠI LỘ AGV SMT TRUNG TÂM · 5S',
+      points: [{ x: 25000, y: 1700 }, { x: 25000, y: 38100 }]
+    },
+    {
+      id: 'aisle-lv3-east-elev',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 3000,
+      floorLabel: 'TRỤC THANG MÁY E1/E2 · 5S',
+      points: [{ x: 50200, y: 1700 }, { x: 50200, y: 38100 }]
+    },
+    {
+      id: 'aisle-lv3-north-cross',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 2200,
+      points: [{ x: 25000, y: 1700 }, { x: 50200, y: 1700 }]
+    },
+    {
+      id: 'aisle-lv3-south-cross',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 2400,
+      points: [{ x: 25000, y: 38100 }, { x: 50200, y: 38100 }]
+    },
+    {
+      id: 'aisle-lv3-e1-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 2600,
+      points: [{ x: 50200, y: 12000 }, { x: 52200, y: 12000 }]
+    },
+    {
+      id: 'aisle-lv3-e2-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-3',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f3-smt',
+      width: 2600,
+      points: [{ x: 50200, y: 28000 }, { x: 52200, y: 28000 }]
+    },
+
+    // --- Tường bao & Vành đai 5S Tầng 2 (lv-2) ---
+    {
+      id: 'wall-lv2-perimeter',
+      kind: 'wall',
+      levelId: 'lv-2',
+      layer: '1_COLUMN_WALL',
+      zoneId: 'zone-f2-asm',
+      width: 220,
+      height: 3900,
+      points: [{ x: 0, y: 0 }, { x: 58000, y: 0 }, { x: 58000, y: 40000 }, { x: 0, y: 40000 }, { x: 0, y: 0 }]
+    },
+    {
+      id: 'aisle-lv2-west-feed',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2600,
+      floorLabel: 'TRỤC CẤP PHÔI PTH IP1–IP5 · 5S',
+      points: [{ x: 2400, y: 2000 }, { x: 2400, y: 37800 }]
+    },
+    {
+      id: 'aisle-lv2-north',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2400,
+      points: [{ x: 2400, y: 2000 }, { x: 50200, y: 2000 }]
+    },
+    {
+      id: 'aisle-lv2-south',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2400,
+      points: [{ x: 2400, y: 37800 }, { x: 50200, y: 37800 }]
+    },
+    {
+      id: 'aisle-lv2-east-elev',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 3000,
+      floorLabel: 'ĐẠI LỘ THANG MÁY E1–E4 · 5S',
+      points: [{ x: 50200, y: 2000 }, { x: 50200, y: 37800 }]
+    },
+    {
+      id: 'aisle-lv2-e3-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2600,
+      points: [{ x: 50200, y: 6000 }, { x: 52200, y: 6000 }]
+    },
+    {
+      id: 'aisle-lv2-e1-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2600,
+      points: [{ x: 50200, y: 12000 }, { x: 52200, y: 12000 }]
+    },
+    {
+      id: 'aisle-lv2-e2-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2600,
+      points: [{ x: 50200, y: 28000 }, { x: 52200, y: 28000 }]
+    },
+    {
+      id: 'aisle-lv2-e4-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-2',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f2-asm',
+      width: 2600,
+      points: [{ x: 50200, y: 34000 }, { x: 52200, y: 34000 }]
+    },
+
+    // --- Tường bao (chừa 4 cửa Dock Tây x=3200) & Đại lộ 5S Tầng 1 (lv-1) ---
+    {
+      id: 'wall-lv1-nse',
       kind: 'wall',
       levelId: 'lv-1',
       layer: '1_COLUMN_WALL',
-      zoneId: 'zone-smt',
+      zoneId: 'zone-f1-wh',
       width: 220,
-      height: 4000,
-      points: [{ x: 0, y: 0 }, { x: 38000, y: 0 }]
+      height: 4500,
+      points: [{ x: 3200, y: 0 }, { x: 58000, y: 0 }, { x: 58000, y: 40000 }, { x: 3200, y: 40000 }]
     },
     {
-      id: 'wall-west-top',
+      id: 'wall-lv1-dock-seg1',
       kind: 'wall',
       levelId: 'lv-1',
       layer: '1_COLUMN_WALL',
-      zoneId: 'zone-smt',
+      zoneId: 'zone-f1-wh',
       width: 220,
-      height: 4000,
-      points: [{ x: 0, y: 0 }, { x: 0, y: 9400 }]
+      height: 4500,
+      points: [{ x: 3200, y: 0 }, { x: 3200, y: 6800 }]
     },
     {
-      id: 'wall-west-bot',
+      id: 'wall-lv1-dock-seg2',
       kind: 'wall',
       levelId: 'lv-1',
       layer: '1_COLUMN_WALL',
-      zoneId: 'zone-asm',
+      zoneId: 'zone-f1-wh',
       width: 220,
-      height: 4000,
-      points: [{ x: 0, y: 13200 }, { x: 0, y: 24000 }]
+      height: 4500,
+      points: [{ x: 3200, y: 10200 }, { x: 3200, y: 14300 }]
     },
     {
-      id: 'aisle-showcase-horiz',
+      id: 'wall-lv1-dock-seg3',
+      kind: 'wall',
+      levelId: 'lv-1',
+      layer: '1_COLUMN_WALL',
+      zoneId: 'zone-f1-wh',
+      width: 220,
+      height: 4500,
+      points: [{ x: 3200, y: 17700 }, { x: 3200, y: 21800 }]
+    },
+    {
+      id: 'wall-lv1-dock-seg4',
+      kind: 'wall',
+      levelId: 'lv-1',
+      layer: '1_COLUMN_WALL',
+      zoneId: 'zone-f1-wh',
+      width: 220,
+      height: 4500,
+      points: [{ x: 3200, y: 25200 }, { x: 3200, y: 29300 }]
+    },
+    {
+      id: 'wall-lv1-dock-seg5',
+      kind: 'wall',
+      levelId: 'lv-1',
+      layer: '1_COLUMN_WALL',
+      zoneId: 'zone-f1-wh',
+      width: 220,
+      height: 4500,
+      points: [{ x: 3200, y: 32700 }, { x: 3200, y: 40000 }]
+    },
+    {
+      id: 'aisle-lv1-east-elev',
       kind: 'aisle_5s',
       flowDir: 'bi',
       levelId: 'lv-1',
       layer: '2_WALKWAY',
-      zoneId: 'zone-log',
-      width: 2400,
-      floorLabel: 'LỐI ĐI XE NÂNG / AGV 5S',
-      points: [
-        { x: 6400, y: 20400 },
-        { x: 32000, y: 20400 }
-      ]
+      zoneId: 'zone-f1-wh',
+      width: 3000,
+      floorLabel: 'ĐẠI LỘ KHO & THANG E3/E4 · 5S',
+      points: [{ x: 50200, y: 2800 }, { x: 50200, y: 37200 }]
     },
     {
-      id: 'aisle-showcase-vert',
+      id: 'aisle-lv1-wh-feeder',
       kind: 'aisle_5s',
       flowDir: 'bi',
       levelId: 'lv-1',
       layer: '2_WALKWAY',
-      zoneId: 'zone-log',
-      width: 2400,
-      floorLabel: 'TRỤC LOGISTICS',
-      points: [
-        { x: 27800, y: 20400 },
-        { x: 27800, y: 3400 }
-      ]
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 41300, y: 4800 }, { x: 41300, y: 35200 }]
+    },
+    {
+      id: 'aisle-lv1-e3-link',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 41300, y: 6000 }, { x: 52200, y: 6000 }]
+    },
+    {
+      id: 'aisle-lv1-mid-north',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 41300, y: 13600 }, { x: 50200, y: 13600 }]
+    },
+    {
+      id: 'aisle-lv1-mid-south',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 41300, y: 22800 }, { x: 50200, y: 22800 }]
+    },
+    {
+      id: 'aisle-lv1-south-wh4',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 41300, y: 32000 }, { x: 50200, y: 32000 }]
+    },
+    {
+      id: 'aisle-lv1-e4-spur',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 50200, y: 34000 }, { x: 52200, y: 34000 }]
+    },
+    {
+      id: 'aisle-lv1-rack-lane1',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 4800, y: 14000 }, { x: 33200, y: 14000 }]
+    },
+    {
+      id: 'aisle-lv1-rack-lane2',
+      kind: 'aisle_5s',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 2600,
+      points: [{ x: 4800, y: 25000 }, { x: 33200, y: 25000 }]
+    },
+    {
+      id: 'walkway-lv1-tour',
+      kind: 'walkway',
+      flowDir: 'bi',
+      levelId: 'lv-1',
+      layer: '2_WALKWAY',
+      zoneId: 'zone-f1-wh',
+      width: 1800,
+      floorLabel: 'LỐI ĐI THAM QUAN & KIỂM TRA 5S',
+      points: [{ x: 31200, y: 3200 }, { x: 31200, y: 36200 }]
     }
   ];
 
-  // Hệ thống Vạch Kẻ Sàn 5S: SMT-01, ASM-01 (chứa 2 luồng Input!), FG C, QC, NG & PCCC
-  p.floorMarkings = [
-    {
-      id: 'fm-show-smt',
-      levelId: 'lv-1',
-      markingType: 'yellow_esd',
-      label: 'SMT-01',
-      name: 'Chuyền SMT Tự Động · Hồi Jig Ngang 90°',
-      x: 2600, y: 1200, w: 23800, d: 5200
-    },
-    {
-      id: 'fm-show-asm',
-      levelId: 'lv-1',
-      markingType: 'yellow_esd',
-      label: 'ASM-01',
-      name: 'Chuyền Lắp Ráp · 2 Luồng Input & Đa Jig',
-      x: 2600, y: 7600, w: 23800, d: 11200
-    },
-    {
-      id: 'fm-show-c',
-      levelId: 'lv-1',
-      markingType: 'green_ok_wip_fg',
-      label: 'C',
-      name: 'Khu Tập Kết Thành Phẩm C (Xếp 2 tầng)',
-      x: 29400, y: 11800, w: 4200, d: 4800
-    },
-    {
-      id: 'fm-show-qc',
-      levelId: 'lv-1',
-      markingType: 'orange_hold_qc',
-      label: 'QC',
-      name: 'Khu Chờ Kiểm Tra QC',
-      x: 29400, y: 7400, w: 3400, d: 3400
-    },
-    {
-      id: 'fm-show-ng',
-      levelId: 'lv-1',
-      markingType: 'red_ng',
-      label: 'NG',
-      name: 'Khu NG / Phế Phẩm',
-      x: 29400, y: 3000, w: 3400, d: 3400
-    },
-    {
-      id: 'fm-show-pccc',
-      levelId: 'lv-1',
-      markingType: 'red_white_keepclear',
-      label: 'PCCC',
-      name: 'Trụ PCCC & Lối Thoát Hiểm (Giữ trống)',
-      x: 13800, y: 22200, w: 2600, d: 1200
-    }
-  ];
-
+  const floorMarkings = [];
   const parts = [];
   let seq = 1;
+
   const add = (assetId, fallbackTpl, ov = {}) => {
-    const part = createPartFromTemplate(pick(assetId, fallbackTpl), {
+    const spec = FALLBACK_ASSET_SPECS[assetId] || null;
+    const baseTpl = byAsset[assetId] || byTpl[fallbackTpl] || safeCatalog[0] || {};
+    const matchedExact = baseTpl.assetId === assetId;
+    const effectiveModuleId = ov.moduleId !== undefined
+      ? ov.moduleId
+      : (matchedExact ? (baseTpl.moduleId ?? null) : (spec?.moduleId ?? null));
+    const part = createPartFromTemplate(baseTpl, {
       seqNum: seq,
       createdOrder: seq,
+      assetId,
+      moduleId: effectiveModuleId,
+      isContractAsset: matchedExact ? (baseTpl.isContractAsset ?? !effectiveModuleId) : Boolean(!effectiveModuleId),
+      meshUrl: matchedExact
+        ? (baseTpl.meshUrl ?? (!effectiveModuleId ? `assets/glb/${assetId}.glb` : null))
+        : (!effectiveModuleId ? `assets/glb/${assetId}.glb` : null),
+      shape: matchedExact ? baseTpl.shape : (spec?.shape || baseTpl.shape || 'machine'),
+      layer: matchedExact ? baseTpl.layer : (spec?.layer || baseTpl.layer || '4_MACHINE'),
+      hasInOutPorts: matchedExact ? baseTpl.hasInOutPorts : (spec?.hasInOutPorts ?? baseTpl.hasInOutPorts ?? false),
+      l: matchedExact ? baseTpl.l : (spec?.l ?? baseTpl.l ?? 1200),
+      w: matchedExact ? baseTpl.w : (spec?.w ?? baseTpl.w ?? 1000),
+      h: matchedExact ? baseTpl.h : (spec?.h ?? baseTpl.h ?? 1500),
       ...ov
     });
     seq += 1;
@@ -898,344 +799,1002 @@ export function createSmartFactoryShowcaseProject(catalog) {
     return part;
   };
 
-  // ========================================================================
-  // CHUYỀN 1 (SMT-01): 4-SIDED 90° HORIZONTAL SMT JIG LOOP + INLINE MACHINES
-  // ========================================================================
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải đầu vào SMT (2.4m)', x: 5800, y: 4400, l: 2400, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.33, speedM_s: 0.90, zoneId: 'zone-smt', lineId: 'line-smt',
-    accessories: { endSensor: { on: true }, jigLoop: { enabled: true, jigType: 'JIG_SMT_OVEN_01', count: 6 } }
+  // ==========================================================================
+  // 4 THANG MÁY TẢI HÀNG ĐA TẦNG (E1, E2: T2⇅T3 WIP · E3, E4: T1⇅T2 FG)
+  // Cửa cabin mở xuyên tâm ±X hướng trực diện ra Đại lộ Đông x = 50200
+  // ==========================================================================
+  add('FAC_FREIGHT_ELEVATOR_01', 'mc-plc-cab', {
+    id: 'elev-e1',
+    name: 'Thang máy WIP Bắc E1 (T2 ⇅ T3)',
+    flowLabel: 'E1',
+    levelId: 'lv-2',
+    targetLevelId: 'lv-3',
+    x: 54000, y: 12000, rotDeg: 90,
+    elevSpeedM_s: 1.5, elevDoorSec: 0.65,
+    zoneId: 'zone-f2-asm', lineId: 'line-log'
   });
-  add('MCH_STENCIL_PRINT_01', 'mc-cnc', {
-    name: 'Máy in kem thiếc Stencil', roofLabel: 'STENCIL', testCode: 'S1', testTimeSec: 0.55,
-    x: 7650, y: 4400, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
+  add('FAC_FREIGHT_ELEVATOR_01', 'mc-plc-cab', {
+    id: 'elev-e2',
+    name: 'Thang máy WIP Nam E2 (T2 ⇅ T3)',
+    flowLabel: 'E2',
+    levelId: 'lv-2',
+    targetLevelId: 'lv-3',
+    x: 54000, y: 28000, rotDeg: 90,
+    elevSpeedM_s: 1.5, elevDoorSec: 0.65,
+    zoneId: 'zone-f2-asm', lineId: 'line-log'
   });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải nối SMT #1', x: 8900, y: 4400, l: 1200, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.33, speedM_s: 0.90, zoneId: 'zone-smt', lineId: 'line-smt'
+  add('FAC_FREIGHT_ELEVATOR_01', 'mc-plc-cab', {
+    id: 'elev-e3',
+    name: 'Thang máy Thành phẩm Bắc E3 (T1 ⇅ T2)',
+    flowLabel: 'E3',
+    levelId: 'lv-1',
+    targetLevelId: 'lv-2',
+    x: 54000, y: 6000, rotDeg: 90,
+    elevSpeedM_s: 1.5, elevDoorSec: 0.65,
+    zoneId: 'zone-f1-wh', lineId: 'line-log'
   });
-  add('MCH_PICK_PLACE_01', 'mc-cnc', {
-    name: 'Máy gắp linh kiện SMT', roofLabel: 'SMT P&P', testCode: 'S2', testTimeSec: 0.65,
-    x: 10400, y: 4400, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải nối SMT #2', x: 11900, y: 4400, l: 1200, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.33, speedM_s: 0.90, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('MCH_REFLOW_OVEN_01', 'mc-oven-9m', {
-    name: 'Lò hàn Reflow 8 vùng', roofLabel: 'REFLOW 8Z', testCode: 'S3', testTimeSec: 0.75,
-    x: 14300, y: 4400, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải nối SMT #3', x: 16700, y: 4400, l: 1200, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.33, speedM_s: 0.90, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('MCH_AOI_INLINE_01', 'mc-aoi', {
-    name: 'Máy kiểm tra quang học AOI 3D', roofLabel: 'AOI 3D', testCode: 'AOI', testTimeSec: 0.65, failRatePct: 20,
-    x: 17900, y: 4400, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải ra SMT (4m)', x: 20500, y: 4400, l: 4000, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.33, speedM_s: 0.90, zoneId: 'zone-smt', lineId: 'line-smt',
-    accessories: { endSensor: { on: true } }
-  });
-  // Vòng hồi Jig ngang SMT 4 góc 90° khép kín (JIG_SMT_OVEN_01)
-  add('CNV_JIG_XFER_CROSS_01', 'cv-turn-1m', {
-    name: 'Chuyển Jig ngang Phải 90°', x: 22785, y: 3400, l: 2000, w: 570, h: 800, rotDeg: -90,
-    pitchCm: 30, pitchSec: 0.24, speedM_s: 1.25, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNV_JIG_RETURN_HORIZ_01', 'cv-roller-2.4m', {
-    name: 'Băng tải hồi Jig dọc SMT (17.9m)', x: 13550, y: 2400, l: 17900, w: 420, h: 800, rotDeg: 180,
-    pitchCm: 30, pitchSec: 0.24, speedM_s: 1.25, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNV_JIG_XFER_CROSS_01', 'cv-turn-1m', {
-    name: 'Chuyển Jig ngang Trái 90°', x: 4315, y: 3400, l: 2000, w: 570, h: 800, rotDeg: 90,
-    pitchCm: 30, pitchSec: 0.24, speedM_s: 1.25, zoneId: 'zone-smt', lineId: 'line-smt'
+  add('FAC_FREIGHT_ELEVATOR_01', 'mc-plc-cab', {
+    id: 'elev-e4',
+    name: 'Thang máy Thành phẩm Nam E4 (T1 ⇅ T2)',
+    flowLabel: 'E4',
+    levelId: 'lv-1',
+    targetLevelId: 'lv-2',
+    x: 54000, y: 34000, rotDeg: 90,
+    elevSpeedM_s: 1.5, elevDoorSec: 0.65,
+    zoneId: 'zone-f1-wh', lineId: 'line-log'
   });
 
-  const opSmtIn = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Cấp PCB SMT', opRole: 'input', stationCode: 'IN', useJig: true,
-    cycleTimeSec: 0.35, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 5600, y: 5250, rotDeg: 180, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNT_SMT_MAGAZINE_01', 'lg-tote-klt', {
-    name: 'Khay Magazine PCB đầu vào', containerKind: 'input', capacity: 36, linkedOpId: opSmtIn.id,
-    x: 4700, y: 5400, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  const opSmtNg = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Thu NG AOI', opRole: 'output', stationCode: 'NG',
-    cycleTimeSec: 0.4, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 19600, y: 5250, rotDeg: 180, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNT_TOTE_KLT_01', 'lg-tote-klt', {
-    name: 'Thùng NG SMT', color: '#dc2626', containerKind: 'output', capacity: 20, linkedOpId: opSmtNg.id,
-    x: 19600, y: 5950, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  const opSmtOut = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Ra hàng SMT (OK)', opRole: 'output', stationCode: 'OUT',
-    cycleTimeSec: 0.4, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 21500, y: 5250, rotDeg: 180, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
-  add('CNT_PALLET_ESD_01', 'lg-pallet', {
-    name: 'Pallet SMT ESD P1', flowLabel: 'P1', containerKind: 'output', capacity: 6, linkedOpId: opSmtOut.id,
-    x: 24500, y: 5100, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-smt'
-  });
+  // ==========================================================================
+  // TẦNG 3 (lv-3): 10 CHUYỀN SMT KHÉP KÍN HỒI JIG NGANG 90° + 4 AGV NÂNG V31–V34
+  // ==========================================================================
+  const smtYs = [5400, 12200, 19000, 25800, 32600];
+  for (let i = 1; i <= 10; i++) {
+    const isEastBank = i > 5;
+    const rowIdx = (i - 1) % 5;
+    const lineY = smtYs[rowIdx];
+    const xStart = isEastBank ? 28200 : 4200;
+    const xEnd = xStart + 16900;
+    const lineCode = `SMT-${String(i).padStart(2, '0')}`;
+    const lineId = `line-smt-${String(i).padStart(2, '0')}`;
 
-  // ========================================================================
-  // CHUYỀN 2 (ASM-01): 2 LUỒNG INPUT ĐỘC LẬP TRONG CÙNG 1 VẠCH 5S ESD!
-  // ========================================================================
-  // --- LUỒNG IN1 (y = 10400): Multi-Jig Handoff + Nút START trượt 3D + Thái bản + OP Ngồi + Lifter + Test 2 khuôn + OP Pallet Packing ---
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải Lắp ráp Chặng 1 (6m · Khay ESD)', x: 7600, y: 10400, l: 6000, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm',
-    accessories: {
-      shelf: { left: false, right: true, width: 280 },
-      lamp: { on: true },
-      sop: { left: false, right: true },
-      andon: { on: true },
-      sopBar: { on: true },
-      endSensor: { on: true },
-      jigLoop: { enabled: true, jigType: 'JIG_ASM_TRAY_01', count: 4 },
-      railDevices: [
-        { id: 'show-start-1', kind: 'start_button', posFrac: 0.16, side: 'right', scope: 'jig' },
-        { id: 'show-stop-1', kind: 'stop_sensor', posFrac: 0.48, side: 'right', scope: 'jig' },
-        { id: 'show-trig-1', kind: 'trigger_sensor', posFrac: 0.78, side: 'right', scope: 'jig' }
-      ]
-    }
-  });
-  const opAsm1In = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Input Luồng 1 (+Nút START)', opRole: 'input', stationCode: 'IN', useJig: true,
-    cycleTimeSec: 0.35, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 5500, y: 11250, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNT_TOTE_KLT_01', 'lg-tote-klt', {
-    name: 'Thùng phôi Luồng 1', containerKind: 'input', capacity: 36, linkedOpId: opAsm1In.id,
-    x: 4500, y: 11350, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  const chairA1 = add('STN_ESD_CHAIR_01', 'ws-single', {
-    name: 'Ghế ESD trạm A1', x: 7500, y: 11420, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('OPR_OPERATOR_SEATED_01', 'ws-single', {
-    name: 'OP A1 (Ngồi · Thái bản)', opRole: 'station', stationCode: 'A1', seated: true, seatPartId: chairA1.id,
-    cycleTimeSec: 0.65, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 7500, y: 11420, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP A2 (Chuyển Jig 1 → Jig 2)', opRole: 'station', stationCode: 'A2',
-    cycleTimeSec: 0.55, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 9900, y: 11250, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
+    floorMarkings.push({
+      id: `fm-smt-${String(i).padStart(2, '0')}`,
+      levelId: 'lv-3',
+      markingType: 'yellow_esd',
+      label: lineCode,
+      name: `Chuyền ${lineCode} · Hồi Jig Ngang 4 Góc 90°`,
+      targetUph: 1500,
+      x: xStart - 700,
+      y: lineY - 2400,
+      w: 19400,
+      d: 4300
+    });
 
-  // Chặng 2 Luồng IN1 (cách 1.0m): Vòng Lifter Jig Test (JIG_TEST_FIXTURE_01 — khác loại Jig chặng 1!)
-  add('JIG_LIFTER_01', 'cv-turn-1m', {
-    name: 'Lifter Nâng Jig Test', lifterMode: 'up', x: 12100, y: 10400, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải Test Chặng 2 (8m · Jig Test)', x: 16600, y: 10400, l: 8000, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm',
-    accessories: { lamp: { on: true }, sop: { left: true, right: false }, andon: { on: true }, endSensor: { on: true }, jigLoop: { enabled: true, jigType: 'JIG_TEST_FIXTURE_01', count: 4 } }
-  });
-  add('CNV_JIG_RETURN_01', 'cv-roller-2.4m', {
-    name: 'Băng hồi Jig Test dưới (8m)', moduleId: 'belt_conveyor_1m', x: 16600, y: 10400, l: 8000, w: 420, h: 250, rotDeg: 180,
-    pitchCm: 30, pitchSec: null, speedM_s: null, zoneId: 'zone-asm', lineId: 'line-asm',
-    accessories: { endSensor: { on: false } }
-  });
-  add('JIG_LIFTER_01', 'cv-turn-1m', {
-    name: 'Lifter Hạ Jig Test', lifterMode: 'down', x: 21100, y: 10400, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Test T1 (2 Khuôn)', opRole: 'test', stationCode: 'T1',
-    cycleTimeSec: 0.5, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 15800, y: 9450, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('MCH_TEST_AUTO_01', 'mc-aoi', {
-    name: 'Máy Test ICT Khuôn 1', roofLabel: 'ICT-1', testCode: 'T1', machineMode: 'offline',
-    handlingTimeSec: 0.45, testTimeSec: 2.0, failRatePct: 8,
-    x: 14700, y: 8450, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('MCH_TEST_AUTO_01', 'mc-aoi', {
-    name: 'Máy Test ICT Khuôn 2', roofLabel: 'ICT-2', testCode: 'T1', machineMode: 'offline',
-    handlingTimeSec: 0.45, testTimeSec: 2.0, failRatePct: 8,
-    x: 16900, y: 8450, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  const opAsm1Out = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Đóng thùng Luồng 1', opRole: 'output', stationCode: 'OUT',
-    cycleTimeSec: 0.4, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 19600, y: 11250, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  for (let bi = 0; bi < 3; bi++) {
-    add('CNT_CARTON_BOX_01', 'lg-tote-klt', {
-      name: `Thùng Carton #${bi + 1}`, containerKind: 'output', capacity: 3, linkedOpId: opAsm1Out.id,
-      x: 19300 + bi * 700, y: 12150, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
+    // 1. Băng tải đầu vào SMT [xStart .. xStart+2000]
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng cấp PCB (2.0m)`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 1000, y: lineY, l: 2000, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.90, pitchCm: 30, pitchSec: 0.33,
+      accessories: {
+        endSensor: { on: true },
+        jigLoop: { enabled: true, jigType: 'JIG_SMT_OVEN_01', count: 5 }
+      }
+    });
+    // 2. Máy in kem thiếc Stencil [+2000 .. +3300]
+    add('MCH_STENCIL_PRINT_01', 'mc-cnc', {
+      name: `${lineCode} · Máy in kem thiếc Stencil`,
+      roofLabel: 'STENCIL',
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 2650, y: lineY, l: 1300, rotDeg: 0,
+      testCode: 'S1', testTimeSec: 2.2, manualCycleTime: true
+    });
+    // 3. Băng nối #1 [+3300 .. +4100]
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng nối #1`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 3700, y: lineY, l: 800, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.90, pitchCm: 30, pitchSec: 0.33
+    });
+    // 4. Máy gắp linh kiện Chip Mounter [+4100 .. +5900]
+    add('MCH_PICK_PLACE_01', 'mc-cnc', {
+      name: `${lineCode} · Máy gắp Chip Mounter #1`,
+      roofLabel: 'CHIP MNT',
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 5000, y: lineY, l: 1800, rotDeg: 0,
+      testCode: 'S2', testTimeSec: 2.4, manualCycleTime: true
+    });
+    // 5. Máy gắp linh kiện IC Mounter [+5900 .. +7700]
+    add('MCH_PICK_PLACE_01', 'mc-cnc', {
+      name: `${lineCode} · Máy gắp IC Mounter #2`,
+      roofLabel: 'IC MNT',
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 6800, y: lineY, l: 1800, rotDeg: 0,
+      testCode: 'S3', testTimeSec: 2.4, manualCycleTime: true
+    });
+    // 6. Băng nối #2 [+7700 .. +8500]
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng nối #2`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 8100, y: lineY, l: 800, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.90, pitchCm: 30, pitchSec: 0.33
+    });
+    // 7. Lò hàn đối lưu Reflow 8 vùng [+8500 .. +12100]
+    add('MCH_REFLOW_OVEN_01', 'mc-oven-9m', {
+      name: `${lineCode} · Lò hàn Reflow 8 vùng`,
+      roofLabel: 'REFLOW 8Z',
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 10300, y: lineY, l: 3600, rotDeg: 0,
+      testCode: 'S4', testTimeSec: 2.4, manualCycleTime: true
+    });
+    // 8. Băng nối #3 [+12100 .. +12900]
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng nối #3`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 12500, y: lineY, l: 800, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.90, pitchCm: 30, pitchSec: 0.33
+    });
+    // 9. Máy kiểm tra quang học AOI 3D [+12900 .. +14100]
+    add('MCH_AOI_INLINE_01', 'mc-aoi', {
+      name: `${lineCode} · Máy kiểm tra AOI 3D`,
+      roofLabel: 'AOI 3D',
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 13500, y: lineY, l: 1200, rotDeg: 0,
+      testCode: 'AOI', testTimeSec: 2.2, failRatePct: 6, manualCycleTime: true
+    });
+    // 10. Băng ra hàng cuối chuyền [+14100 .. +16900]
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng ra hàng SMT (2.8m)`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart + 15500, y: lineY, l: 2800, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.90, pitchCm: 30, pitchSec: 0.33,
+      accessories: { endSensor: { on: true } }
+    });
+
+    // 11. Vòng hồi Jig ngang SMT 4 góc 90° khép kín (y - 2000 .. y)
+    add('CNV_JIG_XFER_CROSS_01', 'cv-turn-1m', {
+      name: `${lineCode} · Chuyển Jig ngang Phải 90°`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xEnd + 285, y: lineY - 1000, l: 2000, w: 570, h: 800, rotDeg: -90,
+      speedM_s: 1.25, pitchCm: 30, pitchSec: 0.24
+    });
+    add('CNV_JIG_RETURN_HORIZ_01', 'cv-roller-2.4m', {
+      name: `${lineCode} · Băng hồi Jig dọc (16.9m)`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: (xStart + xEnd) / 2, y: lineY - 2000, l: xEnd - xStart, w: 420, h: 800, rotDeg: 180,
+      speedM_s: 1.25, pitchCm: 30, pitchSec: 0.24
+    });
+    add('CNV_JIG_XFER_CROSS_01', 'cv-turn-1m', {
+      name: `${lineCode} · Chuyển Jig ngang Trái 90°`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      x: xStart - 285, y: lineY - 1000, l: 2000, w: 570, h: 800, rotDeg: 90,
+      speedM_s: 1.25, pitchCm: 30, pitchSec: 0.24
+    });
+
+    // 12. Nhân sự thao tác & Pallet/Magazine phía +Y
+    const opIn = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Cấp PCB`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      opRole: 'input', stationCode: 'IN', useJig: true,
+      cycleTimeSec: 2.2, pickTimeSec: 0.22, placeTimeSec: 0.22, manualCycleTime: true,
+      x: xStart + 900, y: lineY + 850, rotDeg: 180
+    });
+    add('CNT_SMT_MAGAZINE_01', 'lg-tote-klt', {
+      name: `${lineCode} · Khay Magazine PCB`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      containerKind: 'input', capacity: 60, linkedOpId: opIn.id,
+      x: xStart + 250, y: lineY + 1000, rotDeg: 0
+    });
+    const opNg = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Thu NG AOI`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      opRole: 'output', stationCode: 'NG',
+      cycleTimeSec: 2.2, pickTimeSec: 0.22, placeTimeSec: 0.22, manualCycleTime: true,
+      x: xStart + 14800, y: lineY + 850, rotDeg: 180
+    });
+    add('CNT_TOTE_KLT_01', 'lg-tote-klt', {
+      name: `${lineCode} · Thùng NG AOI`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      color: '#dc2626', containerKind: 'output', capacity: 24, linkedOpId: opNg.id,
+      x: xStart + 14800, y: lineY + 1520, rotDeg: 0
+    });
+    const opOut = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Ra Mạch PCBA`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      opRole: 'output', stationCode: 'OUT',
+      cycleTimeSec: 2.2, pickTimeSec: 0.22, placeTimeSec: 0.22, manualCycleTime: true,
+      x: xStart + 16100, y: lineY + 850, rotDeg: 180
+    });
+    add('CNT_PALLET_ESD_01', 'lg-pallet', {
+      name: `Pallet PCBA ${lineCode} (PS${i})`,
+      flowLabel: `PS${i}`,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId,
+      containerKind: 'output', capacity: 6, linkedOpId: opOut.id,
+      x: xEnd + 1150, y: lineY + 950, rotDeg: 0
     });
   }
-  const opPack = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Xếp Pallet (Packing)', opRole: 'packing', stationCode: 'PACK',
-    cycleTimeSec: 0.45, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 22600, y: 11300, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNT_PALLET_PLASTIC_01', 'lg-pallet', {
-    name: 'Pallet Thành phẩm P2', flowLabel: 'P2', containerKind: 'output', capacity: 6,
-    x: 24500, y: 11200, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNT_PALLET_PLASTIC_01', 'lg-pallet', {
-    name: 'Pallet dự phòng P2', flowLabel: 'P2', containerKind: 'output', capacity: 6, linkedOpId: opPack.id,
-    x: 22600, y: 12750, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
 
-  // --- LUỒNG IN2 (y = 15800): PTH 2 Dây Xích + Điểm Keo Inline + Robot Bắt Vít Inline + Hàn Tay Offline + Cua 90° + Con Lăn ---
-  add('CNV_PTH_CHAIN_01', 'mod-belt-1m', {
-    name: 'Băng tải PTH 2 dây xích (3m)', x: 6100, y: 15800, l: 3000, w: 562, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('MCH_DISPENSER_01', 'mc-cnc', {
-    name: 'Máy điểm keo tự động XY', roofLabel: 'KEO XY', testCode: 'B1', testTimeSec: 0.7,
-    x: 8100, y: 15800, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải nối Luồng 2', x: 9300, y: 15800, l: 1400, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('MCH_SCREW_ROBOT_01', 'mc-robot-cell', {
-    name: 'Máy bắt vít cánh tay Robot', roofLabel: 'ROBOT VÍT', testCode: 'B2', testTimeSec: 0.8,
-    x: 10625, y: 15800, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNV_BELT_1M_01', 'mod-belt-1m', {
-    name: 'Băng tải hoàn thiện Luồng 2 (5m)', x: 13750, y: 15800, l: 5000, w: 600, h: 800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm',
-    accessories: { endSensor: { on: true } }
-  });
-  add('CNV_CURVE_90_01', 'cv-turn-1m', {
-    name: 'Băng tải cong 90°', x: 16750, y: 15800, rotDeg: 0,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNV_ROLLER_2M_01', 'cv-roller-2.4m', {
-    name: 'Băng tải con lăn ra hàng (2m)', x: 16750, y: 17300, l: 2000, w: 600, h: 800, rotDeg: 90,
-    pitchCm: 30, pitchSec: 0.45, speedM_s: 0.67, zoneId: 'zone-asm', lineId: 'line-asm',
-    accessories: { endSensor: { on: true } }
-  });
+  // 4 Fork AGVs trên Tầng 3 (VEH_AGV_FORK_01 có càng nâng trực tiếp Pallet ESD sàn)
+  const v3Specs = [
+    { code: 'V31', x: 25000, y: 8800 },
+    { code: 'V32', x: 25000, y: 22400 },
+    { code: 'V33', x: 50200, y: 8800 },
+    { code: 'V34', x: 50200, y: 22400 }
+  ];
+  for (const vs of v3Specs) {
+    add('VEH_AGV_FORK_01', 'lg-forklift', {
+      name: `Xe AGV Càng Nâng SMT ${vs.code}`,
+      flowLabel: vs.code,
+      levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-log',
+      vehMode: 'auto_flow', vehSpeedM_s: 2.0, vehLoadSec: 1.0,
+      x: vs.x, y: vs.y, rotDeg: 0
+    });
+  }
 
-  const opAsm2In = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Input Luồng 2', opRole: 'input', stationCode: 'IN', useJig: false,
-    cycleTimeSec: 0.35, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 5600, y: 16650, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNT_TOTE_KLT_01', 'lg-tote-klt', {
-    name: 'Thùng phôi Luồng 2', containerKind: 'input', capacity: 36, linkedOpId: opAsm2In.id,
-    x: 4600, y: 16650, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP B3 (Trạm Hàn tay)', opRole: 'station', stationCode: 'B3',
-    cycleTimeSec: 0.55, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 13600, y: 16650, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('STN_SOLDER_HAND_01', 'ws-single', {
-    name: 'Trạm hàn tay hút khói', roofLabel: 'HÀN TAY', testCode: 'B3', machineMode: 'offline',
-    handlingTimeSec: 0.4, testTimeSec: 1.0,
-    x: 13600, y: 17750, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  const opAsm2Out = add('OPR_OPERATOR_01', 'ws-single', {
-    name: 'OP Ra hàng Luồng 2', opRole: 'output', stationCode: 'OUT',
-    cycleTimeSec: 0.4, pickTimeSec: 0.35, placeTimeSec: 0.35,
-    x: 17700, y: 17500, rotDeg: 90, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-  add('CNT_PALLET_WOOD_01', 'lg-pallet', {
-    name: 'Pallet Gỗ thành phẩm P3', flowLabel: 'P3', containerKind: 'output', capacity: 6, linkedOpId: opAsm2Out.id,
-    x: 19600, y: 17600, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-asm'
-  });
-
-  // Bàn kỹ sư QC & Trạm kiểm tra kính hiển vi (hạ tầng trang trí khu điều hành & QC)
-  add('STN_LINE_LEADER_01', 'ws-qc', {
-    name: 'Trạm điều hành MES', x: 24500, y: 16600, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-struct'
-  });
-  add('STN_QC_MICROSCOPE_01', 'ws-qc', {
-    name: 'Bàn QC Kính hiển vi', x: 31100, y: 9000, rotDeg: 90, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-
-  // ========================================================================
-  // KHU 3: ĐỘI XE 5S ĐA CHUYỀN + KHO SELECTIVE + HẠ TẦNG PHÒNG SẠCH
-  // ========================================================================
-  add('VEH_FORKLIFT_ELEC_01', 'lg-forklift', {
-    name: 'Xe nâng điện V1 (Gom PX → C)', flowLabel: 'V1', vehMode: 'auto_flow',
-    vehSpeedM_s: 1.8, vehLoadSec: 1.4, x: 27800, y: 18600, rotDeg: -90,
-    zoneId: 'zone-log', lineId: 'line-log'
-  });
-  add('VEH_AGV_FORK_01', 'lg-forklift', {
-    name: 'Xe AGV Nâng Pallet V2', flowLabel: 'V2', vehMode: 'auto_flow',
-    vehSpeedM_s: 1.6, vehLoadSec: 1.5, x: 21500, y: 20400, rotDeg: 0,
-    zoneId: 'zone-log', lineId: 'line-log'
-  });
-  add('VEH_AGV_UNDERRIDE_01', 'lg-forklift', {
-    name: 'AGV Chui gầm V3', flowLabel: 'V3', vehMode: 'auto_flow',
-    vehSpeedM_s: 1.4, vehLoadSec: 1.5, x: 10400, y: 20400, rotDeg: 0,
-    zoneId: 'zone-log', lineId: 'line-log'
-  });
-
-  // Hạ tầng nhà xưởng & kho chuyên nghiệp
-  add('FAC_AIR_SHOWER_01', 'mc-plc-cab', {
-    name: 'Buồng thổi bụi Air Shower', x: 1100, y: 11600, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-struct'
-  });
-  add('FAC_ESD_TURNSTILE_01', 'mc-plc-cab', {
-    name: 'Cổng kiểm tra ESD', x: 1100, y: 9800, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-struct'
-  });
-  add('FAC_OFFICE_BOOTH_01', 'ws-qc', {
-    name: 'Phòng điều hành xưởng', roofLabel: 'MES OFFICE', x: 2600, y: 21800, rotDeg: 0, zoneId: 'zone-asm', lineId: 'line-struct'
-  });
-  add('LGC_ANDON_BOARD_01', 'mc-plc-cab', {
-    name: 'Bảng TV KPI & Andon', x: 14500, y: 6950, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-struct'
-  });
-  add('LGC_PLC_CABINET_01', 'mc-plc-cab', {
-    name: 'Tủ điện PLC trung tâm', x: 3400, y: 6950, rotDeg: 0, zoneId: 'zone-smt', lineId: 'line-struct'
+  // Thiết bị phụ trợ phòng sạch Tầng 3 (line-struct)
+  add('STR_DRY_CABINET_01', 'lg-rack-3t', {
+    name: 'Tủ chống ẩm linh kiện IC #1',
+    levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-struct',
+    x: 1800, y: 8800, rotDeg: 90
   });
   add('STR_DRY_CABINET_01', 'lg-rack-3t', {
-    name: 'Tủ chống ẩm linh kiện ESD', x: 3300, y: 2400, rotDeg: 90, zoneId: 'zone-smt', lineId: 'line-struct'
+    name: 'Tủ chống ẩm linh kiện IC #2',
+    levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-struct',
+    x: 1800, y: 22400, rotDeg: 90
   });
-  add('LGC_FIRE_STATION_01', 'mc-plc-cab', {
-    name: 'Trụ PCCC 5S', x: 15100, y: 22800, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-struct'
+  add('LGC_PLC_CABINET_01', 'mc-plc-cab', {
+    name: 'Tủ điều khiển PLC Phòng sạch Bắc',
+    levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-struct',
+    x: 1800, y: 15600, rotDeg: 90
   });
-  add('LGC_AGV_CHARGER_01', 'mc-plc-cab', {
-    name: 'Trạm sạc AGV', x: 8200, y: 22400, rotDeg: 180, zoneId: 'zone-asm', lineId: 'line-struct'
+  add('LGC_PLC_CABINET_01', 'mc-plc-cab', {
+    name: 'Tủ điều khiển PLC Phòng sạch Nam',
+    levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-struct',
+    x: 1800, y: 29200, rotDeg: 90
   });
-  add('STR_PALLET_RACK_01', 'lg-rack-3t', {
-    name: 'Kệ Selective Kho #1', x: 35800, y: 4600, rotDeg: 90, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-  add('STR_PALLET_RACK_01', 'lg-rack-3t', {
-    name: 'Kệ Selective Kho #2', x: 35800, y: 8600, rotDeg: 90, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-  add('STR_PALLET_RACK_01', 'lg-rack-3t', {
-    name: 'Kệ Selective Kho #3', x: 35800, y: 12600, rotDeg: 90, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-  add('MCH_PALLET_WRAPPER_01', 'mc-packer', {
-    name: 'Máy quấn màng Pallet', roofLabel: 'WRAPPER', x: 35000, y: 16400, rotDeg: 0, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-  add('FAC_HIGHSPEED_DOOR_01', 'mc-plc-cab', {
-    name: 'Cửa cuốn nhanh kho xuất', x: 37600, y: 19200, rotDeg: 90, zoneId: 'zone-log', lineId: 'line-struct'
-  });
-  add('FAC_DOCK_LEVELER_01', 'mc-plc-cab', {
-    name: 'Cửa Dock xuất hàng', x: 35800, y: 21800, rotDeg: 0, zoneId: 'zone-log', lineId: 'line-struct'
+  add('LGC_ANDON_BOARD_01', 'mc-plc-cab', {
+    name: 'Bảng KPI & Andon Trung Tâm SMT Tầng 3',
+    levelId: 'lv-3', zoneId: 'zone-f3-smt', lineId: 'line-struct',
+    x: 25000, y: 39200, rotDeg: 180
   });
 
+  // ==========================================================================
+  // TẦNG 2 (lv-2): 5 ĐẠI CHUYỀN 4 CÔNG ĐOẠN (PTH → AS → TEST → PK) + 3 AGV VF1–VF3
+  // ==========================================================================
+  const asmYs = [5800, 12400, 19000, 25600, 32200];
+  for (let k = 1; k <= 5; k++) {
+    const lineY = asmYs[k - 1];
+    const lineCode = `ASM-${String(k).padStart(2, '0')}`;
+    const lineId = `line-asm-${String(k).padStart(2, '0')}`;
+
+    floorMarkings.push({
+      id: `fm-asm-${String(k).padStart(2, '0')}`,
+      levelId: 'lv-2',
+      markingType: 'yellow_esd',
+      label: lineCode,
+      name: `Đại chuyền ${lineCode} · PTH → Hàn sóng → Lắp ráp AS → Test đôi → Đóng gói Pallet`,
+      targetUph: 2570,
+      x: 4000,
+      y: lineY - 2300,
+      w: 43800,
+      d: 4700
+    });
+
+    // --- 1. Công đoạn PTH (x = 4500 .. 18280) ---
+    add('JIG_LIFTER_01', 'cv-turn-1m', {
+      name: `${lineCode} · Lifter Nâng Jig PTH`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      lifterMode: 'up', x: 5800, y: lineY, rotDeg: 0
+    });
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng cắm linh kiện PTH (4.6m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 8600, y: lineY, l: 4600, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40,
+      accessories: {
+        lamp: { on: true },
+        sop: { left: false, right: true },
+        andon: { on: true },
+        endSensor: { on: true },
+        jigLoop: { enabled: true, jigType: 'JIG_CARRIER_01', count: 5 },
+        mountedAccs: [{ id: `ion-${k}`, kind: 'ionizer_bar', posFrac: 0.55, side: 'center' }]
+      }
+    });
+    const opPthIn = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Nạp Phôi PTH`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'input', stationCode: 'IN', useJig: true,
+      cycleTimeSec: 1.28, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 6900, y: lineY + 920, rotDeg: 180
+    });
+    add('CNT_PALLET_ESD_01', 'lg-pallet', {
+      name: `Pallet Cấp Phôi PTH IP${k}`,
+      flowLabel: `IP${k}`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      containerKind: 'input', capacity: 48, linkedOpId: opPthIn.id,
+      x: 4550, y: lineY + 1000, rotDeg: 0
+    });
+    const chairP1 = add('STN_ESD_CHAIR_01', 'ws-single', {
+      name: `${lineCode} · Ghế ESD Trạm P1`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 8900, y: lineY + 1020, rotDeg: 180
+    });
+    add('OPR_OPERATOR_SEATED_01', 'ws-single', {
+      name: `${lineCode} · OP Cắm Linh Kiện P1 (Ngồi)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'station', stationCode: 'P1', seated: true, seatPartId: chairP1.id,
+      cycleTimeSec: 1.35, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 8900, y: lineY + 1020, rotDeg: 180
+    });
+    add('STR_MAT_SHELF_01', 'mod-mat-shelf-rack', {
+      name: `${lineCode} · Kệ Giá Liệu Nghiêng 2 Tầng`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      moduleId: 'material_shelf_rack', assetId: 'STR_MAT_SHELF_01',
+      shelfTiers: 2, shelfTilt: 'tilted',
+      x: 8900, y: lineY - 950, rotDeg: 0
+    });
+    add('MCH_FLUX_SPRAY_01', 'mc-cnc', {
+      name: `${lineCode} · Buồng Phun Flux`,
+      roofLabel: 'FLUX',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 11450, y: lineY, l: 1100, rotDeg: 0,
+      testCode: 'FLX', testTimeSec: 1.30, manualCycleTime: true
+    });
+    add('MCH_WAVE_SOLDER_PTH_01', 'mc-oven-9m', {
+      name: `${lineCode} · Lò Hàn Sóng PTH`,
+      roofLabel: 'WAVE SOLDER',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 13290, y: lineY, l: 2580, rotDeg: 0,
+      testCode: 'WAV', testTimeSec: 1.38, manualCycleTime: true
+    });
+    add('CNV_PTH_CHAIN_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng Xích PTH & Quạt Hạ Nhiệt (2.7m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 15930, y: lineY, l: 2700, w: 562, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40,
+      accessories: { coolingFan: { on: true }, endSensor: { on: true } }
+    });
+    add('CNV_JIG_RETURN_01', 'cv-roller-2.4m', {
+      name: `${lineCode} · Băng Hồi Jig Gầm PTH (10.98m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      moduleId: 'belt_conveyor_1m',
+      x: 11790, y: lineY, l: 10980, w: 420, h: 250, rotDeg: 180,
+      pitchCm: 30, pitchSec: null, speedM_s: null,
+      accessories: { endSensor: { on: false } }
+    });
+    add('JIG_LIFTER_01', 'cv-turn-1m', {
+      name: `${lineCode} · Lifter Hạ Jig PTH`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      lifterMode: 'down', x: 17780, y: lineY, rotDeg: 0
+    });
+    add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP A1 (Tháo Jig PTH → AS)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'station', stationCode: 'A1', releaseJig: false,
+      cycleTimeSec: 1.30, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 16850, y: lineY + 920, rotDeg: 180
+    });
+
+    // --- 2. Công đoạn Lắp ráp AS (x = 19100 .. 27200) ---
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng Lắp Ráp AS (5.6m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 21900, y: lineY, l: 5600, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40,
+      accessories: {
+        shelf: { left: false, right: true, width: 280 },
+        lamp: { on: true },
+        sop: { left: false, right: true },
+        andon: { on: true },
+        sopBar: { on: true },
+        endSensor: { on: true },
+        railDevices: [
+          { id: `as-start-${k}`, kind: 'start_button', posFrac: 0.25, side: 'right', scope: 'product' },
+          { id: `as-trig-${k}`, kind: 'trigger_sensor', posFrac: 0.78, side: 'right', scope: 'product' }
+        ]
+      }
+    });
+    add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP A2 (Lắp Vỏ & Điểm Keo 2 Làn)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'station', stationCode: 'A2',
+      cycleTimeSec: 1.34, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 21400, y: lineY + 920, rotDeg: 180
+    });
+    add('MCH_GLUE_SEMI_DUAL_01', 'mc-cnc', {
+      name: `${lineCode} · Máy Điểm Keo 2 Làn + Bình Keo`,
+      roofLabel: 'GLUE 2L',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      glueTankOn: true, glueTankSide: 'right', testCode: null,
+      cycleTimeSec: 1.32, manualCycleTime: true,
+      x: 21400, y: lineY - 1050, rotDeg: 0
+    });
+    add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP A3 (Cụm Mô-đun Nguồn)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'station', stationCode: 'A3',
+      cycleTimeSec: 1.32, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 23600, y: lineY + 920, rotDeg: 180
+    });
+    add('MCH_SCREW_XY_01', 'mc-cnc', {
+      name: `${lineCode} · Máy Bắt Vít Tự Động XY`,
+      roofLabel: 'AUTO SCREW',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 25250, y: lineY, l: 1100, rotDeg: 0,
+      testCode: 'SCR', testTimeSec: 1.35, manualCycleTime: true
+    });
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng Nối AS → Test (1.4m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 26500, y: lineY, l: 1400, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40
+    });
+
+    // --- 3. Công đoạn Test Đôi ICT/FCT (x = 27200 .. 34600) ---
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng Kiểm Tra ICT/FCT (7.4m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 30900, y: lineY, l: 7400, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40,
+      accessories: { lamp: { on: true }, andon: { on: true }, endSensor: { on: true } }
+    });
+    add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Test T1 (2 Máy ICT Song Song)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'test', stationCode: 'T1',
+      cycleTimeSec: 1.28, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 30200, y: lineY - 920, rotDeg: 0
+    });
+    add('MCH_TEST_AUTO_01', 'mc-aoi', {
+      name: `${lineCode} · Máy Test ICT/FCT #1`,
+      roofLabel: 'ICT-1',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      testCode: 'T1', machineMode: 'offline',
+      handlingTimeSec: 0.40, testTimeSec: 2.30, failRatePct: 4, manualCycleTime: true,
+      x: 29200, y: lineY - 1820, rotDeg: 0
+    });
+    add('MCH_TEST_AUTO_01', 'mc-aoi', {
+      name: `${lineCode} · Máy Test ICT/FCT #2`,
+      roofLabel: 'ICT-2',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      testCode: 'T1', machineMode: 'offline',
+      handlingTimeSec: 0.40, testTimeSec: 2.30, failRatePct: 4, manualCycleTime: true,
+      x: 31200, y: lineY - 1820, rotDeg: 0
+    });
+    const opTestNg = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Phân Loại NG Test`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'output', stationCode: 'NG',
+      cycleTimeSec: 1.26, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 33400, y: lineY + 920, rotDeg: 180
+    });
+    add('CNT_TOTE_KLT_01', 'lg-tote-klt', {
+      name: `${lineCode} · Thùng NG Test`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      color: '#dc2626', containerKind: 'output', capacity: 24, linkedOpId: opTestNg.id,
+      x: 33400, y: lineY + 1580, rotDeg: 0
+    });
+    add('STN_QC_MICROSCOPE_01', 'ws-qc', {
+      name: `${lineCode} · Bàn QC Kính Hiển Vi`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId: 'line-struct',
+      x: 28200, y: lineY + 1350, rotDeg: 180
+    });
+
+    // --- 4. Công đoạn Đóng gói PK & Xếp Pallet (x = 34600 .. 46800) ---
+    add('MCH_LASER_MARK_01', 'mc-aoi', {
+      name: `${lineCode} · Máy Khắc Laser QR`,
+      roofLabel: 'LASER QR',
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 35075, y: lineY, l: 950, rotDeg: 0,
+      testCode: 'LSR', testTimeSec: 1.28, manualCycleTime: true
+    });
+    add('CNV_BELT_1M_01', 'mod-belt-1m', {
+      name: `${lineCode} · Băng Đóng Gói Cuối Chuyền (5.45m)`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      x: 38275, y: lineY, l: 5450, w: 600, h: 800, rotDeg: 0,
+      speedM_s: 0.75, pitchCm: 30, pitchSec: 0.40,
+      accessories: { lamp: { on: true }, endSensor: { on: true } }
+    });
+    const opPkOut = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Đóng Thùng Carton`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'output', stationCode: 'OUT',
+      cycleTimeSec: 1.28, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 39800, y: lineY + 920, rotDeg: 180
+    });
+    add('STN_PACKING_BENCH_01', 'ws-single', {
+      name: `${lineCode} · Bàn Soạn Phụ Kiện Đóng Gói`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId: 'line-struct',
+      x: 37600, y: lineY + 1350, rotDeg: 180
+    });
+    add('CNT_CARTON_BOX_01', 'lg-carton', {
+      name: `${lineCode} · Thùng Carton #1`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      containerKind: 'output', capacity: 2, linkedOpId: opPkOut.id,
+      x: 39500, y: lineY + 1680, rotDeg: 0
+    });
+    add('CNT_CARTON_BOX_01', 'lg-carton', {
+      name: `${lineCode} · Thùng Carton #2`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      containerKind: 'output', capacity: 2, linkedOpId: opPkOut.id,
+      x: 40200, y: lineY + 1680, rotDeg: 0
+    });
+    const opPack = add('OPR_OPERATOR_01', 'ws-single', {
+      name: `${lineCode} · OP Xếp Thùng Lên Pallet`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      opRole: 'packing', stationCode: 'PACK',
+      cycleTimeSec: 1.26, pickTimeSec: 0.18, placeTimeSec: 0.18, manualCycleTime: true,
+      x: 42800, y: lineY + 1000, rotDeg: 0
+    });
+    add('CNT_PALLET_PLASTIC_01', 'lg-pallet', {
+      name: `Pallet Thành Phẩm PF${k}`,
+      flowLabel: `PF${k}`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      containerKind: 'output', capacity: 4,
+      x: 45400, y: lineY + 1000, rotDeg: 0
+    });
+    add('CNT_PALLET_PLASTIC_01', 'lg-pallet', {
+      name: `Pallet Dự Phòng PF${k}`,
+      flowLabel: `PF${k}`,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId,
+      containerKind: 'output', capacity: 4, linkedOpId: opPack.id,
+      x: 42800, y: lineY + 1950, rotDeg: 0
+    });
+  }
+
+  // 3 Fork AGVs trên Tầng 2 (VF1..VF3) gom Pallet Thành phẩm PF1..PF5 qua thang E3/E4 xuống Kho Tầng 1
+  const vf2Specs = [
+    { code: 'VF1', x: 50200, y: 9000 },
+    { code: 'VF2', x: 50200, y: 19000 },
+    { code: 'VF3', x: 50200, y: 31000 }
+  ];
+  for (const vfs of vf2Specs) {
+    add('VEH_AGV_FORK_01', 'lg-forklift', {
+      name: `Xe AGV Thành Phẩm ${vfs.code}`,
+      flowLabel: vfs.code,
+      levelId: 'lv-2', zoneId: 'zone-f2-asm', lineId: 'line-log',
+      vehMode: 'auto_flow', vehSpeedM_s: 2.0, vehLoadSec: 1.0,
+      x: vfs.x, y: vfs.y, rotDeg: 0
+    });
+  }
+
+  // ==========================================================================
+  // TẦNG 1 (lv-1): KHO SELECTIVE 12 KỆ, 4 Ô TẬP KẾT WH1–WH4, 4 CỬA DOCK & ĐOÀN THAM QUAN
+  // ==========================================================================
+  const whZoneYs = [5000, 13200, 21400, 29600];
+  whZoneYs.forEach((zy, idx) => {
+    const whCode = `WH${idx + 1}`;
+    floorMarkings.push({
+      id: `fm-lv1-wh${idx + 1}`,
+      levelId: 'lv-1',
+      markingType: 'green_ok_wip_fg',
+      label: whCode,
+      floorLabel: `${whCode} · FG STAGING`,
+      name: `Khu Tập Kết Thành Phẩm ${whCode} (Xếp 2 Tầng)`,
+      x: 34000, y: zy, w: 6400, d: 5600
+    });
+  });
+  floorMarkings.push(
+    {
+      id: 'fm-lv1-iqc',
+      levelId: 'lv-1',
+      markingType: 'orange_hold_qc',
+      label: 'IQC',
+      floorLabel: 'IQC · HOLD QC',
+      name: 'Khu Kiểm Tra Vật Tư & Hàng Chờ IQC',
+      excludeFromVehicleFlow: true,
+      x: 42400, y: 15600, w: 4200, d: 4000
+    },
+    {
+      id: 'fm-lv1-pccc',
+      levelId: 'lv-1',
+      markingType: 'red_white_keepclear',
+      label: 'PCCC',
+      floorLabel: 'PCCC · KEEP CLEAR',
+      name: 'Khu Trụ PCCC & Lối Thoát Hiểm (Giữ Trống)',
+      x: 26000, y: 37400, w: 3200, d: 1400
+    }
+  );
+
+  // 12 Kệ Kho Selective 3 Tầng + Kiện Pallet lưu trữ trên dầm tầng 2 (z = 1450mm)
+  const rackXs = [8000, 14500, 21000, 27500];
+  const rackYs = [8500, 19500, 30500];
+  let rackSeq = 1;
+  for (const ry of rackYs) {
+    for (const rx of rackXs) {
+      const rack = add('STR_PALLET_RACK_01', 'lg-rack-3t', {
+        name: `Kệ Selective 3 Tầng #${String(rackSeq).padStart(2, '0')}`,
+        levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+        x: rx, y: ry, rotDeg: 0
+      });
+      if (rackSeq % 2 === 1) {
+        add('CNT_PALLET_WOOD_01', 'lg-pallet', {
+          name: `Pallet Lưu Kho Kệ #${rackSeq}A`,
+          levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+          supportPartId: rack.id,
+          x: rx - 650, y: ry, z: 1450, rotDeg: 0
+        });
+        add('CNT_PALLET_WOOD_01', 'lg-pallet', {
+          name: `Pallet Lưu Kho Kệ #${rackSeq}B`,
+          levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+          supportPartId: rack.id,
+          x: rx + 650, y: ry, z: 1450, rotDeg: 0
+        });
+      }
+      rackSeq += 1;
+    }
+  }
+
+  // 2 Máy Quấn Màng Pallet Tự Động
+  add('MCH_PALLET_WRAPPER_01', 'mc-packer', {
+    name: 'Máy Quấn Màng Pallet Tự Động #1',
+    roofLabel: 'WRAPPER 1',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 43800, y: 10200, rotDeg: 0
+  });
+  add('MCH_PALLET_WRAPPER_01', 'mc-packer', {
+    name: 'Máy Quấn Màng Pallet Tự Động #2',
+    roofLabel: 'WRAPPER 2',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 43800, y: 27800, rotDeg: 0
+  });
+
+  // 4 Cửa Cuốn Nhanh & Cửa Dock Xuất Nhập Hàng dọc Tường Tây
+  const dockYs = [8500, 16000, 23500, 31000];
+  dockYs.forEach((dy, idx) => {
+    add('FAC_HIGHSPEED_DOOR_01', 'st-roller-door', {
+      name: `Cửa Cuốn Nhanh Dock #${idx + 1}`,
+      levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+      x: 3200, y: dy, rotDeg: 90
+    });
+    add('FAC_DOCK_LEVELER_01', 'mc-plc-cab', {
+      name: `Sàn Nâng Thủy Lực Dock #${idx + 1}`,
+      levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+      x: 1500, y: dy, rotDeg: 90
+    });
+  });
+
+  // Đội Xe Nâng Điện Kho Tầng 1 (VF4 chạy auto_flow hỗ trợ T2⇅T1; Reach Truck đỗ tĩnh giữa lối kệ)
+  add('VEH_FORKLIFT_ELEC_01', 'lg-forklift', {
+    name: 'Xe Nâng Điện Kho Thành Phẩm VF4',
+    flowLabel: 'VF4',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-log',
+    vehMode: 'auto_flow', vehSpeedM_s: 2.1, vehLoadSec: 1.0,
+    x: 49800, y: 20000, rotDeg: 0
+  });
+  add('VEH_REACH_TRUCK_01', 'lg-forklift', {
+    name: 'Xe Nâng Tầm Cao Reach Truck (Trực Kho)',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    vehMode: 'idle', x: 17800, y: 14000, rotDeg: 90
+  });
+
+  // Hạ tầng Nhà xưởng, Trạm Sạc AGV, Phòng Điều Hành WMS/MES, Air Shower, Turnstile, Máy Nén Khí & Trụ PCCC
+  add('LGC_AGV_CHARGER_01', 'mc-plc-cab', {
+    name: 'Trạm Sạc AGV Kho #1',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 47600, y: 16800, rotDeg: 90
+  });
+  add('LGC_AGV_CHARGER_01', 'mc-plc-cab', {
+    name: 'Trạm Sạc AGV Kho #2',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 47600, y: 18600, rotDeg: 90
+  });
+  add('FAC_OFFICE_BOOTH_01', 'ws-qc', {
+    name: 'Phòng Điều Hành WMS & MES Trung Tâm',
+    roofLabel: 'WMS & MES CONTROL',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 44500, y: 35600, rotDeg: 0
+  });
+  add('FAC_AIR_SHOWER_01', 'mc-plc-cab', {
+    name: 'Buồng Thổi Bụi Phòng Sạch Air Shower',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 44200, y: 2400, rotDeg: 0
+  });
+  add('FAC_ESD_TURNSTILE_01', 'mc-plc-cab', {
+    name: 'Cổng Kiểm Tra Tĩnh Điện ESD',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 46800, y: 2400, rotDeg: 0
+  });
+  add('FAC_AIR_COMPRESSOR_01', 'mc-plc-cab', {
+    name: 'Cụm Máy Nén Khí Trục Vít Trung Tâm',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 8000, y: 37600, rotDeg: 0
+  });
+  add('LGC_FIRE_STATION_01', 'mc-plc-cab', {
+    name: 'Trụ PCCC 5S Kho Tầng 1',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-struct',
+    x: 27600, y: 39100, rotDeg: 180
+  });
+
+  // Đoàn Tham Quan / Kiểm Tra 5S Di Chuyển Theo 3 Ghim Định Vị Trên Tầng 1
+  const crowdCg1 = add('OPR_CROWD_GROUP_01', 'ws-single', {
+    id: 'crowd-cg1',
+    name: 'Đoàn Kỹ Sư Kiểm Tra 5S (CG1)',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-log',
+    crowdCode: 'CG1', flowLabel: 'CG1',
+    crowdCount: 5, crowdSpeedM_s: 1.15, crowdGapSec: 0.75, crowdLoop: true,
+    x: 31200, y: 4200, rotDeg: 0
+  });
+  const pin1 = add('LGC_WAYPOINT_PIN_01', 'mc-plc-cab', {
+    id: 'pin-lv1-1',
+    name: 'Ghim Kiểm Tra Kệ Bắc (PIN1)',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-log',
+    pinCode: 'PIN1', flowLabel: 'PIN1', pinRadiusM: 1.4, pinDwellSec: 1.5,
+    x: 31200, y: 14000, rotDeg: 0
+  });
+  const pin2 = add('LGC_WAYPOINT_PIN_01', 'mc-plc-cab', {
+    id: 'pin-lv1-2',
+    name: 'Ghim Kiểm Tra Trung Tâm (PIN2)',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-log',
+    pinCode: 'PIN2', flowLabel: 'PIN2', pinRadiusM: 1.4, pinDwellSec: 1.5,
+    x: 31200, y: 26000, rotDeg: 0
+  });
+  const pin3 = add('LGC_WAYPOINT_PIN_01', 'mc-plc-cab', {
+    id: 'pin-lv1-3',
+    name: 'Ghim Kiểm Tra Khu Nam (PIN3)',
+    levelId: 'lv-1', zoneId: 'zone-f1-wh', lineId: 'line-log',
+    pinCode: 'PIN3', flowLabel: 'PIN3', pinRadiusM: 1.4, pinDwellSec: 1.5,
+    x: 31200, y: 35000, rotDeg: 0
+  });
+
+  p.floorMarkings = floorMarkings;
   p.parts = parts;
+  p._partSeq = seq;
+
+  // ==========================================================================
+  // LƯU TRÌNH XE ĐA TẦNG (2 CHUỖI TÁCH BIỆT: T3➔T2 CẤP PHÔI PTH & T2➔T1 NHẬP KHO FG)
+  // ==========================================================================
+  p.vehicleRouting = ensureVehicleRoutingGraph({
+    enabled: true,
+    autoSync: true,
+    preferYellowAisles: true,
+    nodes: [
+      // Chuỗi 1: AGV SMT Tầng 3 (V31..V34) -> PS1..PS10 -> E1, E2 -> IP1..IP5 (unload_reset) -> HOME
+      {
+        id: 'vn-act-v3',
+        type: 'veh_actor',
+        partId: null,
+        x: 40,
+        y: 80,
+        vehLabels: 'V3X',
+        title: 'Đội AGV SMT Tầng 3',
+        shape: 'actor',
+        color: '#06b6d4'
+      },
+      {
+        id: 'vn-trg-ps',
+        type: 'veh_trigger',
+        partId: null,
+        x: 265,
+        y: 80,
+        vehLabels: 'V3X',
+        targetPattern: 'PSX',
+        condition: 'full',
+        thresholdCount: 1,
+        title: 'Pallet SMT Tầng 3 (PS1–PS10)',
+        shape: 'pill',
+        color: '#eab308'
+      },
+      {
+        id: 'vn-elv-32',
+        type: 'veh_elevator',
+        partId: null,
+        targetLevelId: '',
+        x: 490,
+        y: 80,
+        targetPattern: 'E1, E2',
+        action: 'transit',
+        dwellSec: 0.65,
+        title: 'Thang máy WIP T3⇅T2 (E1, E2)',
+        shape: 'rect',
+        color: '#8b5cf6'
+      },
+      {
+        id: 'vn-drp-ip',
+        type: 'veh_dropoff',
+        partId: null,
+        markingId: null,
+        x: 715,
+        y: 80,
+        targetPattern: 'IPX',
+        action: 'unload_reset',
+        dwellSec: 1.0,
+        title: 'Cấp phôi PTH Tầng 2 (IP1–IP5)',
+        shape: 'rect',
+        color: '#0ea5e9'
+      },
+      {
+        id: 'vn-ret-3',
+        type: 'veh_return',
+        x: 940,
+        y: 80,
+        targetPattern: 'HOME',
+        action: 'park',
+        dwellSec: 0.4,
+        title: 'HOME Tầng 3',
+        shape: 'pill',
+        color: '#38bdf8'
+      },
+
+      // Chuỗi 2: Đội Xe Thành phẩm (VF1..VF4) -> PF1..PF5 -> E3, E4 -> WH1..WH4 (move_only) -> HOME
+      {
+        id: 'vn-act-vf',
+        type: 'veh_actor',
+        partId: null,
+        x: 40,
+        y: 230,
+        vehLabels: 'VFX',
+        title: 'Đội Xe Thành phẩm T2⇅T1',
+        shape: 'actor',
+        color: '#06b6d4'
+      },
+      {
+        id: 'vn-trg-pf',
+        type: 'veh_trigger',
+        partId: null,
+        x: 265,
+        y: 230,
+        vehLabels: 'VFX',
+        targetPattern: 'PFX',
+        condition: 'full',
+        thresholdCount: 1,
+        title: 'Pallet Thành phẩm Tầng 2 (PF1–PF5)',
+        shape: 'pill',
+        color: '#eab308'
+      },
+      {
+        id: 'vn-elv-21',
+        type: 'veh_elevator',
+        partId: null,
+        targetLevelId: '',
+        x: 490,
+        y: 230,
+        targetPattern: 'E3, E4',
+        action: 'transit',
+        dwellSec: 0.65,
+        title: 'Thang máy FG T2⇅T1 (E3, E4)',
+        shape: 'rect',
+        color: '#8b5cf6'
+      },
+      {
+        id: 'vn-drp-wh',
+        type: 'veh_dropoff',
+        partId: null,
+        markingId: null,
+        x: 715,
+        y: 230,
+        targetPattern: 'WHX',
+        action: 'move_only',
+        dwellSec: 1.2,
+        title: 'Kho Thành phẩm Tầng 1 (WH1–WH4)',
+        shape: 'rect',
+        color: '#22c55e'
+      },
+      {
+        id: 'vn-ret-1',
+        type: 'veh_return',
+        x: 940,
+        y: 230,
+        targetPattern: 'HOME',
+        action: 'park',
+        dwellSec: 0.4,
+        title: 'HOME',
+        shape: 'pill',
+        color: '#38bdf8'
+      }
+    ],
+    edges: [
+      { id: 've-c1-1', from: 'vn-act-v3', fromPort: 'right', to: 'vn-trg-ps', toPort: 'left', branch: 'ok' },
+      { id: 've-c1-2', from: 'vn-trg-ps', fromPort: 'right', to: 'vn-elv-32', toPort: 'left', branch: 'ok' },
+      { id: 've-c1-3', from: 'vn-elv-32', fromPort: 'right', to: 'vn-drp-ip', toPort: 'left', branch: 'ok' },
+      { id: 've-c1-4', from: 'vn-drp-ip', fromPort: 'right', to: 'vn-ret-3',  toPort: 'left', branch: 'ok' },
+      { id: 've-c2-1', from: 'vn-act-vf', fromPort: 'right', to: 'vn-trg-pf', toPort: 'left', branch: 'ok' },
+      { id: 've-c2-2', from: 'vn-trg-pf', fromPort: 'right', to: 'vn-elv-21', toPort: 'left', branch: 'ok' },
+      { id: 've-c2-3', from: 'vn-elv-21', fromPort: 'right', to: 'vn-drp-wh', toPort: 'left', branch: 'ok' },
+      { id: 've-c2-4', from: 'vn-drp-wh', fromPort: 'right', to: 'vn-ret-1',  toPort: 'left', branch: 'ok' }
+    ]
+  });
+
+  // ==========================================================================
+  // LƯU TRÌNH ĐOÀN NGƯỜI THAM QUAN & KIỂM TRA 5S TẦNG 1 (CG1 -> PIN1 -> PIN2 -> PIN3 -> HOME)
+  // ==========================================================================
+  p.crowdRouting = ensureCrowdRoutingGraph({
+    enabled: true,
+    autoSync: true,
+    nodes: [
+      {
+        id: 'cn-cg1',
+        type: 'crowd_actor',
+        partId: crowdCg1.id,
+        levelId: 'lv-1',
+        x: 44,
+        y: 100,
+        crowdCode: 'CG1',
+        crowdCount: 5,
+        speedM_s: 1.15,
+        gapSec: 0.75,
+        loop: true,
+        title: crowdCg1.name,
+        shape: 'actor',
+        color: '#0284c7'
+      },
+      {
+        id: 'cn-pin1',
+        type: 'crowd_pin',
+        partId: pin1.id,
+        levelId: 'lv-1',
+        x: 268,
+        y: 100,
+        pinCode: 'PIN1',
+        radiusM: 1.4,
+        dwellSec: 1.5,
+        title: pin1.name,
+        shape: 'pill',
+        color: '#ef4444'
+      },
+      {
+        id: 'cn-pin2',
+        type: 'crowd_pin',
+        partId: pin2.id,
+        levelId: 'lv-1',
+        x: 488,
+        y: 100,
+        pinCode: 'PIN2',
+        radiusM: 1.4,
+        dwellSec: 1.5,
+        title: pin2.name,
+        shape: 'pill',
+        color: '#ef4444'
+      },
+      {
+        id: 'cn-pin3',
+        type: 'crowd_pin',
+        partId: pin3.id,
+        levelId: 'lv-1',
+        x: 708,
+        y: 100,
+        pinCode: 'PIN3',
+        radiusM: 1.4,
+        dwellSec: 1.5,
+        title: pin3.name,
+        shape: 'pill',
+        color: '#ef4444'
+      },
+      {
+        id: 'cn-home',
+        type: 'crowd_return',
+        partId: null,
+        levelId: 'lv-1',
+        x: 928,
+        y: 100,
+        pinCode: 'HOME',
+        radiusM: 1.4,
+        dwellSec: 1.0,
+        title: 'Điểm xuất phát CG1',
+        shape: 'pill',
+        color: '#38bdf8'
+      }
+    ],
+    edges: [
+      { id: 'ce-1', from: 'cn-cg1',  fromPort: 'right', to: 'cn-pin1', toPort: 'left', branch: 'ok' },
+      { id: 'ce-2', from: 'cn-pin1', fromPort: 'right', to: 'cn-pin2', toPort: 'left', branch: 'ok' },
+      { id: 'ce-3', from: 'cn-pin2', fromPort: 'right', to: 'cn-pin3', toPort: 'left', branch: 'ok' },
+      { id: 'ce-4', from: 'cn-pin3', fromPort: 'right', to: 'cn-home', toPort: 'left', branch: 'ok' }
+    ]
+  });
+
   p.bookmarks = [];
   return p;
 }
 
-export function createProjectFromTemplate(templateId, catalog) {
-  if (templateId === 'smart-factory-showcase') {
-    return ensureMultiFloorSchema(createSmartFactoryShowcaseProject(catalog));
-  }
-  if (templateId === 'sim-demo-line') {
-    return ensureMultiFloorSchema(createSimDemoProject(catalog));
-  }
-  if (templateId === 'factory-sample') {
-    return ensureMultiFloorSchema(createMegaSampleFactory(catalog));
-  }
+export const createMegaSampleFactory = createEms3FloorMegafactoryProject;
 
+export function createProjectFromTemplate(templateId, catalog) {
   if (templateId === 'custom-free') {
     const p = createBlankFactory();
     p.meta = { name: 'Dự án Tự Xây Mặt Bằng', width: 48000, depth: 36000, gridStepX: 6000, gridStepY: 6000 };
     p.levels = [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 3600, visible: true }];
-    p.slabs = []; // Hoàn toàn chưa có sàn sẵn để người dùng tự kéo vẽ!
+    p.slabs = []; // Mặt bằng trống hoàn toàn để tự kéo vẽ sàn theo thiết kế riêng
     p.zones = [{ id: 'zone-a', name: 'Mặt bằng chung', x: 0, y: 0, w: 48000, d: 36000, color: '#38bdf8', visible: true }];
     p.lines = [{ id: 'line-01', zoneId: 'zone-a', name: 'Nhóm chính', color: '#38bdf8', visible: true }];
     p.paths = [];
@@ -1245,61 +1804,5 @@ export function createProjectFromTemplate(templateId, catalog) {
     return p;
   }
 
-  const t = PROJECT_TEMPLATES.find(x => x.id === templateId) || PROJECT_TEMPLATES[2];
-  const p = createBlankFactory();
-  p.meta = { name: `${t.name}`, width: t.w, depth: t.d, gridStepX: t.gx, gridStepY: t.gy };
-  p.levels = [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: t.wallH || 3600, visible: true }];
-  p.slabs = [{
-    id: uid('slab'),
-    levelId: 'lv-1',
-    name: 'Sàn Tầng 1',
-    x: 0, y: 0, w: t.w, d: t.d,
-    surface: t.surf || 'tile',
-    tileW: t.tw || 600,
-    tileL: t.tl || 600,
-    color: t.col || '#cbd5e1',
-    thickness: 160
-  }];
-  p.zones = [{ id: 'zone-a', name: 'Khu chính', x: 0, y: 0, w: t.w, d: t.d, color: '#0ea5e9', visible: true }];
-  p.lines = [{ id: 'line-01', zoneId: 'zone-a', name: 'Nhóm chính', color: '#38bdf8', visible: true }];
-  p.paths = t.wallH ? [{
-    id: 'wall-outer',
-    kind: 'wall',
-    levelId: 'lv-1',
-    layer: '1_COLUMN_WALL',
-    zoneId: 'zone-a',
-    width: 200,
-    height: t.wallH,
-    points: [{ x: 0, y: 0 }, { x: t.w, y: 0 }, { x: t.w, y: t.d }, { x: 0, y: t.d }, { x: 0, y: 0 }]
-  }] : [];
-  p.parts = [];
-
-  if (t.withMezz) {
-    p.levels.push({ id: 'lv-2', name: 'Tầng 2 / Gác lửng', elevation: 3600, height: 3400, visible: true });
-    p.slabs.push({
-      id: uid('slab'),
-      levelId: 'lv-2',
-      name: 'Sàn Gác Lửng Tôn Nhám',
-      x: 0, y: 0, w: Math.round(t.w * 0.55), d: t.d,
-      surface: 'checker_metal',
-      tileW: 1200, tileL: 2400,
-      color: '#64748b',
-      thickness: 160
-    });
-    const stairTpl = catalog.find(c => c.tplId === 'st-stairs');
-    if (stairTpl) {
-      p.parts.push(createPartFromTemplate(stairTpl, {
-        levelId: 'lv-1',
-        x: Math.round(t.w * 0.55) - 2200,
-        y: 2200,
-        z: 0,
-        h: 3600,
-        rotDeg: 180,
-        name: 'Cầu thang thép lên Tầng 2'
-      }));
-    }
-  }
-
-  p.bookmarks = [];
-  return p;
+  return ensureMultiFloorSchema(createEms3FloorMegafactoryProject(catalog));
 }

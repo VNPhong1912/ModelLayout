@@ -449,6 +449,7 @@ export function buildVehicleRoutingFromScene(factory, prevVr = null, forceRebuil
     p.lineId !== 'line-struct'
   );
   const dropZones = markings.filter(m =>
+    !m.excludeFromVehicleFlow &&
     String(m.label || '').trim() &&
     ['green_ok_wip_fg', 'red_ng', 'orange_hold_qc'].includes(m.markingType)
   );
@@ -649,9 +650,17 @@ export function buildVehicleRoutingFromScene(factory, prevVr = null, forceRebuil
   let edges = [...vr.edges];
   let ei = edges.length + 1;
 
-  // Thêm khối cho Xe mới chưa có trong flowchart
+  // Thêm khối cho Xe mới chưa có trong flowchart (bỏ qua nếu đã được phủ bởi khối mẫu ký tự đại diện V3X / VFX...)
   const existingVehIds = new Set(nodes.filter(n => n.type === 'veh_actor' && n.partId).map(n => n.partId));
-  const missingVehs = vehicles.filter(v => !existingVehIds.has(v.id));
+  const missingVehs = vehicles.filter(v =>
+    !existingVehIds.has(v.id) &&
+    !nodes.some(n =>
+      n.type === 'veh_actor' &&
+      !n.partId &&
+      normalizeLabelKey(n.vehLabels) !== 'VX' &&
+      matchesFlowLabelPattern(n.vehLabels, v.flowLabel || v.code || '')
+    )
+  );
   if (missingVehs.length) {
     const placeholderActor = nodes.find(n => n.type === 'veh_actor' && !n.partId && normalizeLabelKey(n.vehLabels) === 'VX');
     for (const v of missingVehs) {
@@ -683,9 +692,17 @@ export function buildVehicleRoutingFromScene(factory, prevVr = null, forceRebuil
     }
   }
 
-  // Thêm khối cho Pallet mới chưa có trong flowchart
+  // Thêm khối cho Pallet mới chưa có trong flowchart (bỏ qua nếu đã được phủ bởi khối mẫu ký tự đại diện PSX / PFX / IPX...)
   const existingPalIds = new Set(nodes.filter(n => n.type === 'veh_trigger' && n.partId).map(n => n.partId));
-  const missingPals = pallets.filter(p => !existingPalIds.has(p.id));
+  const missingPals = pallets.filter(p =>
+    !existingPalIds.has(p.id) &&
+    !nodes.some(n =>
+      (n.type === 'veh_trigger' || n.type === 'veh_dropoff') &&
+      !n.partId &&
+      !['PX', 'C'].includes(normalizeLabelKey(n.targetPattern)) &&
+      matchesFlowLabelPattern(n.targetPattern, p.flowLabel || p.code || '')
+    )
+  );
   if (missingPals.length) {
     const dropNode = nodes.find(n => n.type === 'veh_dropoff');
     const actors = nodes.filter(n => n.type === 'veh_actor');
@@ -724,9 +741,17 @@ export function buildVehicleRoutingFromScene(factory, prevVr = null, forceRebuil
     }
   }
 
-  // Thêm khối điểm tập kết 5S mới nếu chưa có
+  // Thêm khối điểm tập kết 5S mới nếu chưa có (bỏ qua nếu đã được phủ bởi khối mẫu ký tự đại diện WHX...)
   const existingZoneIds = new Set(nodes.filter(n => n.type === 'veh_dropoff' && n.markingId).map(n => n.markingId));
-  const missingZones = dropZones.filter(m => !existingZoneIds.has(m.id));
+  const missingZones = dropZones.filter(m =>
+    !existingZoneIds.has(m.id) &&
+    !nodes.some(n =>
+      n.type === 'veh_dropoff' &&
+      !n.markingId &&
+      normalizeLabelKey(n.targetPattern) !== 'C' &&
+      matchesFlowLabelPattern(n.targetPattern, m.label || '')
+    )
+  );
   if (missingZones.length) {
     const placeholderDrop = nodes.find(n => n.type === 'veh_dropoff' && !n.markingId && normalizeLabelKey(n.targetPattern) === 'C');
     const homeNode = nodes.find(n => n.type === 'veh_return');
@@ -760,7 +785,14 @@ export function buildVehicleRoutingFromScene(factory, prevVr = null, forceRebuil
 
   // Thêm khối Thang máy mới nếu trên mặt bằng vừa đặt Thang máy chưa có trong flowchart
   const existingElevIds = new Set(nodes.filter(n => n.type === 'veh_elevator' && n.partId).map(n => n.partId));
-  const missingElevs = elevators.filter(ev => !existingElevIds.has(ev.id));
+  const missingElevs = elevators.filter(ev =>
+    !existingElevIds.has(ev.id) &&
+    !nodes.some(n =>
+      n.type === 'veh_elevator' &&
+      !n.partId &&
+      matchesFlowLabelPattern(n.targetPattern, ev.flowLabel || ev.code || '')
+    )
+  );
   if (missingElevs.length) {
     for (const ev of missingElevs) {
       const evCode = String(ev.flowLabel || ev.code || 'E1').trim();
@@ -1322,6 +1354,13 @@ export class Pathfinder5S {
       }
     }
     return { blocked: false };
+  }
+
+  isBlockedAt(wxM, wzM, radiusM = 0.36, excludePartId = null) {
+    if (this.isFootprintBlocked(wxM, wzM, radiusM, excludePartId).blocked) return true;
+    const cell = this._toCell(wxM, wzM);
+    const idx = cell.r * this.cols + cell.c;
+    return Boolean(this.hardKeepOut[idx] || this.blocked[idx]);
   }
 
   _toCell(wxM, wzM) {
@@ -2762,10 +2801,11 @@ export class VehicleFlowCoordinator {
           (Array.isArray(ev.servedLevelIds) ? ev.servedLevelIds.includes(lvId) : (ev.lowerLevelId === lvId || ev.upperLevelId === lvId)) &&
           (!ePat || matchesFlowLabelPattern(ePat, ev.label))
         );
-        matching.sort((a, b) =>
-          Math.hypot(a.centerXZ.x - curPosM.x, a.centerXZ.z - curPosM.z) -
-          Math.hypot(b.centerXZ.x - curPosM.x, b.centerXZ.z - curPosM.z)
-        );
+        const elevLoadScore = (ev) =>
+          Math.hypot(ev.centerXZ.x - curPosM.x, ev.centerXZ.z - curPosM.z) +
+          (ev.queue?.length || 0) * 12.0 +
+          (ev.occupantAgvId ? 8.0 : 0);
+        matching.sort((a, b) => elevLoadScore(a) - elevLoadScore(b));
         chosenElev = matching[0] || Array.from(this.elevators.values()).find(ev => !ePat || matchesFlowLabelPattern(ePat, ev.label)) || null;
       }
       if (!chosenElev || !chosenElev.toLevelId) {
@@ -2879,11 +2919,30 @@ export class VehicleFlowCoordinator {
       const lbl = this._getContainerFlowLabel(cnt);
       const liveP = cnt.curWorldPosM || cnt.worldCenter;
       if (lbl && matchesFlowLabelPattern(pat, lbl)) {
+        let posM = { x: liveP.x, y: agv.baseY, z: liveP.z };
+        if (agv.carryingCargo && stepNode.action !== 'pass') {
+          const cardinal = [[-1.05, 0], [1.05, 0], [0, -1.05], [0, 1.05]];
+          if (curPosM) {
+            cardinal.sort(
+              (a, b) =>
+                Math.hypot((liveP.x + a[0]) - curPosM.x, (liveP.z + a[1]) - curPosM.z) -
+                Math.hypot((liveP.x + b[0]) - curPosM.x, (liveP.z + b[1]) - curPosM.z)
+            );
+          }
+          for (const [ox, oz] of cardinal) {
+            const px = liveP.x + ox;
+            const pz = liveP.z + oz;
+            if (!pf || !pf.isBlockedAt(px, pz)) {
+              posM = { x: px, y: agv.baseY, z: pz };
+              break;
+            }
+          }
+        }
         candidates.push({
           kind: 'container',
           id: cid,
           label: lbl,
-          posM: { x: liveP.x, y: agv.baseY, z: liveP.z },
+          posM,
           ref: cnt
         });
       }
@@ -2970,7 +3029,7 @@ export class VehicleFlowCoordinator {
       return null;
     }
 
-    // Chọn điểm đích có đường đi A* ngắn nhất từ vị trí hiện tại (tránh mọi Pallet cũ đang nằm trên sàn!)
+    // Chọn điểm đích có đường đi A* ngắn nhất kết hợp cân bằng tải tồn kho cho vùng nhận phôi (tránh mọi Pallet cũ đang nằm trên sàn!)
     let best = null;
     let bestCost = Infinity;
     let firstBlockedCand = null;
@@ -2990,7 +3049,11 @@ export class VehicleFlowCoordinator {
         }
         continue;
       }
-      const cost = path ? path.cost : Math.hypot(cand.posM.x - curPosM.x, cand.posM.z - curPosM.z);
+      const baseCost = path ? path.cost : Math.hypot(cand.posM.x - curPosM.x, cand.posM.z - curPosM.z);
+      const fillPenalty = (cand.kind === 'container' && agv.carryingCargo && stepNode.action !== 'pass' && cand.ref)
+        ? (Math.max(0, Number(cand.ref.storedCount || 0)) / Math.max(1, Number(cand.ref.capacity || 1))) * 28.0
+        : 0;
+      const cost = baseCost + fillPenalty;
       if (cost < bestCost) {
         bestCost = cost;
         best = { ...cand, path, baseTier1Id };

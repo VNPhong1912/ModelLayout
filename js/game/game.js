@@ -8191,12 +8191,8 @@ function initNewProjectModal() {
   const grid = document.getElementById('projectTplGrid');
   grid.innerHTML = '';
   const tplIconKey = {
-    'smart-factory-showcase': 'spark',
-    'custom-free': 'plus',
-    'sim-demo-line': 'workflow',
-    'small-workshop': 'room',
-    'electronics-factory': 'grid',
-    'warehouse-hub': 'layers'
+    'ems-3floor-megafactory': 'spark',
+    'custom-free': 'plus'
   };
   for (const tpl of PROJECT_TEMPLATES) {
     const loc = getLocalizedProjectTpl(tpl);
@@ -8235,23 +8231,13 @@ document.getElementById('btnNewProject').addEventListener('click', () => {
 });
 document.getElementById('btnLoadSmartFactory')?.addEventListener('click', () => {
   closeAllMenus();
-  store.newProjectFromTemplate('smart-factory-showcase');
+  store.newProjectFromTemplate('ems-3floor-megafactory');
   simEngine.setActiveLines('ALL');
   simEngine.reset();
   syncGroundPlaneToActiveLevel();
   scene3d.frameVisibleOrSelected(false, false);
   setWorkspaceMode('sim');
   toast(t('smart_factory'));
-});
-document.getElementById('btnLoadSimDemo').addEventListener('click', () => {
-  closeAllMenus();
-  store.newProjectFromTemplate('sim-demo-line');
-  simEngine.setActiveLines('ALL');
-  simEngine.reset();
-  syncGroundPlaneToActiveLevel();
-  scene3d.frameVisibleOrSelected(false, false);
-  setWorkspaceMode('sim');
-  toast(t('sample_line'));
 });
 document.getElementById('btnCloseNewProj').addEventListener('click', () => modalNewProj.classList.add('hidden'));
 
@@ -11144,63 +11130,74 @@ function computeLineDesignKpis(scopeKey) {
   return { designCtSec: bottleneckCt, targetUph };
 }
 
-// ---- Đạo diễn đa góc quay chuyên nghiệp: luôn căn theo MẶT TRƯỚC OP, góc chéo từ trên cao, đa kịch bản ----
+// ---- Đạo diễn đa góc quay chuyên nghiệp: luôn căn theo MẶT TRƯỚC OP, quỹ đạo vòng khép kín không quét ngược tầm thấp, chống cắt sàn tầng trên ----
 function buildDirectorShots(prof) {
-  const L = Math.max(6000, prof.lineLen || 8000);
-  const D = Math.max(3200, prof.lineDepth || 3800);
-  const pt = (alongFrac, frontDist, heightMm) => ({
+  const L = Math.max(6000, Number(prof.lineLen) || 8000);
+  const D = Math.max(3200, Number(prof.lineDepth) || 3800);
+  const baseZ = Number(prof.baseElevMm) || 0;
+  const ceilZ = Number.isFinite(prof.ceilingClearMm) ? prof.ceilingClearMm : Infinity;
+  const clampCamZ = (localH) => {
+    const absZ = baseZ + localH;
+    return Number.isFinite(ceilZ) ? Math.min(ceilZ, Math.max(baseZ + 1750, absZ)) : absZ;
+  };
+  const camPt = (alongFrac, frontDist, localHeightMm) => ({
     x: prof.cx + prof.axisU.x * (alongFrac * L) + prof.frontV.x * frontDist,
     y: prof.cy + prof.axisU.y * (alongFrac * L) + prof.frontV.y * frontDist,
-    z: heightMm
+    z: clampCamZ(localHeightMm)
+  });
+  const tgtPt = (alongFrac, frontDist, localHeightMm) => ({
+    x: prof.cx + prof.axisU.x * (alongFrac * L) + prof.frontV.x * frontDist,
+    y: prof.cy + prof.axisU.y * (alongFrac * L) + prof.frontV.y * frontDist,
+    z: baseZ + localHeightMm
   });
 
   const dHero = Math.max(5400, Math.min(11500, L * 0.54));
   const hHero = Math.max(4600, Math.min(8800, L * 0.38));
-  const dTrack = Math.max(3700, Math.min(6400, D * 1.18));
-  const hTrack = Math.max(3500, Math.min(5400, D * 1.02));
-  const dBird = Math.max(5600, Math.min(12800, L * 0.60));
-  const hBird = Math.max(6800, Math.min(12400, L * 0.62));
+  const dTrack = Math.max(3900, Math.min(6800, D * 1.24));
+  const hTrack = Math.max(3600, Math.min(5600, D * 1.04));
+  const dBird = Math.max(6200, Math.min(13600, L * 0.62));
+  const hBird = Math.max(7000, Math.min(12600, L * 0.62));
 
   return [
     {
-      // Shot 1: Toàn cảnh chéo cao từ phía MẶT TRƯỚC OP — quét ngang chậm rãi toàn chuyền
+      // Shot 1: Mở cảnh chéo cao từ đầu Input tiến êm vào phần đầu chuyền
       dur: 11.5,
-      fromPos: pt(-0.32, dHero, hHero),
-      toPos:   pt(+0.20, dHero * 0.96, hHero * 0.96),
-      fromTgt: pt(-0.12, 0, 950),
-      toTgt:   pt(+0.10, 0, 950)
+      fromPos: camPt(-0.46, dHero * 0.96, hHero * 0.94),
+      toPos:   camPt(-0.14, dTrack * 1.08, hTrack * 1.08),
+      fromTgt: tgtPt(-0.32, 0, 950),
+      toTgt:   tgtPt(-0.08, 0, 950)
     },
     {
-      // Shot 2: Bám dọc nhẹ nhàng mặt trước chuyền từ đầu Input qua từng OP (góc chéo cao nhìn rõ mặt OP + sản phẩm)
-      dur: 14.0,
-      fromPos: pt(-0.54, dTrack, hTrack),
-      toPos:   pt(+0.18, dTrack, hTrack * 1.05),
-      fromTgt: pt(-0.30, 0, 950),
-      toTgt:   pt(+0.32, 0, 950)
+      // Shot 2: Bám nối tiếp mượt dọc mặt trước chuyền qua từng OP lắp ráp / SMT (không nhảy ngược!)
+      dur: 13.5,
+      fromPos: camPt(-0.14, dTrack * 1.06, hTrack * 1.06),
+      toPos:   camPt(+0.24, dTrack * 1.06, hTrack * 1.06),
+      fromTgt: tgtPt(-0.08, 0, 950),
+      toTgt:   tgtPt(+0.26, 0, 950)
     },
     {
-      // Shot 3: Đổi góc chéo 3/4 đối diện (vẫn ở mặt trước OP) tiến thật êm vào vùng lắp ráp / máy test
+      // Shot 3: Tiếp tục lướt xuôi tới cụm Test & Đóng gói cuối chuyền
       dur: 11.0,
-      fromPos: pt(+0.54, dHero * 0.84, hHero * 0.92),
-      toPos:   pt(+0.34, dHero * 0.74, hHero * 0.80),
-      fromTgt: pt(+0.06, 0, 980),
-      toTgt:   pt(-0.06, 0, 980)
+      fromPos: camPt(+0.24, dTrack * 1.08, hTrack * 1.08),
+      toPos:   camPt(+0.50, dTrack * 1.18, hTrack * 1.18),
+      fromTgt: tgtPt(+0.26, 0, 980),
+      toTgt:   tgtPt(+0.44, 0, 980)
     },
     {
-      // Shot 4: Tập trung cụm đầu ra / Test / Đóng gói ở góc chéo cao sang trọng
-      dur: 11.0,
-      fromPos: pt(+0.18, dTrack * 1.08, hTrack * 1.08),
-      toPos:   pt(+0.50, dTrack * 1.20, hTrack * 1.22),
-      fromTgt: pt(+0.24, 0, 980),
-      toTgt:   pt(+0.40, 0, 980)
-    },
-    {
-      // Shot 5: Kéo cẩu cao nhẹ nhàng toàn cảnh Bird's-Eye phô diễn tổng thể vạch 5S & luồng AGV
+      // Shot 4: Nâng cẩu cao dần từ cuối chuyền ra cự ly toàn cảnh an toàn (tách xa tiền cảnh trước khi hồi về đầu)
       dur: 11.5,
-      fromPos: pt(+0.08, dBird * 0.86, hBird * 0.88),
-      toPos:   pt(-0.16, dBird * 1.04, hBird * 1.06),
-      fromTgt: pt(+0.04, 0, 850),
-      toTgt:   pt(0, 0, 800)
+      fromPos: camPt(+0.50, dHero * 0.92, hHero * 0.96),
+      toPos:   camPt(+0.20, dBird * 0.96, hBird * 0.96),
+      fromTgt: tgtPt(+0.36, 0, 960),
+      toTgt:   tgtPt(+0.06, 0, 900)
+    },
+    {
+      // Shot 5: Toàn cảnh Bird's-Eye trên cao lướt êm từ giữa-cuối chuyền về lại đầu Input, khép vòng hoàn hảo với Shot 1
+      dur: 11.5,
+      fromPos: camPt(+0.20, dBird * 0.98, hBird * 0.98),
+      toPos:   camPt(-0.46, dHero * 0.98, hHero * 0.95),
+      fromTgt: tgtPt(+0.06, 0, 880),
+      toTgt:   tgtPt(-0.32, 0, 930)
     }
   ];
 }
@@ -11461,7 +11458,33 @@ function selectPresentationTrack(nextIdx, flyMs = 1150) {
   presState.tourBlendFrom = null;
   presState.autoNextTimer = 0;
   const cur = presState.tracks[presState.trackIdx];
-  const { prof, shots, lineIdx } = getCachedPresentationTour(true);
+  let tourData = getCachedPresentationTour(true);
+
+  // Đồng bộ tầng tự động cho nhà máy đa tầng: xem Toàn xưởng hiển thị đủ 3 tầng; xem từng chuyền cắt mở sàn trần tầng trên để góc máy thoáng sáng tuyệt đối
+  if ((store.factory.levels?.length || 1) > 1) {
+    let lvChanged = false;
+    if (cur.key === 'ALL') {
+      if (store.levelViewMode !== 'all') {
+        store.levelViewMode = 'all';
+        lvChanged = true;
+      }
+    } else if (tourData.prof?.levelId) {
+      if (store.activeLevelId !== tourData.prof.levelId) {
+        store.activeLevelId = tourData.prof.levelId;
+        lvChanged = true;
+      }
+      if (store.levelViewMode !== 'cutaway') {
+        store.levelViewMode = 'cutaway';
+        lvChanged = true;
+      }
+    }
+    if (lvChanged) {
+      syncGroundPlaneToActiveLevel();
+      store.emit('visibility');
+      tourData = getCachedPresentationTour(true);
+    }
+  }
+  const { prof, shots, lineIdx } = tourData;
 
   // Cô lập / làm nổi bật đúng chuyền đang chọn & bay tới góc chéo cao đối diện MẶT TRƯỚC OP!
   scene3d.setLineSpotlight(cur.key === 'ALL' ? null : cur.key, presState.solo, lineIdx);
@@ -11667,12 +11690,15 @@ function tickPresentationCamera(rawDt, now) {
     const agv = simEngine.agvs?.find(a => a.part.id === presState.followPartId);
     const op = !agv ? simEngine.operators?.find(o => o.part.id === presState.followPartId) : null;
     if (agv?.curPosM) {
-      tx = agv.curPosM.x; tz = agv.curPosM.z; ty = 0.85;
+      tx = agv.curPosM.x; tz = agv.curPosM.z; ty = (Number(agv.curPosM.y) || 0) + 0.85;
     } else if (op?.curPos) {
-      tx = op.curPos.x; tz = op.curPos.z; ty = 1.15;
+      tx = op.curPos.x; tz = op.curPos.z; ty = (Number(op.curPos.y) || 0) + 1.15;
     } else {
       const pObj = (store.factory.parts || []).find(p => p.id === presState.followPartId);
-      if (pObj) { tx = pObj.x * MM; tz = pObj.y * MM; ty = 0.9; }
+      if (pObj) {
+        const baseY = (store.getLevelElevationMm?.(pObj.levelId || 'lv-1') || 0) * MM;
+        tx = pObj.x * MM; tz = pObj.y * MM; ty = baseY + (pObj.z || 0) * MM + 0.9;
+      }
     }
     if (tx !== null && tz !== null) {
       const curT = scene3d.controls.target;
@@ -11780,6 +11806,8 @@ function enterPresentationMode() {
 
   presState.savedCutaway = store.cutawayWalls;
   presState.savedHideWalls = store.hideWalls;
+  presState.savedActiveLevelId = store.activeLevelId;
+  presState.savedLevelViewMode = store.levelViewMode;
   let visChanged = false;
   if (!store.cutawayWalls) {
     store.cutawayWalls = true;
@@ -11843,8 +11871,19 @@ function exitPresentationMode() {
     store.hideWalls = presState.savedHideWalls;
     visRestored = true;
   }
+  if (presState.savedActiveLevelId && store.activeLevelId !== presState.savedActiveLevelId) {
+    store.activeLevelId = presState.savedActiveLevelId;
+    visRestored = true;
+  }
+  if (presState.savedLevelViewMode && store.levelViewMode !== presState.savedLevelViewMode) {
+    store.levelViewMode = presState.savedLevelViewMode;
+    visRestored = true;
+  }
   presState.savedCutaway = null;
   presState.savedHideWalls = null;
+  presState.savedActiveLevelId = null;
+  presState.savedLevelViewMode = null;
+  syncGroundPlaneToActiveLevel();
   syncWallVisibilityUI();
   if (visRestored) store.emit('visibility');
   if (document.fullscreenElement) {
@@ -12109,7 +12148,7 @@ Promise.all([
 ]).then(([assets, restoredIdb]) => {
   const hasSavedProject = store.hasLocalStorageProject() || Boolean(restoredIdb);
   if ((_wantShowcase || !hasSavedProject) && assets && assets.length) {
-    store.newProjectFromTemplate('smart-factory-showcase');
+    store.newProjectFromTemplate('ems-3floor-megafactory');
     simEngine.setActiveLines('ALL');
     simEngine.reset();
     syncGroundPlaneToActiveLevel();

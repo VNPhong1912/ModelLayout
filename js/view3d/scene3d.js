@@ -636,6 +636,9 @@ export class FactoryScene3D {
 
   setPresentationVisualActive(active) {
     this._presentationActive = Boolean(active);
+    if (!this._presentationActive) {
+      this._applyFloatingLabelsVisibility();
+    }
     this._syncCleanroomCeilingVisibility();
     this._fitShadowCameraToFactory(false);
     this.requestRender();
@@ -3716,6 +3719,11 @@ export class FactoryScene3D {
    */
   setCameraPoseFastMm(posMm, tgtMm, nowMs = 0) {
     if (!this.camera || !posMm || !tgtMm) return;
+    // Khóa ngay vòng damping quán tính của OrbitControls để không tranh chấp tọa độ gây nháy khung hình khi đạo diễn tự lái camera
+    if (this._dampingRafId) {
+      cancelAnimationFrame(this._dampingRafId);
+      this._dampingRafId = null;
+    }
     this.camPosMm = { x: posMm.x, y: posMm.y, z: posMm.z };
     this.camTargetMm = { x: tgtMm.x, y: tgtMm.y, z: tgtMm.z };
     this.camera.position.set(posMm.x * MM_TO_M, posMm.z * MM_TO_M, posMm.y * MM_TO_M);
@@ -3724,6 +3732,27 @@ export class FactoryScene3D {
     }
     this.camera.lookAt(tgtMm.x * MM_TO_M, tgtMm.z * MM_TO_M, tgtMm.y * MM_TO_M);
     this._syncCleanroomCeilingVisibility();
+    // Ẩn mềm các nhãn nổi Sprite (depthTest:false) nằm quá sát mặt kính camera (< 2.6m) trong chế độ Trình chiếu để triệt tiêu vệt phóng đại quét ngang
+    if (this._presentationActive && this.showFloatingLabels !== false && this._floatingLabelSprites?.length) {
+      if (!this._tmpLabelWorldPos && this.THREE) {
+        this._tmpLabelWorldPos = new this.THREE.Vector3();
+      }
+      const wp = this._tmpLabelWorldPos;
+      if (wp) {
+        const cx = this.camera.position.x;
+        const cy = this.camera.position.y;
+        const cz = this.camera.position.z;
+        for (let i = 0; i < this._floatingLabelSprites.length; i++) {
+          const sp = this._floatingLabelSprites[i];
+          if (!sp || sp.userData?.staticHidden) continue;
+          sp.getWorldPosition(wp);
+          const dx = wp.x - cx;
+          const dy = wp.y - cy;
+          const dz = wp.z - cz;
+          sp.visible = (dx * dx + dy * dy + dz * dz) >= 6.76;
+        }
+      }
+    }
     // Giãn nhịp đồng bộ ViewCube 3D xuống ~15Hz khi camera tự lướt để tránh DOM style thrashing 60Hz
     const ts = nowMs || performance.now();
     if (!this._lastFastCubeSync || (ts - this._lastFastCubeSync) >= 66) {
@@ -4301,20 +4330,84 @@ export class FactoryScene3D {
   _applyFloatingLabelsVisibility() {
     if (this.mode !== 'three' || !this.rootGroup) return;
     const show = this.showFloatingLabels !== false;
+    const sprites = [];
     this.rootGroup.traverse((obj) => {
       if (obj.isSprite || obj.userData?.isFloatingLabel) {
         obj.visible = show && !obj.userData?.staticHidden;
+        sprites.push(obj);
       }
     });
+    this._floatingLabelSprites = sprites;
   }
 
   computeLineCinemaProfile(lineKey, lineIndex = null) {
     const b = this.computeLineBoundsMm(lineKey, lineIndex);
+    const bSpanX = Number.isFinite(b?.spanX) ? b.spanX : Math.max(3000, Number(b?.span) || 12000);
+    const bSpanY = Number.isFinite(b?.spanY) ? b.spanY : Math.max(3000, Number(b?.span) || 12000);
     const allParts = (this.store.factory.parts || []).filter(p => p && p.lineId !== 'line-struct' && p.id !== '__ghost__');
     const normKey = (lineKey && lineKey !== 'ALL') ? String(lineKey).toUpperCase() : null;
     const scoped = normKey
       ? allParts.filter(p => lineIndex?.resolvePartLine?.(p)?.lineKey?.toUpperCase() === normKey)
       : allParts;
+
+    // 0. Xác định tầng (levelId), cao độ sàn thực tế và trần sàn tầng trên (nếu đang hiển thị) để chống cắt mặt phẳng camera.near
+    const levels = this.store.factory.levels || [{ id: 'lv-1', elevation: 0 }];
+    let lineLevelId = this.store.activeLevelId || levels[0]?.id || 'lv-1';
+    if (normKey) {
+      const lvCounts = new Map();
+      for (const p of scoped) {
+        const lid = p.levelId || 'lv-1';
+        lvCounts.set(lid, (lvCounts.get(lid) || 0) + 1);
+      }
+      if (!lvCounts.size && Array.isArray(this.store.factory.floorMarkings)) {
+        for (const fm of this.store.factory.floorMarkings) {
+          const lk = lineIndex?.markingToLine?.get(fm.id)?.lineKey || '';
+          if (lk && lk.toUpperCase() === normKey) {
+            const lid = fm.levelId || 'lv-1';
+            lvCounts.set(lid, (lvCounts.get(lid) || 0) + 1);
+          }
+        }
+      }
+      let bestCnt = -1;
+      for (const [lid, cnt] of lvCounts.entries()) {
+        if (cnt > bestCnt) {
+          bestCnt = cnt;
+          lineLevelId = lid;
+        }
+      }
+    } else if (levels.length > 1) {
+      let topElev = -Infinity;
+      for (const lv of levels) {
+        const disp = this.store.getUnexplodedLevelDisplayMode
+          ? this.store.getUnexplodedLevelDisplayMode(lv.id)
+          : 'full';
+        if (disp === 'hidden') continue;
+        const elev = this.store.getLevelElevationMm ? this.store.getLevelElevationMm(lv.id) : Number(lv.elevation || 0);
+        if (elev > topElev) {
+          topElev = elev;
+          lineLevelId = lv.id;
+        }
+      }
+    }
+    const baseElevMm = this.store.getLevelElevationMm
+      ? this.store.getLevelElevationMm(lineLevelId)
+      : Number(levels.find(l => l.id === lineLevelId)?.elevation || 0);
+
+    let ceilingClearMm = Infinity;
+    if (normKey && levels.length > 1) {
+      for (const lv of levels) {
+        if (!lv || lv.id === lineLevelId) continue;
+        const disp = this.store.getUnexplodedLevelDisplayMode
+          ? this.store.getUnexplodedLevelDisplayMode(lv.id)
+          : 'full';
+        if (disp === 'hidden') continue;
+        const upperElev = this.store.getLevelElevationMm ? this.store.getLevelElevationMm(lv.id) : Number(lv.elevation || 0);
+        if (upperElev > baseElevMm + 600) {
+          const slabBottomMm = upperElev - 240;
+          ceilingClearMm = Math.min(ceilingClearMm, slabBottomMm - 540);
+        }
+      }
+    }
 
     // 1. Xác định trục chính dọc chuyền (Input -> Output)
     const convs = scoped.filter(p =>
@@ -4333,10 +4426,10 @@ export class FactoryScene3D {
       cMinY = Math.min(cMinY, p.y - r);
       cMaxY = Math.max(cMaxY, p.y + r);
     }
-    const coreSpanX = Number.isFinite(cMinX) ? Math.max(2000, cMaxX - cMinX) : b.spanX;
-    const coreSpanY = Number.isFinite(cMinY) ? Math.max(2000, cMaxY - cMinY) : b.spanY;
-    const coreCx = Number.isFinite(cMinX) ? (cMinX + cMaxX) * 0.5 : b.cx;
-    const coreCy = Number.isFinite(cMinY) ? (cMinY + cMaxY) * 0.5 : b.cy;
+    const coreSpanX = Number.isFinite(cMinX) ? Math.max(2000, cMaxX - cMinX) : bSpanX;
+    const coreSpanY = Number.isFinite(cMinY) ? Math.max(2000, cMaxY - cMinY) : bSpanY;
+    const coreCx = Number.isFinite(cMinX) ? (cMinX + cMaxX) * 0.5 : (b?.cx || 0);
+    const coreCy = Number.isFinite(cMinY) ? (cMinY + cMaxY) * 0.5 : (b?.cy || 0);
 
     let axisU = coreSpanX >= coreSpanY ? { x: 1, y: 0 } : { x: 0, y: 1 };
     const inParts = scoped.filter(p => p.opRole === 'input' || String(p.assetId || '').includes('LOADER'));
@@ -4386,14 +4479,17 @@ export class FactoryScene3D {
     }
 
     const lineLen = Math.max(4500, Math.abs(axisU.x) * coreSpanX + Math.abs(axisU.y) * coreSpanY);
-    const lineDepth = Math.max(2600, Math.abs(frontV.x) * b.spanX + Math.abs(frontV.y) * b.spanY);
+    const lineDepth = Math.max(2600, Math.abs(frontV.x) * bSpanX + Math.abs(frontV.y) * bSpanY);
     const bothSides = posSideCnt > 0 && negSideCnt > 0;
 
     return {
       bounds: b,
+      levelId: lineLevelId,
+      baseElevMm,
+      ceilingClearMm,
       cx: coreCx,
       cy: coreCy,
-      cz: 950,
+      cz: baseElevMm + 950,
       axisU,
       frontV,
       lineLen,
