@@ -7127,7 +7127,9 @@ document.getElementById('btnSimMoreKpi').addEventListener('click', (e) => {
 });
 
 window.addEventListener('pointerdown', (e) => {
-  if (!e.target.closest('.menu-anchor')) closeAllMenus();
+  if (!e.target.closest('.menu-anchor, #cinemaRecordPop, #btnRailRecord, #btnPresRecord, #btnMenuRecord')) {
+    closeAllMenus();
+  }
 });
 
 function syncGraphicsQualityUI() {
@@ -11987,7 +11989,10 @@ document.getElementById('btnPresRecord')?.addEventListener('click', (e) => {
   }
   openCinemaRecorderPopover('present');
 });
-document.getElementById('cinemaRecordPop')?.addEventListener('click', (e) => e.stopPropagation());
+const cinemaRecPopEl = document.getElementById('cinemaRecordPop');
+cinemaRecPopEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
+cinemaRecPopEl?.addEventListener('mousedown', (e) => e.stopPropagation());
+cinemaRecPopEl?.addEventListener('click', (e) => e.stopPropagation());
 
 async function startCinemaRecordingWithUiConfig() {
   if (!cinemaRecorder) return;

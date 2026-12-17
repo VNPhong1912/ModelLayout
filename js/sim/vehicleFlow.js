@@ -885,18 +885,41 @@ function pointInRotatedPart(wxM, wzM, part, marginM = 0.28) {
   return Math.abs(lx) <= hl && Math.abs(lz) <= hw;
 }
 
-function resolveElevatorConnectedLevelIds(factory, elevPart) {
+export function resolveElevatorConnectedLevelIds(factory, elevPart) {
   const sorted = [...(factory?.levels || [{ id: 'lv-1', elevation: 0 }])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-  if (!sorted.length) return { fromLvId: 'lv-1', toLvId: null };
-  const fromLvId = elevPart.levelId || sorted[0].id || 'lv-1';
+  if (!sorted.length) {
+    return {
+      fromLvId: 'lv-1',
+      toLvId: null,
+      lowerLvId: 'lv-1',
+      upperLvId: null,
+      servedLevelIds: ['lv-1'],
+      servedLevels: [{ id: 'lv-1', elevation: 0 }]
+    };
+  }
+  const fromLvId = elevPart?.levelId || sorted[0].id || 'lv-1';
   const fromIdx = Math.max(0, sorted.findIndex(l => l.id === fromLvId));
-  let toLv = elevPart.targetLevelId
+  let toLv = elevPart?.targetLevelId
     ? sorted.find(l => l.id === elevPart.targetLevelId && l.id !== fromLvId) || null
     : null;
   if (!toLv && sorted.length > 1) {
     toLv = sorted[fromIdx + 1] || sorted[fromIdx - 1] || null;
   }
-  return { fromLvId, toLvId: toLv ? toLv.id : null };
+  const toIdx = toLv ? sorted.findIndex(l => l.id === toLv.id) : fromIdx;
+  const lowIdx = Math.min(fromIdx, toIdx >= 0 ? toIdx : fromIdx);
+  const highIdx = Math.max(fromIdx, toIdx >= 0 ? toIdx : fromIdx);
+  const servedLevels = (toLv && highIdx >= lowIdx)
+    ? sorted.slice(lowIdx, highIdx + 1)
+    : [sorted[fromIdx] || { id: fromLvId, elevation: 0 }];
+  const servedLevelIds = servedLevels.map(l => l.id);
+  return {
+    fromLvId,
+    toLvId: toLv ? toLv.id : null,
+    lowerLvId: sorted[lowIdx]?.id || fromLvId,
+    upperLvId: sorted[highIdx]?.id || (toLv ? toLv.id : null),
+    servedLevelIds,
+    servedLevels
+  };
 }
 
 export function computeVehicleGridSpec(spanX, spanZ, baseCellM = 0.40, maxCells = 180000) {
@@ -977,8 +1000,8 @@ export class Pathfinder5S {
     const parts = allParts.filter(p => (p.levelId || 'lv-1') === this.levelId);
     const connectedElevators = allParts.filter(p => {
       if (!isElevatorPart(p)) return false;
-      const { fromLvId, toLvId } = resolveElevatorConnectedLevelIds(factory, p);
-      return fromLvId === this.levelId || toLvId === this.levelId;
+      const { servedLevelIds } = resolveElevatorConnectedLevelIds(factory, p);
+      return servedLevelIds.includes(this.levelId);
     });
     const paths = (factory?.paths || []).filter(p => (p.levelId || 'lv-1') === this.levelId);
     const markings = (factory?.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
@@ -1874,6 +1897,7 @@ export class VehicleFlowCoordinator {
     this._clearDeliveredVisuals();
     for (const elev of this.elevators.values()) {
       elev.cabinY = elev.partBaseY;
+      elev.currentLevelId = elev.fromLevelId;
       elev.doorOpen = 1.0;
       elev.occupantAgvId = null;
       elev.queue = [];
@@ -1902,6 +1926,26 @@ export class VehicleFlowCoordinator {
     return Number(lv?.elevation || 0) * 0.001;
   }
 
+  _resolveLevelAtElevationM(factory, yM, fallbackLevelId = 'lv-1') {
+    const sorted = [...(factory?.levels || [{ id: 'lv-1', elevation: 0 }])].sort(
+      (a, b) => (Number(a.elevation) || 0) - (Number(b.elevation) || 0)
+    );
+    let best = sorted[0] || { id: fallbackLevelId, elevation: 0 };
+    let idx = 0;
+    for (let i = 1; i < sorted.length; i++) {
+      const midM = ((Number(sorted[i - 1].elevation || 0) + Number(sorted[i].elevation || 0)) * 0.5) * 0.001;
+      if (yM >= midM) {
+        best = sorted[i];
+        idx = i;
+      }
+    }
+    return {
+      id: best?.id || fallbackLevelId,
+      orderNum: idx + 1,
+      elevationM: Number(best?.elevation || 0) * 0.001
+    };
+  }
+
   _buildElevatorsFromFactory(factory) {
     const prevMap = new Map(this.elevators);
     this.elevators.clear();
@@ -1910,7 +1954,7 @@ export class VehicleFlowCoordinator {
     );
     for (const p of factory?.parts || []) {
       if (!isElevatorPart(p) || p.lineId === 'line-struct') continue;
-      const { fromLvId, toLvId } = resolveElevatorConnectedLevelIds(factory, p);
+      const { fromLvId, toLvId, servedLevelIds, servedLevels } = resolveElevatorConnectedLevelIds(factory, p);
       const fromLv = sortedLevels.find(l => l.id === fromLvId) || sortedLevels[0] || { id: 'lv-1', elevation: 0 };
       const toLv = toLvId ? sortedLevels.find(l => l.id === toLvId) || null : null;
       const fromY = (Number(fromLv?.elevation || 0) + Number(p.z || 0)) * 0.001;
@@ -1927,6 +1971,9 @@ export class VehicleFlowCoordinator {
         toLevelId: toLv ? toLv.id : null,
         lowerLevelId: lowerLv.id,
         upperLevelId: upperLv ? upperLv.id : null,
+        servedLevelIds,
+        servedLevels,
+        currentLevelId: (prev?.currentLevelId && servedLevelIds.includes(prev.currentLevelId)) ? prev.currentLevelId : fromLv.id,
         partBaseY: fromY,
         lowerY: Math.min(fromY, toY),
         upperY: Math.max(fromY, toY),
@@ -2450,34 +2497,38 @@ export class VehicleFlowCoordinator {
       return d + qPen + prefBonus;
     };
 
-    // 1. Kết nối trực tiếp 1 chặng thang (phổ biến nhất: Tầng 1 ⇅ Tầng 2)
+    // 1. Kết nối trực tiếp 1 chặng trong cùng giếng thang đa tầng (VD: Tầng 1 ⇅ Tầng 2..4 hoặc Tầng 2 ⇅ Tầng 4)
     const direct = allElevs.filter(ev =>
-      (ev.lowerLevelId === fromLevelId && ev.upperLevelId === targetLevelId) ||
-      (ev.upperLevelId === fromLevelId && ev.lowerLevelId === targetLevelId)
+      Array.isArray(ev.servedLevelIds)
+        ? (ev.servedLevelIds.includes(fromLevelId) && ev.servedLevelIds.includes(targetLevelId))
+        : ((ev.lowerLevelId === fromLevelId && ev.upperLevelId === targetLevelId) ||
+           (ev.upperLevelId === fromLevelId && ev.lowerLevelId === targetLevelId))
     );
     if (direct.length) {
       direct.sort((a, b) => scoreElev(a) - scoreElev(b));
       return { elevator: direct[0], nextLevelId: targetLevelId, totalHops: 1 };
     }
 
-    // 2. BFS đa tầng (VD: Tầng 1 -> E1 -> Tầng 2 -> E2 -> Tầng 3)
+    // 2. BFS đa tầng chuyển tiếp qua nhiều giếng thang (VD: E1 phục vụ T1..T2, E2 phục vụ T2..T4)
     const visited = new Set([fromLevelId]);
     const bfs = [{ lvId: fromLevelId, firstElev: null, firstNextLv: null, hops: 0 }];
     while (bfs.length) {
       const cur = bfs.shift();
       const outgoing = allElevs
-        .filter(ev => ev.lowerLevelId === cur.lvId || ev.upperLevelId === cur.lvId)
+        .filter(ev => Array.isArray(ev.servedLevelIds) ? ev.servedLevelIds.includes(cur.lvId) : (ev.lowerLevelId === cur.lvId || ev.upperLevelId === cur.lvId))
         .sort((a, b) => scoreElev(a) - scoreElev(b));
       for (const ev of outgoing) {
-        const nxtLv = ev.lowerLevelId === cur.lvId ? ev.upperLevelId : ev.lowerLevelId;
-        if (!nxtLv || visited.has(nxtLv)) continue;
-        visited.add(nxtLv);
-        const firstElev = cur.firstElev || ev;
-        const firstNextLv = cur.firstNextLv || nxtLv;
-        if (nxtLv === targetLevelId) {
-          return { elevator: firstElev, nextLevelId: firstNextLv, totalHops: cur.hops + 1 };
+        const served = ev.servedLevelIds?.length ? ev.servedLevelIds : [ev.lowerLevelId, ev.upperLevelId];
+        for (const nxtLv of served) {
+          if (!nxtLv || nxtLv === cur.lvId || visited.has(nxtLv)) continue;
+          visited.add(nxtLv);
+          const firstElev = cur.firstElev || ev;
+          const firstNextLv = cur.firstNextLv || nxtLv;
+          if (nxtLv === targetLevelId) {
+            return { elevator: firstElev, nextLevelId: firstNextLv, totalHops: cur.hops + 1 };
+          }
+          bfs.push({ lvId: nxtLv, firstElev, firstNextLv, hops: cur.hops + 1 });
         }
-        bfs.push({ lvId: nxtLv, firstElev, firstNextLv, hops: cur.hops + 1 });
       }
     }
     return null;
@@ -2708,7 +2759,7 @@ export class VehicleFlowCoordinator {
       if (!chosenElev) {
         const ePat = String(stepNode.targetPattern || 'EX').trim();
         const matching = Array.from(this.elevators.values()).filter(ev =>
-          (ev.lowerLevelId === lvId || ev.upperLevelId === lvId) &&
+          (Array.isArray(ev.servedLevelIds) ? ev.servedLevelIds.includes(lvId) : (ev.lowerLevelId === lvId || ev.upperLevelId === lvId)) &&
           (!ePat || matchesFlowLabelPattern(ePat, ev.label))
         );
         matching.sort((a, b) =>
@@ -2731,13 +2782,16 @@ export class VehicleFlowCoordinator {
         }
       }
       if (!destLvId) {
-        destLvId = lvId === chosenElev.lowerLevelId ? chosenElev.upperLevelId : chosenElev.lowerLevelId;
+        destLvId = lvId === chosenElev.upperLevelId ? chosenElev.lowerLevelId : chosenElev.upperLevelId;
       }
       if (!destLvId || destLvId === lvId) {
         return { kind: 'elevator_noop', label: chosenElev.label };
       }
-      const hop = (chosenElev.lowerLevelId === lvId || chosenElev.upperLevelId === lvId) &&
-        (chosenElev.lowerLevelId === destLvId || chosenElev.upperLevelId === destLvId)
+      const chosenServesBoth = Array.isArray(chosenElev.servedLevelIds)
+        ? (chosenElev.servedLevelIds.includes(lvId) && chosenElev.servedLevelIds.includes(destLvId))
+        : ((chosenElev.lowerLevelId === lvId || chosenElev.upperLevelId === lvId) &&
+           (chosenElev.lowerLevelId === destLvId || chosenElev.upperLevelId === destLvId));
+      const hop = chosenServesBoth
         ? { elevator: chosenElev, nextLevelId: destLvId }
         : this._findElevatorHop(lvId, destLvId, chosenElev.id, stepNode.targetPattern || '', curPosM);
       if (!hop) {
@@ -3840,10 +3894,13 @@ export class VehicleFlowCoordinator {
               elev.doorOpen = 0;
               const moveY = Math.sign(dy) * Math.min(Math.abs(dy), elev.speedM_s * dt);
               elev.cabinY += moveY;
-              agv.statusText = `⏳ Thang ${elev.label} đang đón (${elev.cabinY.toFixed(1)}m)`;
+              const passLv = this._resolveLevelAtElevationM(factory, elev.cabinY, elev.fromLevelId);
+              elev.currentLevelId = passLv.id;
+              agv.statusText = `⏳ Thang ${elev.label} đang đón · T${passLv.orderNum} (+${elev.cabinY.toFixed(1)}m)`;
             }
           } else {
             elev.cabinY = er.fromY;
+            elev.currentLevelId = er.fromLevelId;
             if (elev.doorOpen < 1 - 1e-3) {
               elev.doorOpen = Math.min(1, elev.doorOpen + activeDoorRate * dt);
               const remSec = Math.max(0, (1 - elev.doorOpen) * activeDoorSec);
@@ -3870,6 +3927,7 @@ export class VehicleFlowCoordinator {
         }
         elev.occupantAgvId = agv.part.id;
         elev.cabinY = er.fromY;
+        elev.currentLevelId = er.fromLevelId;
         elev.doorOpen = 1;
 
         const targetXZ = er.boardPhase === 'to_apron' ? er.entryApronM : er.cabinStopXZ;
@@ -3952,6 +4010,7 @@ export class VehicleFlowCoordinator {
             er.ridePhase = 'moving';
           }
         } else if (er.ridePhase === 'moving') {
+          elev.doorOpen = 0;
           const dy = er.toY - elev.cabinY;
           const stepY = Math.sign(dy) * Math.min(Math.abs(dy), elev.speedM_s * dt);
           elev.cabinY += stepY;
@@ -3960,24 +4019,25 @@ export class VehicleFlowCoordinator {
           if (agv.carryingCargo?.isPhysicalPallet) {
             agv.carryingCargo.deckBaseY = elev.cabinY;
           }
-          const midY = (er.fromY + er.toY) * 0.5;
-          const crossedHalf = er.toY >= er.fromY ? (elev.cabinY >= midY) : (elev.cabinY <= midY);
-          if (crossedHalf && agv.currentLevelId !== er.toLevelId) {
-            agv.currentLevelId = er.toLevelId;
+          const passLv = this._resolveLevelAtElevationM(factory, elev.cabinY, er.fromLevelId);
+          elev.currentLevelId = passLv.id;
+          if (agv.currentLevelId !== passLv.id) {
+            agv.currentLevelId = passLv.id;
             if (agv.carryingCargo?.isPhysicalPallet) {
               const rCnt = containersMap.get(agv.carryingCargo.rootContainerId);
-              if (rCnt) rCnt.currentLevelId = er.toLevelId;
+              if (rCnt) rCnt.currentLevelId = passLv.id;
               for (const ch of agv.carryingCargo.carriedChildren || []) {
                 const cNode = containersMap.get(ch.id);
-                if (cNode) cNode.currentLevelId = er.toLevelId;
+                if (cNode) cNode.currentLevelId = passLv.id;
               }
             }
           }
           agv.statusText = er.toY >= er.fromY
-            ? `🛗 Thang ${elev.label} đang nâng (+${elev.cabinY.toFixed(1)}m)`
-            : `🛗 Thang ${elev.label} đang hạ (+${elev.cabinY.toFixed(1)}m)`;
+            ? `🛗 Thang ${elev.label} đang nâng · T${passLv.orderNum} (+${elev.cabinY.toFixed(1)}m)`
+            : `🛗 Thang ${elev.label} đang hạ · T${passLv.orderNum} (+${elev.cabinY.toFixed(1)}m)`;
           if (Math.abs(er.toY - elev.cabinY) <= 0.006) {
             elev.cabinY = er.toY;
+            elev.currentLevelId = er.toLevelId;
             agv.curPosM.y = er.toY;
             agv.baseY = er.toY;
             agv.currentLevelId = er.toLevelId;
@@ -3994,6 +4054,7 @@ export class VehicleFlowCoordinator {
           }
         } else {
           elev.cabinY = er.toY;
+          elev.currentLevelId = er.toLevelId;
           agv.curPosM.y = er.toY;
           agv.baseY = er.toY;
           elev.doorOpen = Math.min(1, elev.doorOpen + activeDoorRate * dt);
@@ -4023,6 +4084,7 @@ export class VehicleFlowCoordinator {
           continue;
         }
         elev.cabinY = er.toY;
+        elev.currentLevelId = er.toLevelId;
         elev.doorOpen = 1;
         agv.curPosM.y = er.toY;
         agv.baseY = er.toY;

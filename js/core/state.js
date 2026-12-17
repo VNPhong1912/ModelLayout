@@ -942,13 +942,23 @@ export class FactoryStore {
     const toIdx = toLevel ? sorted.findIndex(l => l.id === toLevel.id) : -1;
     const lowerLevel = (!toLevel || (fromLevel.elevation || 0) <= (toLevel.elevation || 0)) ? fromLevel : toLevel;
     const upperLevel = (!toLevel || (fromLevel.elevation || 0) <= (toLevel.elevation || 0)) ? toLevel : fromLevel;
+    const lowIdx = toIdx >= 0 ? Math.min(fromIdx, toIdx) : fromIdx;
+    const highIdx = toIdx >= 0 ? Math.max(fromIdx, toIdx) : fromIdx;
+    const servedLevels = (toIdx >= 0 && toIdx !== fromIdx)
+      ? sorted.slice(lowIdx, highIdx + 1)
+      : [fromLevel];
+    const portalLevels = servedLevels.filter(l => l.id !== fromLevel.id);
     return {
       fromLevel,
       toLevel,
       lowerLevel,
       upperLevel,
+      servedLevels,
+      portalLevels,
       fromIndex: fromIdx + 1,
-      toIndex: toIdx >= 0 ? toIdx + 1 : null
+      toIndex: toIdx >= 0 ? toIdx + 1 : null,
+      lowerIndex: lowIdx + 1,
+      upperIndex: highIdx + 1
     };
   }
 

@@ -3323,7 +3323,13 @@ export class FactorySimEngine {
     if (!elev || !mNodes) return;
     if (mNodes.elevator_cabin) {
       const baseCab = mNodes.elevator_cabin.userData?._basePos || { x: 0, y: 0, z: 0 };
-      mNodes.elevator_cabin.position.y = baseCab.y + (elev.cabinY - elev.partBaseY);
+      let explodeDyM = 0;
+      if (this.store?.getLevelExplodeOffsetMm && elev.currentLevelId && elev.fromLevelId && elev.currentLevelId !== elev.fromLevelId) {
+        const curOff = this.store.getLevelExplodeOffsetMm(elev.currentLevelId) || 0;
+        const baseOff = this.store.getLevelExplodeOffsetMm(elev.fromLevelId) || 0;
+        explodeDyM = (curOff - baseOff) * 0.001;
+      }
+      mNodes.elevator_cabin.position.y = baseCab.y + (elev.cabinY - elev.partBaseY) + explodeDyM;
     }
     const atPartFloor = Math.abs(elev.cabinY - elev.partBaseY) < 0.08 ? elev.doorOpen : 0;
     if (mNodes.elevator_gate_front) {
@@ -3334,17 +3340,31 @@ export class FactorySimEngine {
       const bb = mNodes.elevator_gate_back.userData?._basePos || { x: 0, y: 0, z: 0 };
       mNodes.elevator_gate_back.position.y = bb.y + atPartFloor * 1.42;
     }
-    const destY = Number.isFinite(mNodes._upperPortalElevM)
-      ? mNodes._upperPortalElevM
-      : (Math.abs(elev.upperY - elev.partBaseY) > 0.05 ? elev.upperY : elev.lowerY);
-    const atDestFloor = Math.abs(elev.cabinY - destY) < 0.08 ? elev.doorOpen : 0;
-    if (mNodes.upper_gate_front) {
-      const ubf = mNodes.upper_gate_front.userData?._basePos || { x: 0, y: 0, z: 0 };
-      mNodes.upper_gate_front.position.y = ubf.y + atDestFloor * 1.38;
-    }
-    if (mNodes.upper_gate_back) {
-      const ubb = mNodes.upper_gate_back.userData?._basePos || { x: 0, y: 0, z: 0 };
-      mNodes.upper_gate_back.position.y = ubb.y + atDestFloor * 1.38;
+    if (Array.isArray(mNodes.upperPortals) && mNodes.upperPortals.length) {
+      for (const up of mNodes.upperPortals) {
+        const atThisFloor = Math.abs(elev.cabinY - up.elevM) < 0.08 ? elev.doorOpen : 0;
+        if (up.gateFront) {
+          const ubf = up.gateFront.userData?._basePos || { x: 0, y: 0, z: 0 };
+          up.gateFront.position.y = ubf.y + atThisFloor * 1.38;
+        }
+        if (up.gateBack) {
+          const ubb = up.gateBack.userData?._basePos || { x: 0, y: 0, z: 0 };
+          up.gateBack.position.y = ubb.y + atThisFloor * 1.38;
+        }
+      }
+    } else {
+      const destY = Number.isFinite(mNodes._upperPortalElevM)
+        ? mNodes._upperPortalElevM
+        : (Math.abs(elev.upperY - elev.partBaseY) > 0.05 ? elev.upperY : elev.lowerY);
+      const atDestFloor = Math.abs(elev.cabinY - destY) < 0.08 ? elev.doorOpen : 0;
+      if (mNodes.upper_gate_front) {
+        const ubf = mNodes.upper_gate_front.userData?._basePos || { x: 0, y: 0, z: 0 };
+        mNodes.upper_gate_front.position.y = ubf.y + atDestFloor * 1.38;
+      }
+      if (mNodes.upper_gate_back) {
+        const ubb = mNodes.upper_gate_back.userData?._basePos || { x: 0, y: 0, z: 0 };
+        mNodes.upper_gate_back.position.y = ubb.y + atDestFloor * 1.38;
+      }
     }
   }
 

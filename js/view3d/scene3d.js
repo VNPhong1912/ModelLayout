@@ -1377,144 +1377,163 @@ export class FactoryScene3D {
     const evInfo = this.store.resolveElevatorLevels(part);
     if (!evInfo?.toLevel || !evInfo?.fromLevel || evInfo.toLevel.id === evInfo.fromLevel.id) return;
 
-    const destLv = evInfo.toLevel;
+    const portalLevels = Array.isArray(evInfo.portalLevels) && evInfo.portalLevels.length
+      ? evInfo.portalLevels
+      : [evInfo.toLevel];
     const hasIsolate = Boolean(this.store.isolateTarget);
-    const destMode = hasIsolate
-      ? (this.store.getSpatialPointDisplayMode
-          ? this.store.getSpatialPointDisplayMode(destLv.id, part.x, part.y)
-          : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(destLv.id) : 'full'))
-      : 'full';
-    if (hasIsolate && (!this.store.isLevelShown(destLv.id) || destMode === 'hidden')) return;
-    const destInteractive = !this.store.floorPickerOpen &&
-      (this.store.spatialScopeMode === 'workshop' ? true : (this.store.isLevelInteractive ? this.store.isLevelInteractive(destLv.id) : true));
-    const isSelOnDest = destInteractive && this.store.selectedIds.has(part.id);
-
-    const destElevMm = this.store.getLevelRealElevationMm
-      ? this.store.getLevelRealElevationMm(destLv.id)
-      : (destLv.elevation || 0);
-    const destY = destElevMm * MM_TO_M;
-
     const L = Math.max(2.2, (part.l || 2580) * MM_TO_M);
     const W = Math.max(2.4, (part.w || 2800) * MM_TO_M);
     const portalH = 2.62;
-    const portalGrp = new THREE.Group();
-    portalGrp.position.set(part.x * MM_TO_M, destY, part.y * MM_TO_M);
-    portalGrp.rotation.y = -degToRad(part.rotDeg || 0);
-    portalGrp.userData.partId = part.id;
-    portalGrp.userData.isElevatorPortal = true;
-
-    const frameMat = this._getMat('#334155', destMode, isSelOnDest || isSel);
-    const sillMat = this._getMat('#eab308', destMode, isSelOnDest || isSel);
-    const glassMat = destMode === 'ghost'
-      ? this._getMat('#64748b', 'ghost', false)
-      : new THREE.MeshStandardMaterial({
-          color: (isSelOnDest || isSel) ? 0x38bdf8 : 0x7dd3fc,
-          transparent: true,
-          opacity: 0.22,
-          roughness: 0.12,
-          metalness: 0.15,
-          depthWrite: false
-        });
-
-    const mkBox = (sx, sy, sz, px, py, pz, mat, pick = true) => {
-      const m = new THREE.Mesh(this.unitBox, mat);
-      m.scale.set(sx, sy, sz);
-      m.position.set(px, py, pz);
-      m.userData.partId = part.id;
-      if (pick) this.pickables.push(m);
-      portalGrp.add(m);
-      return m;
-    };
-
     const hx = L * 0.5 - 0.075;
     const hz = W * 0.5 - 0.075;
-    // 4 cột cổng tầng đích + 2 dầm ngang cửa vào/ra + ngưỡng vàng an toàn + vách kính chắn giếng thang 2 bên
-    for (const sx of [-hx, hx]) {
-      for (const sz of [-hz, hz]) {
-        mkBox(0.14, portalH, 0.14, sx, portalH * 0.5, sz, frameMat);
-      }
-    }
-    mkBox(L, 0.16, 0.15, 0, portalH - 0.08, -hz, frameMat);
-    mkBox(L, 0.16, 0.15, 0, portalH - 0.08,  hz, frameMat);
-    mkBox(0.10, 0.10, W - 0.14, -hx, portalH - 0.06, 0, frameMat);
-    mkBox(0.10, 0.10, W - 0.14,  hx, portalH - 0.06, 0, frameMat);
 
-    // Thanh ngưỡng vàng cảnh báo 2 đầu cửa vào/ra tầng trên
-    mkBox(L - 0.16, 0.022, 0.14, 0, 0.011, -hz, sillMat);
-    mkBox(L - 0.16, 0.022, 0.14, 0, 0.011,  hz, sillMat);
-
-    // 2 cổng chắn an toàn trượt dọc tại cửa tầng đích (mặc định đóng kín khi cabin ở tầng dưới, trượt mở theo độ trễ cửa!)
-    const mkUpperSafetyGate = (zPos) => {
-      const gateGrp = new THREE.Group();
-      gateGrp.position.set(0, 0, zPos);
-      gateGrp.userData._basePos = { x: 0, y: 0, z: zPos };
-      const barTop = new THREE.Mesh(this.unitBox, sillMat);
-      barTop.scale.set(L - 0.24, 0.075, 0.045);
-      barTop.position.set(0, 1.02, 0);
-      const barMid = new THREE.Mesh(this.unitBox, frameMat);
-      barMid.scale.set(L - 0.24, 0.055, 0.04);
-      barMid.position.set(0, 0.54, 0);
-      const stileL = new THREE.Mesh(this.unitBox, sillMat);
-      stileL.scale.set(0.045, 0.96, 0.045);
-      stileL.position.set(-(L * 0.5 - 0.16), 0.56, 0);
-      const stileR = new THREE.Mesh(this.unitBox, sillMat);
-      stileR.scale.set(0.045, 0.96, 0.045);
-      stileR.position.set( (L * 0.5 - 0.16), 0.56, 0);
-      gateGrp.add(barTop, barMid, stileL, stileR);
-      portalGrp.add(gateGrp);
-      return gateGrp;
-    };
-    const upperGateBack = mkUpperSafetyGate(-hz);
-    const upperGateFront = mkUpperSafetyGate(hz);
     let pEntry = this.partGroups.get(part.id);
     if (!pEntry && part.id !== '__ghost__') {
       pEntry = { group: null, movableNodes: {}, part };
       this.partGroups.set(part.id, pEntry);
     }
     if (pEntry?.movableNodes) {
-      pEntry.movableNodes.upper_gate_front = upperGateFront;
-      pEntry.movableNodes.upper_gate_back = upperGateBack;
-      pEntry.movableNodes._upperPortalElevM = destY;
+      pEntry.movableNodes.upperPortals = [];
     }
 
-    // Vách kính bảo vệ 2 bên hông giếng thang tại tầng trên
-    mkBox(0.022, 1.26, W - 0.28, -hx, 0.65, 0, glassMat, false);
-    mkBox(0.022, 1.26, W - 0.28,  hx, 0.65, 0, glassMat, false);
-    mkBox(0.06, 0.05, W - 0.26, -hx, 1.29, 0, sillMat);
-    mkBox(0.06, 0.05, W - 0.26,  hx, 1.29, 0, sillMat);
+    for (const destLv of portalLevels) {
+      if (!destLv) continue;
+      const destMode = hasIsolate
+        ? (this.store.getSpatialPointDisplayMode
+            ? this.store.getSpatialPointDisplayMode(destLv.id, part.x, part.y)
+            : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(destLv.id) : 'full'))
+        : 'full';
+      if (hasIsolate && (!this.store.isLevelShown(destLv.id) || destMode === 'hidden')) continue;
+      const destInteractive = !this.store.floorPickerOpen &&
+        (this.store.spatialScopeMode === 'workshop' ? true : (this.store.isLevelInteractive ? this.store.isLevelInteractive(destLv.id) : true));
+      const isSelOnDest = destInteractive && this.store.selectedIds.has(part.id);
 
-    // Nếu khoảng thông tầng > chiều cao thân thang cơ sở (3.7m) và không đang mở Tách tầng 3D -> nối liền 4 cột dẫn hướng giếng thang!
-    const lowElevMm = evInfo.lowerLevel?.elevation || 0;
-    const highElevMm = evInfo.upperLevel?.elevation || 0;
-    const storySpanM = (highElevMm - lowElevMm) * MM_TO_M;
-    const basePartH = Math.max(3.5, (part.h || 3880) * MM_TO_M);
-    if (
-      storySpanM > basePartH - 0.15 &&
-      !this.store.floorPickerOpen &&
-      (this.store.explodeProgress || 0) < 0.03 &&
-      destLv.id === evInfo.upperLevel?.id
-    ) {
-      const gapM = storySpanM - (basePartH - 0.25);
-      if (gapM > 0.08) {
-        for (const sx of [-hx, hx]) {
-          for (const sz of [-hz, hz]) {
-            mkBox(0.13, gapM, 0.13, sx, -gapM * 0.5, sz, frameMat, false);
+      const destElevMm = this.store.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(destLv.id)
+        : (destLv.elevation || 0);
+      const destY = destElevMm * MM_TO_M;
+
+      const portalGrp = new THREE.Group();
+      portalGrp.position.set(part.x * MM_TO_M, destY, part.y * MM_TO_M);
+      portalGrp.rotation.y = -degToRad(part.rotDeg || 0);
+      portalGrp.userData.partId = part.id;
+      portalGrp.userData.isElevatorPortal = true;
+      portalGrp.userData.portalLevelId = destLv.id;
+
+      const frameMat = this._getMat('#334155', destMode, isSelOnDest || isSel);
+      const sillMat = this._getMat('#eab308', destMode, isSelOnDest || isSel);
+      const glassMat = destMode === 'ghost'
+        ? this._getMat('#64748b', 'ghost', false)
+        : new THREE.MeshStandardMaterial({
+            color: (isSelOnDest || isSel) ? 0x38bdf8 : 0x7dd3fc,
+            transparent: true,
+            opacity: 0.22,
+            roughness: 0.12,
+            metalness: 0.15,
+            depthWrite: false
+          });
+
+      const mkBox = (sx, sy, sz, px, py, pz, mat, pick = true) => {
+        const m = new THREE.Mesh(this.unitBox, mat);
+        m.scale.set(sx, sy, sz);
+        m.position.set(px, py, pz);
+        m.userData.partId = part.id;
+        if (pick) this.pickables.push(m);
+        portalGrp.add(m);
+        return m;
+      };
+
+      // 4 cột cổng tầng trung gian/đích + 2 dầm ngang cửa vào/ra + ngưỡng vàng an toàn + vách kính chắn giếng thang 2 bên
+      for (const sx of [-hx, hx]) {
+        for (const sz of [-hz, hz]) {
+          mkBox(0.14, portalH, 0.14, sx, portalH * 0.5, sz, frameMat);
+        }
+      }
+      mkBox(L, 0.16, 0.15, 0, portalH - 0.08, -hz, frameMat);
+      mkBox(L, 0.16, 0.15, 0, portalH - 0.08,  hz, frameMat);
+      mkBox(0.10, 0.10, W - 0.14, -hx, portalH - 0.06, 0, frameMat);
+      mkBox(0.10, 0.10, W - 0.14,  hx, portalH - 0.06, 0, frameMat);
+
+      // Thanh ngưỡng vàng cảnh báo 2 đầu cửa vào/ra
+      mkBox(L - 0.16, 0.022, 0.14, 0, 0.011, -hz, sillMat);
+      mkBox(L - 0.16, 0.022, 0.14, 0, 0.011,  hz, sillMat);
+
+      // 2 cổng chắn an toàn trượt dọc tại từng tầng (luôn đóng kín khi cabin đi ngang qua, chỉ trượt mở tại đúng tầng cabin dừng!)
+      const mkUpperSafetyGate = (zPos) => {
+        const gateGrp = new THREE.Group();
+        gateGrp.position.set(0, 0, zPos);
+        gateGrp.userData._basePos = { x: 0, y: 0, z: zPos };
+        const barTop = new THREE.Mesh(this.unitBox, sillMat);
+        barTop.scale.set(L - 0.24, 0.075, 0.045);
+        barTop.position.set(0, 1.02, 0);
+        const barMid = new THREE.Mesh(this.unitBox, frameMat);
+        barMid.scale.set(L - 0.24, 0.055, 0.04);
+        barMid.position.set(0, 0.54, 0);
+        const stileL = new THREE.Mesh(this.unitBox, sillMat);
+        stileL.scale.set(0.045, 0.96, 0.045);
+        stileL.position.set(-(L * 0.5 - 0.16), 0.56, 0);
+        const stileR = new THREE.Mesh(this.unitBox, sillMat);
+        stileR.scale.set(0.045, 0.96, 0.045);
+        stileR.position.set( (L * 0.5 - 0.16), 0.56, 0);
+        gateGrp.add(barTop, barMid, stileL, stileR);
+        portalGrp.add(gateGrp);
+        return gateGrp;
+      };
+      const upperGateBack = mkUpperSafetyGate(-hz);
+      const upperGateFront = mkUpperSafetyGate(hz);
+      if (pEntry?.movableNodes) {
+        pEntry.movableNodes.upperPortals.push({
+          levelId: destLv.id,
+          elevM: destY,
+          gateFront: upperGateFront,
+          gateBack: upperGateBack
+        });
+        if (destLv.id === evInfo.toLevel.id) {
+          pEntry.movableNodes.upper_gate_front = upperGateFront;
+          pEntry.movableNodes.upper_gate_back = upperGateBack;
+          pEntry.movableNodes._upperPortalElevM = destY;
+        }
+      }
+
+      // Vách kính bảo vệ 2 bên hông giếng thang
+      mkBox(0.022, 1.26, W - 0.28, -hx, 0.65, 0, glassMat, false);
+      mkBox(0.022, 1.26, W - 0.28,  hx, 0.65, 0, glassMat, false);
+      mkBox(0.06, 0.05, W - 0.26, -hx, 1.29, 0, sillMat);
+      mkBox(0.06, 0.05, W - 0.26,  hx, 1.29, 0, sillMat);
+
+      // Nối liền 4 cột dẫn hướng giếng thang xuyên suốt tới tầng cao nhất (khi không bật Tách tầng 3D)
+      const lowElevMm = evInfo.lowerLevel?.elevation || 0;
+      const highElevMm = evInfo.upperLevel?.elevation || 0;
+      const storySpanM = (highElevMm - lowElevMm) * MM_TO_M;
+      const basePartH = Math.max(3.5, (part.h || 3880) * MM_TO_M);
+      if (
+        storySpanM > basePartH - 0.15 &&
+        !this.store.floorPickerOpen &&
+        (this.store.explodeProgress || 0) < 0.03 &&
+        destLv.id === evInfo.upperLevel?.id
+      ) {
+        const gapM = storySpanM - (basePartH - 0.25);
+        if (gapM > 0.08) {
+          for (const sx of [-hx, hx]) {
+            for (const sz of [-hz, hz]) {
+              mkBox(0.13, gapM, 0.13, sx, -gapM * 0.5, sz, frameMat, false);
+            }
           }
         }
       }
-    }
 
-    if (destMode === 'full') {
-      const code = String(part.flowLabel || 'E1').trim() || 'E1';
-      const spanTag = (evInfo.fromIndex && evInfo.toIndex) ? ` · T${evInfo.fromIndex}⇅T${evInfo.toIndex}` : '';
-      const badge = this._createBadgeSprite(THREE, `🛗 ${code}${spanTag}`, '#8b5cf6', portalH + 0.30);
-      portalGrp.add(badge);
-    }
+      if (destMode === 'full') {
+        const code = String(part.flowLabel || 'E1').trim() || 'E1';
+        const spanTag = (evInfo.fromIndex && evInfo.toIndex) ? ` · T${evInfo.fromIndex}⇅T${evInfo.toIndex}` : '';
+        const badge = this._createBadgeSprite(THREE, `🛗 ${code}${spanTag}`, '#8b5cf6', portalH + 0.30);
+        portalGrp.add(badge);
+      }
 
-    const destWsId = this.store.resolveWorkshopIdForPoint
-      ? this.store.resolveWorkshopIdForPoint(destLv.id, part.x, part.y)
-      : null;
-    this._getOrCreateWorkshopGroup(destLv.id, destWsId).add(portalGrp);
+      const destWsId = this.store.resolveWorkshopIdForPoint
+        ? this.store.resolveWorkshopIdForPoint(destLv.id, part.x, part.y)
+        : null;
+      this._getOrCreateWorkshopGroup(destLv.id, destWsId).add(portalGrp);
+    }
   }
 
   _buildWaypointPinRadiusZone3D(THREE, part, isSel = false) {
