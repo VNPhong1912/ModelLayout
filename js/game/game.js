@@ -5681,6 +5681,15 @@ function resizeRectByHandle(orig, handle, gp, minSizeMm, stepMm, neighbors = [],
 stage.addEventListener('pointerdown', (e) => {
   if (!ready || e.target !== canvas) return;
 
+  if (hasOpenHudDropdown()) {
+    closeAllMenus();
+    if (e.button === 0 && st.mode === 'idle' && !isBuildToolActive() && !store.floorPickerOpen && workspaceMode !== 'present') {
+      closeTrayContext();
+      accPanel.classList.add('hidden');
+      return;
+    }
+  }
+
   // Nhấp đúp con lăn chuột giữa = Zoom Extents giống hệt AutoCAD!
   if (e.button === 1) {
     const now = performance.now();
@@ -7208,7 +7217,23 @@ const levelBarPop = document.getElementById('levelBar');
 const simLineFilterPop = document.getElementById('simLineFilterPop');
 const langMenuPop = document.getElementById('langMenuPop');
 
+function hasOpenHudDropdown() {
+  if (projectMenuPop && !projectMenuPop.classList.contains('hidden')) return true;
+  if (optionsMenuPop && !optionsMenuPop.classList.contains('hidden')) return true;
+  if (simLineFilterPop && !simLineFilterPop.classList.contains('hidden')) return true;
+  if (langMenuPop && !langMenuPop.classList.contains('hidden')) return true;
+  if (!store.floorPickerOpen && levelBarPop && !levelBarPop.classList.contains('hidden')) return true;
+  const cpPop = document.getElementById('cpLineSelectPop');
+  if (cpPop && !cpPop.classList.contains('hidden')) return true;
+  const presPop = document.getElementById('presLinePop');
+  if (presPop && !presPop.classList.contains('hidden')) return true;
+  const recPop = document.getElementById('cinemaRecordPop');
+  if (recPop && !recPop.classList.contains('hidden')) return true;
+  return false;
+}
+
 function closeAllMenus() {
+  const hadOpen = hasOpenHudDropdown();
   projectMenuPop.classList.add('hidden');
   optionsMenuPop.classList.add('hidden');
   if (!store.floorPickerOpen) {
@@ -7222,6 +7247,9 @@ function closeAllMenus() {
   document.getElementById('cinemaRecordPop')?.classList.add('hidden');
   document.getElementById('btnLangToggle')?.classList.remove('active');
   document.getElementById('btnSimLineFilter')?.classList.remove('open');
+  if (hadOpen && typeof scene3d !== 'undefined' && scene3d) {
+    scene3d.requestRender?.();
+  }
 }
 
 document.getElementById('btnLangToggle')?.addEventListener('click', (e) => {
