@@ -621,6 +621,8 @@ class PedestrianWorld {
     this.wallSegments = [];
     this.levelSlabs = [];
     this.enforceSlabBounds = false;
+    this._obbBuckets = new Map();
+    this._wallBuckets = new Map();
     this.slabChecksum = computeLevelSlabChecksum(factory, levelId);
     this._build(factory);
   }
@@ -906,17 +908,57 @@ class PedestrianWorld {
         }
       }
     }
+
+    // Build 4m x 4m static OBB & wall spatial buckets (padded by 1.05m so any query radius <= 1.0m inspects 1 cell in exact insertion order)
+    this._obbBuckets.clear();
+    this._wallBuckets.clear();
+    const padStatic = 1.05;
+    for (const obb of this.staticObbs) {
+      const hx = Math.abs(obb.ux) * obb.hl + Math.abs(obb.vx) * obb.hw + padStatic;
+      const hz = Math.abs(obb.uz) * obb.hl + Math.abs(obb.vz) * obb.hw + padStatic;
+      const gx0 = Math.floor((obb.cx - hx) * 0.25);
+      const gx1 = Math.floor((obb.cx + hx) * 0.25);
+      const gz0 = Math.floor((obb.cz - hz) * 0.25);
+      const gz1 = Math.floor((obb.cz + hz) * 0.25);
+      for (let gz = gz0; gz <= gz1; gz++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const key = ((gx + 32768) << 16) | ((gz + 32768) & 0xFFFF);
+          let b = this._obbBuckets.get(key);
+          if (!b) { b = []; this._obbBuckets.set(key, b); }
+          b.push(obb);
+        }
+      }
+    }
+    for (const seg of this.wallSegments) {
+      const padW = (seg.halfThk || 0.11) + padStatic;
+      const gx0 = Math.floor((Math.min(seg.ax, seg.bx) - padW) * 0.25);
+      const gx1 = Math.floor((Math.max(seg.ax, seg.bx) + padW) * 0.25);
+      const gz0 = Math.floor((Math.min(seg.az, seg.bz) - padW) * 0.25);
+      const gz1 = Math.floor((Math.max(seg.az, seg.bz) + padW) * 0.25);
+      for (let gz = gz0; gz <= gz1; gz++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const key = ((gx + 32768) << 16) | ((gz + 32768) & 0xFFFF);
+          let b = this._wallBuckets.get(key);
+          if (!b) { b = []; this._wallBuckets.set(key, b); }
+          b.push(seg);
+        }
+      }
+    }
   }
 
   isPointClear(wx, wz, radiusM = HUMAN_RADIUS_M, extraObbs = null, stationOps = null) {
     if (this.enforceSlabBounds && !this.isOnWalkableSlab(wx, wz, Math.max(0.05, radiusM))) {
       return false;
     }
-    for (const seg of this.wallSegments) {
-      if (pushCircleOutOfSegment2D(wx, wz, radiusM, seg)) return false;
+    const useBucket = radiusM <= 1.0;
+    const cellKey = useBucket ? (((Math.floor(wx * 0.25) + 32768) << 16) | ((Math.floor(wz * 0.25) + 32768) & 0xFFFF)) : 0;
+    const walls = useBucket ? (this._wallBuckets.get(cellKey) || []) : this.wallSegments;
+    for (let i = 0; i < walls.length; i++) {
+      if (pushCircleOutOfSegment2D(wx, wz, radiusM, walls[i])) return false;
     }
-    for (const obb of this.staticObbs) {
-      if (circleOverlapsOBB2D(wx, wz, radiusM, obb)) return false;
+    const obbs = useBucket ? (this._obbBuckets.get(cellKey) || []) : this.staticObbs;
+    for (let i = 0; i < obbs.length; i++) {
+      if (circleOverlapsOBB2D(wx, wz, radiusM, obbs[i])) return false;
     }
     if (extraObbs) {
       for (const vObb of extraObbs) {
@@ -934,6 +976,7 @@ class PedestrianWorld {
   pushOutPoint(wx, wz, radiusM = HUMAN_RADIUS_M, vehicleObbs = null) {
     let x = wx;
     let z = wz;
+    const useBucket = radiusM <= 1.0;
     for (let pass = 0; pass < 2; pass++) {
       if (this.enforceSlabBounds) {
         const clamped = this._clampToLevelSlabs(x, z, radiusM);
@@ -946,12 +989,16 @@ class PedestrianWorld {
           if (fixed) { x = fixed.x; z = fixed.z; }
         }
       }
-      for (const obb of this.staticObbs) {
-        const fixed = pushCircleOutOfOBB2D(x, z, radiusM, obb);
+      const obbKey = useBucket ? (((Math.floor(x * 0.25) + 32768) << 16) | ((Math.floor(z * 0.25) + 32768) & 0xFFFF)) : 0;
+      const obbs = useBucket ? (this._obbBuckets.get(obbKey) || []) : this.staticObbs;
+      for (let i = 0; i < obbs.length; i++) {
+        const fixed = pushCircleOutOfOBB2D(x, z, radiusM, obbs[i]);
         if (fixed) { x = fixed.x; z = fixed.z; }
       }
-      for (const seg of this.wallSegments) {
-        const fixed = pushCircleOutOfSegment2D(x, z, radiusM, seg);
+      const wallKey = useBucket ? (((Math.floor(x * 0.25) + 32768) << 16) | ((Math.floor(z * 0.25) + 32768) & 0xFFFF)) : 0;
+      const walls = useBucket ? (this._wallBuckets.get(wallKey) || []) : this.wallSegments;
+      for (let i = 0; i < walls.length; i++) {
+        const fixed = pushCircleOutOfSegment2D(x, z, radiusM, walls[i]);
         if (fixed) { x = fixed.x; z = fixed.z; }
       }
     }
@@ -1226,6 +1273,8 @@ export class CrowdFlowEngine {
     this.crowdPinsByLevel = new Map();
     this.pinStats = new Map();
     this.worldByLevel = new Map();
+    this._agentBucketsByLv = new Map();
+    this._activeAgentBuckets = [];
   }
 
   getCrowdPins(levelId = null) {
@@ -1243,6 +1292,42 @@ export class CrowdFlowEngine {
     this.crowdPinsByLevel.clear();
     this.pinStats.clear();
     this.worldByLevel.clear();
+    this._agentBucketsByLv.clear();
+    this._activeAgentBuckets.length = 0;
+  }
+
+  _insertAgentSpatialCell(a, x, z) {
+    let lvMap = this._agentBucketsByLv.get(a.levelId);
+    if (!lvMap) {
+      lvMap = new Map();
+      this._agentBucketsByLv.set(a.levelId, lvMap);
+    }
+    const cx = Math.floor(x * 0.5);
+    const cz = Math.floor(z * 0.5);
+    const key = ((cx + 32768) << 16) | ((cz + 32768) & 0xFFFF);
+    let bucket = lvMap.get(key);
+    if (!bucket) {
+      bucket = [];
+      lvMap.set(key, bucket);
+    }
+    if (bucket.length === 0) {
+      this._activeAgentBuckets.push(bucket);
+    }
+    bucket.push(a);
+  }
+
+  _rebuildAgentSpatialBuckets() {
+    const active = this._activeAgentBuckets;
+    for (let i = 0; i < active.length; i++) {
+      active[i].length = 0;
+    }
+    active.length = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      a._agentIdx = i;
+      if (!a.spawned) continue;
+      this._insertAgentSpatialCell(a, a.x, a.z);
+    }
   }
 
   _getWorld(levelId = 'lv-1') {
@@ -1668,6 +1753,8 @@ export class CrowdFlowEngine {
   }
 
   _stepSubtick(subDt, tNow, opsByLv, vehByLv) {
+    this._rebuildAgentSpatialBuckets();
+
     // 1. Spawn overflow members (>= 16) when their departure window opens and staging entry is free
     for (const a of this.agents) {
       if (!a.spawned && tNow >= a.departSec - 0.6) {
@@ -1675,13 +1762,34 @@ export class CrowdFlowEngine {
         const lvVeh = vehByLv.get(a.levelId) || [];
         const lvOps = opsByLv.get(a.levelId) || [];
         const spot = a.spawnCandidate;
-        const crowdClear = !this.agents.some(o => o !== a && o.spawned && o.levelId === a.levelId && Math.hypot(o.x - spot.x, o.z - spot.z) < HUMAN_PAIR_DIST_M);
+        let crowdClear = true;
+        const lvMap = this._agentBucketsByLv.get(a.levelId);
+        if (lvMap) {
+          const cx0 = Math.floor(spot.x * 0.5);
+          const cz0 = Math.floor(spot.z * 0.5);
+          for (let dzCell = -1; dzCell <= 1 && crowdClear; dzCell++) {
+            const cz = (cz0 + dzCell + 32768) & 0xFFFF;
+            for (let dxCell = -1; dxCell <= 1; dxCell++) {
+              const b = lvMap.get(((cx0 + dxCell + 32768) << 16) | cz);
+              if (!b) continue;
+              for (let bi = 0; bi < b.length; bi++) {
+                const o = b[bi];
+                if (o !== a && o.spawned && Math.hypot(o.x - spot.x, o.z - spot.z) < HUMAN_PAIR_DIST_M) {
+                  crowdClear = false;
+                  break;
+                }
+              }
+              if (!crowdClear) break;
+            }
+          }
+        }
         if (crowdClear && world.isPointClear(spot.x, spot.z, HUMAN_RADIUS_M, lvVeh, lvOps)) {
           a.x = spot.x;
           a.z = spot.z;
           a.prevX = spot.x;
           a.prevZ = spot.z;
           a.spawned = true;
+          this._insertAgentSpatialCell(a, spot.x, spot.z);
         }
       }
     }
@@ -1810,29 +1918,42 @@ export class CrowdFlowEngine {
         }
       }
 
-      // Check ahead queueing / bottleneck congestion with other pedestrians & station OPs
+      // Check ahead queueing / bottleneck congestion with other pedestrians (2m x 2m spatial bucket) & station OPs
       let queueFactor = 1.0;
       let sidestepBias = 0;
-      for (const o of this.agents) {
-        if (o === a || !o.spawned || o.levelId !== a.levelId) continue;
-        const odx = o.x - a.x;
-        const odz = o.z - a.z;
-        const d = Math.hypot(odx, odz);
-        if (d > 1.30 || d < 1e-5) continue;
-        const fwd = (odx * tx + odz * tz) / d;
-        if (fwd > 0.52) {
-          const lat = odx * rx + odz * rz;
-          if (Math.abs(lat) < 0.54) {
-            // Trailing person slows down smoothly behind person ahead
-            const allowOvertake = o.state === 'DWELLING' || o.state === 'FINISHED';
-            if (allowOvertake) {
-              sidestepBias += (lat >= 0 ? -0.45 : 0.45);
-              queueFactor = Math.min(queueFactor, 0.72);
-            } else {
-              const f = Math.max(0.06, Math.min(1.0, (d - HUMAN_PAIR_DIST_M - 0.04) / 0.72));
-              queueFactor = Math.min(queueFactor, f);
-              sidestepBias += (lat >= 0 ? -0.24 : 0.24);
-              if (f < 0.55) a.congested = true;
+      const lvMapQ = this._agentBucketsByLv.get(a.levelId);
+      if (lvMapQ) {
+        const qcx0 = Math.floor(a.x * 0.5);
+        const qcz0 = Math.floor(a.z * 0.5);
+        for (let dzCell = -1; dzCell <= 1; dzCell++) {
+          const cz = (qcz0 + dzCell + 32768) & 0xFFFF;
+          for (let dxCell = -1; dxCell <= 1; dxCell++) {
+            const b = lvMapQ.get(((qcx0 + dxCell + 32768) << 16) | cz);
+            if (!b) continue;
+            for (let bi = 0; bi < b.length; bi++) {
+              const o = b[bi];
+              if (o === a || !o.spawned) continue;
+              const odx = o.x - a.x;
+              const odz = o.z - a.z;
+              const d = Math.hypot(odx, odz);
+              if (d > 1.30 || d < 1e-5) continue;
+              const fwd = (odx * tx + odz * tz) / d;
+              if (fwd > 0.52) {
+                const lat = odx * rx + odz * rz;
+                if (Math.abs(lat) < 0.54) {
+                  // Trailing person slows down smoothly behind person ahead
+                  const allowOvertake = o.state === 'DWELLING' || o.state === 'FINISHED';
+                  if (allowOvertake) {
+                    sidestepBias += (lat >= 0 ? -0.45 : 0.45);
+                    queueFactor = Math.min(queueFactor, 0.72);
+                  } else {
+                    const f = Math.max(0.06, Math.min(1.0, (d - HUMAN_PAIR_DIST_M - 0.04) / 0.72));
+                    queueFactor = Math.min(queueFactor, f);
+                    sidestepBias += (lat >= 0 ? -0.24 : 0.24);
+                    if (f < 0.55) a.congested = true;
+                  }
+                }
+              }
             }
           }
         }
@@ -1909,36 +2030,49 @@ export class CrowdFlowEngine {
     //    Guarantees ZERO human-human overlap, ZERO station-OP collision, ZERO vehicle penetration,
     //    and ZERO wall/machine/conveyor/rack pass-through, with hard per-substep displacement cap!
     for (let iter = 0; iter < 3; iter++) {
-      // 3a. Human <-> Human pairwise separation
+      this._rebuildAgentSpatialBuckets();
+      // 3a. Human <-> Human pairwise separation via 2m x 2m spatial cell buckets per level (O(N))
       for (let i = 0; i < this.agents.length; i++) {
         const A = this.agents[i];
         if (!A.spawned) continue;
-        for (let j = i + 1; j < this.agents.length; j++) {
-          const B = this.agents[j];
-          if (!B.spawned || B.levelId !== A.levelId) continue;
-          const dx = B.x - A.x;
-          const dz = B.z - A.z;
-          const d2 = dx * dx + dz * dz;
-          if (d2 >= HUMAN_PAIR_DIST_M * HUMAN_PAIR_DIST_M) continue;
-          const d = Math.sqrt(d2);
-          let nx = 1, nz = 0;
-          if (d > 1e-5) {
-            nx = dx / d;
-            nz = dz / d;
-          } else {
-            const ang = (i * 1.7 + j * 2.9);
-            nx = Math.cos(ang);
-            nz = Math.sin(ang);
+        const lvMap = this._agentBucketsByLv.get(A.levelId);
+        if (!lvMap) continue;
+        const acx0 = Math.floor(A.x * 0.5);
+        const acz0 = Math.floor(A.z * 0.5);
+        for (let dzCell = -1; dzCell <= 1; dzCell++) {
+          const cz = (acz0 + dzCell + 32768) & 0xFFFF;
+          for (let dxCell = -1; dxCell <= 1; dxCell++) {
+            const b = lvMap.get(((acx0 + dxCell + 32768) << 16) | cz);
+            if (!b) continue;
+            for (let bi = 0; bi < b.length; bi++) {
+              const B = b[bi];
+              const j = B._agentIdx;
+              if (j <= i || !B.spawned) continue;
+              const dx = B.x - A.x;
+              const dz = B.z - A.z;
+              const d2 = dx * dx + dz * dz;
+              if (d2 >= HUMAN_PAIR_DIST_M * HUMAN_PAIR_DIST_M) continue;
+              const d = Math.sqrt(d2);
+              let nx = 1, nz = 0;
+              if (d > 1e-5) {
+                nx = dx / d;
+                nz = dz / d;
+              } else {
+                const ang = (i * 1.7 + j * 2.9);
+                nx = Math.cos(ang);
+                nz = Math.sin(ang);
+              }
+              const pen = HUMAN_PAIR_DIST_M - d;
+              const aFixed = A.state === 'WAIT_DEPART';
+              const bFixed = B.state === 'WAIT_DEPART';
+              const wA = aFixed && !bFixed ? 0.15 : (!aFixed && bFixed ? 0.85 : 0.5);
+              const wB = 1.0 - wA;
+              A.x -= nx * pen * wA;
+              A.z -= nz * pen * wA;
+              B.x += nx * pen * wB;
+              B.z += nz * pen * wB;
+            }
           }
-          const pen = HUMAN_PAIR_DIST_M - d;
-          const aFixed = A.state === 'WAIT_DEPART';
-          const bFixed = B.state === 'WAIT_DEPART';
-          const wA = aFixed && !bFixed ? 0.15 : (!aFixed && bFixed ? 0.85 : 0.5);
-          const wB = 1.0 - wA;
-          A.x -= nx * pen * wA;
-          A.z -= nz * pen * wA;
-          B.x += nx * pen * wB;
-          B.z += nz * pen * wB;
         }
       }
 
@@ -2048,6 +2182,10 @@ export class CrowdFlowEngine {
       hostScene.add(s3d.crowdSimGroup);
     }
 
+    const isWorkshopScope = this.store?.spatialScopeMode === 'workshop';
+    const lvVisCache = !isWorkshopScope ? new Map() : null;
+    const grpModeCache = new Map();
+
     for (const a of this.agents) {
       if (!a.spawned) {
         if (a.visual?.object) a.visual.object.visible = false;
@@ -2071,20 +2209,45 @@ export class CrowdFlowEngine {
         if (inst?.object) {
           s3d.crowdSimGroup.add(inst.object);
           a.visual = inst;
+          a._lastEffectiveMode = 'full';
         }
       }
 
       if (!a.visual?.object) continue;
       const obj = a.visual.object;
-      const spOff = this.store.getSpatialPointExplodeOffsetMm
-        ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
-        : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
-      const lvMode = this.store.getSpatialPointDisplayMode
-        ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
-        : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
-      const partMode = (a.group?.part && this.store.getPartDisplayState)
-        ? this.store.getPartDisplayState(a.group.part)
-        : lvMode;
+      let spOff;
+      let lvMode;
+      if (lvVisCache) {
+        let lvEntry = lvVisCache.get(a.levelId);
+        if (!lvEntry) {
+          const off = this.store.getSpatialPointExplodeOffsetMm
+            ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
+            : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
+          const mode = this.store.getSpatialPointDisplayMode
+            ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
+            : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
+          lvEntry = { spOff: off, lvMode: mode };
+          lvVisCache.set(a.levelId, lvEntry);
+        }
+        spOff = lvEntry.spOff;
+        lvMode = lvEntry.lvMode;
+      } else {
+        spOff = this.store.getSpatialPointExplodeOffsetMm
+          ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
+          : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
+        lvMode = this.store.getSpatialPointDisplayMode
+          ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
+          : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
+      }
+      let partMode = lvMode;
+      if (a.group?.part && this.store.getPartDisplayState) {
+        if (grpModeCache.has(a.group.id)) {
+          partMode = grpModeCache.get(a.group.id);
+        } else {
+          partMode = this.store.getPartDisplayState(a.group.part);
+          grpModeCache.set(a.group.id, partMode);
+        }
+      }
       const effectiveMode = (lvMode === 'hidden' || partMode === 'hidden')
         ? 'hidden'
         : ((lvMode === 'ghost' || partMode === 'ghost') ? 'ghost' : 'full');
@@ -2094,10 +2257,13 @@ export class CrowdFlowEngine {
       obj.userData.baseRealY = a.y;
       obj.userData.baseRealZ = a.z;
       obj.visible = effectiveMode !== 'hidden';
-      if (effectiveMode === 'ghost') {
-        s3d._dimGroup?.(obj, 0.22);
-      } else {
-        s3d._restoreGroupDim?.(obj);
+      if (a._lastEffectiveMode !== effectiveMode) {
+        if (effectiveMode === 'ghost') {
+          s3d._dimGroup?.(obj, 0.22);
+        } else {
+          s3d._restoreGroupDim?.(obj);
+        }
+        a._lastEffectiveMode = effectiveMode;
       }
       obj.position.set(a.x + spOff.dx * 0.001, a.y + spOff.dy * 0.001, a.z + spOff.dz * 0.001);
       obj.rotation.y = a.yaw;

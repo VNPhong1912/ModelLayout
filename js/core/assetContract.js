@@ -246,27 +246,61 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
       x0M: fm.x * 0.001,
       z0M: fm.y * 0.001,
       x1M: (fm.x + fm.w) * 0.001,
-      z1M: (fm.y + fm.d) * 0.001
+      z1M: (fm.y + fm.d) * 0.001,
+      entryRef: entry
     });
   }
 
+  // Lưới băm không gian 8m x 8m (8000mm) theo từng tầng cho các ô vạch 5S (tra cứu O(1) khi quy mô x4..x10)
+  const ZONE_CELL_MM = 8000;
+  const ZONE_MAX_PAD_MM = 120;
+  const rectCellsByLevel = new Map();
+  let rectRegSeq = 0;
+  for (const entry of linesByKey.values()) {
+    for (const [lvId, rects] of entry.rectsByLevel.entries()) {
+      let cellMap = rectCellsByLevel.get(lvId);
+      if (!cellMap) {
+        cellMap = new Map();
+        rectCellsByLevel.set(lvId, cellMap);
+      }
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        r._regSeq = rectRegSeq++;
+        const gx0 = Math.floor((r.x - ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
+        const gx1 = Math.floor((r.x + r.w + ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
+        const gy0 = Math.floor((r.y - ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
+        const gy1 = Math.floor((r.y + r.d + ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
+        for (let gx = gx0; gx <= gx1; gx++) {
+          for (let gy = gy0; gy <= gy1; gy++) {
+            const ck = `${gx},${gy}`;
+            let bucket = cellMap.get(ck);
+            if (!bucket) { bucket = []; cellMap.set(ck, bucket); }
+            bucket.push(r);
+          }
+        }
+      }
+    }
+  }
+
   const findEnclosingRect = (xMm, yMm, lvId = 'lv-1', padMm = 120, onlyProdLines = false) => {
+    const cellMap = rectCellsByLevel.get(lvId);
+    if (!cellMap) return null;
+    const bucket = cellMap.get(`${Math.floor(xMm / ZONE_CELL_MM)},${Math.floor(yMm / ZONE_CELL_MM)}`);
+    if (!bucket || !bucket.length) return null;
     const scan = (tol) => {
       let best = null;
       let bestRank = Infinity;
-      for (const entry of linesByKey.values()) {
+      for (let i = 0; i < bucket.length; i++) {
+        const r = bucket[i];
+        const entry = r.entryRef;
         if (onlyProdLines && !entry.hasOperators && !entry.hasProductionParts) continue;
-        const rects = entry.rectsByLevel.get(lvId);
-        if (!rects) continue;
-        for (const r of rects) {
-          if (xMm >= r.x - tol && xMm <= r.x + r.w + tol && yMm >= r.y - tol && yMm <= r.y + r.d + tol) {
-            // Ưu tiên vạch vàng sản xuất / ESD trước, sau đó đến ô vạch bao gọn nhất
-            const typeBonus = PROD_ZONE_MARKING_TYPES.has(r.markingType) ? 0 : 1e12;
-            const rank = typeBonus + r.areaMm2;
-            if (rank < bestRank) {
-              bestRank = rank;
-              best = r;
-            }
+        if (xMm >= r.x - tol && xMm <= r.x + r.w + tol && yMm >= r.y - tol && yMm <= r.y + r.d + tol) {
+          // Ưu tiên vạch vàng sản xuất / ESD trước, sau đó đến ô vạch bao gọn nhất
+          const typeBonus = PROD_ZONE_MARKING_TYPES.has(r.markingType) ? 0 : 1e12;
+          const rank = typeBonus + r.areaMm2;
+          if (rank < bestRank || (rank === bestRank && best && r._regSeq < best._regSeq)) {
+            bestRank = rank;
+            best = r;
           }
         }
       }
@@ -844,29 +878,45 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
     if (ra !== rb) parent[ra] = rb;
   };
 
+  const flowGroupsByScope = new Map();
   for (let i = 0; i < flowItems.length; i++) {
-    const A = flowItems[i];
-    for (let j = i + 1; j < flowItems.length; j++) {
-      const B = flowItems[j];
-      if (A.lineKey !== B.lineKey || A.levelId !== B.levelId) continue;
-      // Hai máy ngoài chuyền đặt sát cạnh nhau (không có băng tải) không tự ghép thành 1 làn băng tải
-      if (A.isPureFlexMachine && B.isPureFlexMachine) continue;
-      const endConnected =
-        Math.hypot(A.head.x - B.head.x, A.head.z - B.head.z) <= 0.62 ||
-        Math.hypot(A.head.x - B.tail.x, A.head.z - B.tail.z) <= 0.62 ||
-        Math.hypot(A.tail.x - B.head.x, A.tail.z - B.head.z) <= 0.62 ||
-        Math.hypot(A.tail.x - B.tail.x, A.tail.z - B.tail.z) <= 0.62;
-      if (endConnected) {
-        unionIdx(i, j);
-        continue;
-      }
-      const teeConnected =
-        distPointToPolyXZ(A.head.x, A.head.z, B.pts) <= 0.52 ||
-        distPointToPolyXZ(A.tail.x, A.tail.z, B.pts) <= 0.52 ||
-        distPointToPolyXZ(B.head.x, B.head.z, A.pts) <= 0.52 ||
-        distPointToPolyXZ(B.tail.x, B.tail.z, A.pts) <= 0.52;
-      if (teeConnected) {
-        unionIdx(i, j);
+    const fi = flowItems[i];
+    const scopeKey = `${fi.levelId}|${fi.lineKey}`;
+    let grp = flowGroupsByScope.get(scopeKey);
+    if (!grp) {
+      grp = [];
+      flowGroupsByScope.set(scopeKey, grp);
+    }
+    grp.push(i);
+  }
+
+  for (const grp of flowGroupsByScope.values()) {
+    const gLen = grp.length;
+    for (let gi = 0; gi < gLen; gi++) {
+      const i = grp[gi];
+      const A = flowItems[i];
+      for (let gj = gi + 1; gj < gLen; gj++) {
+        const j = grp[gj];
+        const B = flowItems[j];
+        // Hai máy ngoài chuyền đặt sát cạnh nhau (không có băng tải) không tự ghép thành 1 làn băng tải
+        if (A.isPureFlexMachine && B.isPureFlexMachine) continue;
+        const endConnected =
+          Math.hypot(A.head.x - B.head.x, A.head.z - B.head.z) <= 0.62 ||
+          Math.hypot(A.head.x - B.tail.x, A.head.z - B.tail.z) <= 0.62 ||
+          Math.hypot(A.tail.x - B.head.x, A.tail.z - B.head.z) <= 0.62 ||
+          Math.hypot(A.tail.x - B.tail.x, A.tail.z - B.tail.z) <= 0.62;
+        if (endConnected) {
+          unionIdx(i, j);
+          continue;
+        }
+        const teeConnected =
+          distPointToPolyXZ(A.head.x, A.head.z, B.pts) <= 0.52 ||
+          distPointToPolyXZ(A.tail.x, A.tail.z, B.pts) <= 0.52 ||
+          distPointToPolyXZ(B.head.x, B.head.z, A.pts) <= 0.52 ||
+          distPointToPolyXZ(B.tail.x, B.tail.z, A.pts) <= 0.52;
+        if (teeConnected) {
+          unionIdx(i, j);
+        }
       }
     }
   }
@@ -2351,11 +2401,57 @@ export function contractToTemplate(contract) {
   };
 }
 
+const _effContractMemo = new WeakMap();
+
+function _buildEffContractSig(part) {
+  const acc = part.accessories;
+  const accBits = acc
+    ? `${acc.shelf?.left ? 1 : 0}${acc.shelf?.right ? 1 : 0}${acc.bins?.left ? 1 : 0}${acc.bins?.right ? 1 : 0}`
+    : '0';
+  return (
+    `${part.assetId || ''}|${part.tplId || ''}|${part.moduleId || ''}|${part.shape || ''}|${part.groupId || ''}|` +
+    `${part.l || 0}|${part.w || 0}|${part.h || 0}|${part.color || ''}|${part.meshUrl || ''}|` +
+    `${part.pitchCm ?? ''}|${part.pitchSec ?? ''}|${part.speedM_s ?? ''}|` +
+    `${part.curveAngleDeg ?? ''}|${part.curveRadiusMm ?? ''}|${part.curveDir ?? ''}|${part.manualPush ?? ''}|` +
+    `${part.hasInOutPorts ?? ''}|${part.cycle ?? ''}|${part.cycleTimeSec ?? ''}|${part.inputCycleSec ?? ''}|` +
+    `${part.opRole || ''}|${part.stationCode || ''}|${part.pickTimeSec ?? ''}|${part.placeTimeSec ?? ''}|${part.walkSpeedM_s ?? ''}|` +
+    `${part.vehSpeedM_s ?? ''}|${part.vehLoadSec ?? ''}|${part.testCode || ''}|${part.handlingTimeSec ?? ''}|${part.testTimeSec ?? ''}|${accBits}`
+  );
+}
+
 /**
  * Returns the live SI Asset Contract for any placed part (respecting conveyor stretching
  * and synthesizing fallback contracts for legacy parts).
  */
 export function getEffectiveContract(part) {
+  if (!part || typeof part !== 'object') {
+    return _computeEffectiveContractUncached(part || {});
+  }
+  const sig = _buildEffContractSig(part);
+  const hit = _effContractMemo.get(part);
+  if (
+    hit &&
+    hit.sig === sig &&
+    hit.contractRef === part.contract &&
+    hit.traitsRef === part.traits &&
+    hit.clrRef === part.clearance_m &&
+    hit.movRef === part.movableNodes
+  ) {
+    return hit.value;
+  }
+  const value = _computeEffectiveContractUncached(part);
+  _effContractMemo.set(part, {
+    sig,
+    contractRef: part.contract,
+    traitsRef: part.traits,
+    clrRef: part.clearance_m,
+    movRef: part.movableNodes,
+    value
+  });
+  return value;
+}
+
+function _computeEffectiveContractUncached(part) {
   const Lm = Math.max(0.05, (part.l || 1000) * 0.001);
   const Hm = Math.max(0.04, (part.h || 800) * 0.001);
   const Wm = Math.max(0.05, (part.w || 600) * 0.001);

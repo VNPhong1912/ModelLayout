@@ -155,6 +155,17 @@ export class FactorySimEngine {
     this.activeLineFilter = 'ALL'; // 'ALL' | single lineKey | 'MULTI'
     this._lineStats = new Map(); // lineKey -> { inputTotal, testTotal, ngTotal, outputTotal, jigsReleased }
     this.activeLineKeys = null;    // null = tất cả chuyền trong vạch 5S; Set<string> = danh sách chuyền đã tích chọn
+
+    // Spatial hash grids (2m × 2m per level), live fixed-step accumulator, metrics throttle & InstancedMesh pools
+    this._spatialByLevel = new Map();
+    this._spatialQueryGen = 1;
+    this._spatialOutBuf = [];
+    this._accCacheDirty = true;
+    this._liveStepAccum = 0;
+    this._lastLiveMetricsEmitTs = 0;
+    this._visEntryPool = [];
+    this._instSimGroups = new Map();
+    this._instDummyObj = null;
   }
 
   setActiveLines(lineKeysOrAll = 'ALL') {
@@ -586,6 +597,166 @@ export class FactorySimEngine {
       if (ts.itemId === it.id) return ts.part?.levelId || 'lv-1';
     }
     return 'lv-1';
+  }
+
+  _insertIntoSpatialCells(cellMap, obj, minX, maxX, minZ, maxZ) {
+    const inv = 0.5; // 2.0m × 2.0m cell
+    const c0 = Math.floor(minX * inv);
+    const c1 = Math.floor(maxX * inv);
+    const r0 = Math.floor(minZ * inv);
+    const r1 = Math.floor(maxZ * inv);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const key = `${c},${r}`;
+        let list = cellMap.get(key);
+        if (!list) {
+          list = [];
+          cellMap.set(key, list);
+        }
+        list.push(obj);
+      }
+    }
+  }
+
+  _querySpatialCells(cellMap, minX, maxX, minZ, maxZ) {
+    if (!cellMap || cellMap.size === 0) return [];
+    this._spatialQueryGen = (this._spatialQueryGen + 1) >>> 0;
+    if (this._spatialQueryGen === 0) {
+      for (const nd of this.nodes.values()) nd._spGen = 0;
+      for (const wb of this.workbenches.values()) wb._spGen = 0;
+      this._spatialQueryGen = 1;
+    }
+    const gen = this._spatialQueryGen;
+    const inv = 0.5;
+    const c0 = Math.floor(minX * inv);
+    const c1 = Math.floor(maxX * inv);
+    const r0 = Math.floor(minZ * inv);
+    const r1 = Math.floor(maxZ * inv);
+    const out = [];
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const list = cellMap.get(`${c},${r}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (item._spGen !== gen) {
+            item._spGen = gen;
+            out.push(item);
+          }
+        }
+      }
+    }
+    if (out.length > 1) {
+      out.sort((a, b) => a._regIdx - b._regIdx);
+    }
+    return out;
+  }
+
+  _buildInitialSpatialGrid(portsByPart = null) {
+    this._spatialByLevel.clear();
+    const getLv = (lvId) => {
+      let g = this._spatialByLevel.get(lvId);
+      if (!g) {
+        g = { allNodesCells: new Map(), blockingCells: new Map(), benchCells: new Map(), testStationCells: new Map() };
+        this._spatialByLevel.set(lvId, g);
+      }
+      return g;
+    };
+    let nIdx = 0;
+    for (const [nid, nd] of this.nodes.entries()) {
+      nd._regIdx = nIdx++;
+      nd._spGen = 0;
+      const lvId = nd.part.levelId || 'lv-1';
+      const pad = Math.max(0.35, (nd.part.w || 600) * 0.0005 + 0.08);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const pts = nd.worldPts || [];
+      for (let i = 0; i < pts.length; i++) {
+        const px = pts[i].x, pz = pts[i].z;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+      if (portsByPart) {
+        const ports = portsByPart.get(nid);
+        if (ports) {
+          for (let i = 0; i < ports.length; i++) {
+            const px = ports[i].x * 0.001, pz = ports[i].y * 0.001;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (pz < minZ) minZ = pz;
+            if (pz > maxZ) maxZ = pz;
+          }
+        }
+      }
+      if (!Number.isFinite(minX)) {
+        const cx = (nd.part.x || 0) * 0.001, cz = (nd.part.y || 0) * 0.001;
+        minX = cx; maxX = cx; minZ = cz; maxZ = cz;
+      }
+      nd._aabbMinX = minX - pad;
+      nd._aabbMaxX = maxX + pad;
+      nd._aabbMinZ = minZ - pad;
+      nd._aabbMaxZ = maxZ + pad;
+      this._insertIntoSpatialCells(getLv(lvId).allNodesCells, nd, nd._aabbMinX, nd._aabbMaxX, nd._aabbMinZ, nd._aabbMaxZ);
+    }
+
+    let bIdx = 0;
+    for (const wb of this.workbenches.values()) {
+      wb._regIdx = bIdx++;
+      wb._spGen = 0;
+      const lvId = wb.part.levelId || 'lv-1';
+      const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.25;
+      const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.25;
+      const rot = degToRad(wb.part.rotDeg || 0);
+      const absC = Math.abs(Math.cos(rot)), absS = Math.abs(Math.sin(rot));
+      const ex = hl * absC + hw * absS;
+      const ez = hl * absS + hw * absC;
+      const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
+      const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
+      wb._aabbMinX = cx - ex;
+      wb._aabbMaxX = cx + ex;
+      wb._aabbMinZ = cz - ez;
+      wb._aabbMaxZ = cz + ez;
+      this._insertIntoSpatialCells(getLv(lvId).benchCells, wb, wb._aabbMinX, wb._aabbMaxX, wb._aabbMinZ, wb._aabbMaxZ);
+    }
+  }
+
+  _finalizeBlockingSpatialGrid() {
+    for (const g of this._spatialByLevel.values()) {
+      g.blockingCells.clear();
+      if (!g.testStationCells) g.testStationCells = new Map();
+      else g.testStationCells.clear();
+    }
+    for (const nd of this.nodes.values()) {
+      const lvId = nd.part.levelId || 'lv-1';
+      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+      let g = this._spatialByLevel.get(lvId);
+      if (!g) {
+        g = { allNodesCells: new Map(), blockingCells: new Map(), benchCells: new Map(), testStationCells: new Map() };
+        this._spatialByLevel.set(lvId, g);
+      }
+      this._insertIntoSpatialCells(g.blockingCells, nd, nd._aabbMinX, nd._aabbMaxX, nd._aabbMinZ, nd._aabbMaxZ);
+    }
+    let tsIdx = 0;
+    for (const ts of this.testStations.values()) {
+      ts._regIdx = tsIdx++;
+      ts._spGen = 0;
+      const lvId = ts.part.levelId || 'lv-1';
+      let g = this._spatialByLevel.get(lvId);
+      if (!g) {
+        g = { allNodesCells: new Map(), blockingCells: new Map(), benchCells: new Map(), testStationCells: new Map() };
+        this._spatialByLevel.set(lvId, g);
+      }
+      const hl = Math.max(0.32, (ts.part.l || 900) * 0.0005) + 0.30;
+      const hw = Math.max(0.28, (ts.part.w || 800) * 0.0005) + 0.30;
+      const rot = degToRad(ts.part.rotDeg || 0);
+      const absC = Math.abs(Math.cos(rot)), absS = Math.abs(Math.sin(rot));
+      const ex = hl * absC + hw * absS;
+      const ez = hl * absS + hw * absC;
+      const cx = ts.centerWorld?.x ?? (ts.part.x * 0.001);
+      const cz = ts.centerWorld?.z ?? (ts.part.y * 0.001);
+      this._insertIntoSpatialCells(g.testStationCells, ts, cx - ex, cx + ex, cz - ez, cz + ez);
+    }
   }
 
   rebuildNetwork() {
@@ -1127,6 +1298,12 @@ export class FactorySimEngine {
     }
 
     this.vehicleFlow.rebuild(this.store.factory, this.agvs);
+    this._buildInitialSpatialGrid(portsByPart);
+
+    const queryNearbyLevelNodes = (lvId, minX, maxX, minZ, maxZ) => {
+      const g = this._spatialByLevel.get(lvId || 'lv-1');
+      return g ? this._querySpatialCells(g.allNodesCells, minX, maxX, minZ, maxZ) : [];
+    };
 
     // 2a. Auto-orient 180°-reversed inline pass-through machines (MCH_* / legacy inline machines)
     // so if placed backwards between conveyors, products still enter one side, process, and exit the other!
@@ -1137,9 +1314,18 @@ export class FactorySimEngine {
       const outM = portsM.find(p => p.kind === 'out' && p.localY >= 0.45);
       if (!inM || !outM) continue;
 
+      const lvM = nodeM.part.levelId || 'lv-1';
+      const minXM = Math.min(inM.x, outM.x) * 0.001 - 0.55;
+      const maxXM = Math.max(inM.x, outM.x) * 0.001 + 0.55;
+      const minZM = Math.min(inM.y, outM.y) * 0.001 - 0.55;
+      const maxZM = Math.max(inM.y, outM.y) * 0.001 + 0.55;
+      const nearNodesM = queryNearbyLevelNodes(lvM, minXM, maxXM, minZM, maxZM);
+
       let normalScore = 0;
       let reverseScore = 0;
-      for (const [idO, nodeO] of this.nodes.entries()) {
+      for (let ni = 0; ni < nearNodesM.length; ni++) {
+        const nodeO = nearNodesM[ni];
+        const idO = nodeO.part.id;
         if (idO === idM || nodeO.isReturnConveyor) continue;
         for (const op of (portsByPart.get(idO) || [])) {
           if (op.localY < 0.45) continue;
@@ -1171,9 +1357,17 @@ export class FactorySimEngine {
       const inU = portsL.find(p => p.kind === 'in' && p.localY >= 0.45);
       const outU = portsL.find(p => p.kind === 'out' && p.localY >= 0.45);
       if (!inU || !outU) continue;
+      const lvL = nodeL.part.levelId || 'lv-1';
+      const minXL = Math.min(inU.x, outU.x) * 0.001 - 0.55;
+      const maxXL = Math.max(inU.x, outU.x) * 0.001 + 0.55;
+      const minZL = Math.min(inU.y, outU.y) * 0.001 - 0.55;
+      const maxZL = Math.max(inU.y, outU.y) * 0.001 + 0.55;
+      const nearNodesL = queryNearbyLevelNodes(lvL, minXL, maxXL, minZL, maxZL);
       let normalScore = 0;
       let reverseScore = 0;
-      for (const [idO, nodeO] of this.nodes.entries()) {
+      for (let ni = 0; ni < nearNodesL.length; ni++) {
+        const nodeO = nearNodesL[ni];
+        const idO = nodeO.part.id;
         if (idO === idL || nodeO.isReturnConveyor || nodeO.isLifter) continue;
         for (const op of (portsByPart.get(idO) || [])) {
           if (op.localY < 0.45) continue;
@@ -1210,15 +1404,21 @@ export class FactorySimEngine {
     for (const [idA, nodeA] of this.nodes.entries()) {
       if (nodeA.isReturnConveyor && !nodeA.isHorizontalReturn) continue;
       const deckA = getDeckTier(nodeA.part);
-      const lvElevA = this._getRealLevelElevMm(nodeA.part.levelId || 'lv-1');
+      const lvIdA = nodeA.part.levelId || 'lv-1';
+      const lvElevA = this._getRealLevelElevMm(lvIdA);
       const portsA = portsByPart.get(idA) || [];
       const outlets = portsA.filter(p => (p.kind === 'out' || p.kind === 'bi') && (p.localY >= 0.45 || (p.z - lvElevA) >= 450));
       for (const outP of outlets) {
         let bestId = null;
         let bestDist = 420;
         let bestEntryDistM = 0.02;
+        const outWX = outP.x * 0.001;
+        const outWZ = outP.y * 0.001;
+        const nearCands = queryNearbyLevelNodes(lvIdA, outWX - 1.2, outWX + 1.2, outWZ - 1.2, outWZ + 1.2);
 
-        for (const [idB, nodeB] of this.nodes.entries()) {
+        for (let ci = 0; ci < nearCands.length; ci++) {
+          const nodeB = nearCands[ci];
+          const idB = nodeB.part.id;
           if (idA === idB || (nodeB.isReturnConveyor && !nodeB.isHorizontalReturn)) continue;
           if ((nodeA.simLineKey || '') !== (nodeB.simLineKey || '')) continue;
           const deckB = getDeckTier(nodeB.part);
@@ -1242,9 +1442,9 @@ export class FactorySimEngine {
         // If no straight port match, check 90° perpendicular transfer onto another conveyor!
         if (!bestId && !nodeA.isLifter) {
           let bestPerpM = Infinity;
-          const outWX = outP.x * 0.001;
-          const outWZ = outP.y * 0.001;
-          for (const [idB, nodeB] of this.nodes.entries()) {
+          for (let ci = 0; ci < nearCands.length; ci++) {
+            const nodeB = nearCands[ci];
+            const idB = nodeB.part.id;
             if (idA === idB || (nodeB.isReturnConveyor && !nodeB.isHorizontalReturn) || nodeB.isLifter || nodeB.isLoader || nodeB.isUnloader) continue;
             if ((nodeA.simLineKey || '') !== (nodeB.simLineKey || '')) continue;
             const deckB = getDeckTier(nodeB.part);
@@ -1252,7 +1452,7 @@ export class FactorySimEngine {
             const bAid = nodeB.contract.asset_id || '';
             const bIsConv = bAid.startsWith('CNV_') || nodeB.part.shape === 'conveyor' || nodeB.part.moduleId === 'belt_conveyor_1m';
             if (!bIsConv) continue;
-            if ((nodeB.part.levelId || 'lv-1') !== (nodeA.part.levelId || 'lv-1')) continue;
+            if ((nodeB.part.levelId || 'lv-1') !== lvIdA) continue;
             const lvElevB = this._getRealLevelElevMm(nodeB.part.levelId || 'lv-1');
             const bTopZ = lvElevB + (nodeB.part.z || 0) + (nodeB.part.h || 800);
             const maxDZ90 = (deckA !== 'floor' || deckB !== 'floor') ? 85 : 240;
@@ -1292,6 +1492,25 @@ export class FactorySimEngine {
       }
     }
 
+    const prevNextIdsByTarget = new Map();
+    const nonReturnCountByLevel = new Map();
+    for (const [nid, nd] of this.nodes.entries()) {
+      if (nd.nextPartId) {
+        let arr = prevNextIdsByTarget.get(nd.nextPartId);
+        if (!arr) { arr = []; prevNextIdsByTarget.set(nd.nextPartId, arr); }
+        arr.push(nid);
+      }
+      if (!nd.isReturnConveyor) {
+        const lv = nd.part.levelId || 'lv-1';
+        nonReturnCountByLevel.set(lv, (nonReturnCountByLevel.get(lv) || 0) + 1);
+      }
+    }
+    const benchCountByLevel = new Map();
+    for (const wb of this.workbenches.values()) {
+      const lv = wb.part.levelId || 'lv-1';
+      benchCountByLevel.set(lv, (benchCountByLevel.get(lv) || 0) + 1);
+    }
+
     // 2d. Smart Lifter Mode Inference ('up' at line start vs 'down' at line end)
     for (const nodeL of this.nodes.values()) {
       if (!nodeL.isLifter) continue;
@@ -1313,11 +1532,22 @@ export class FactorySimEngine {
       if (retNode.isCrossTransfer) continue;
       // Băng tải hồi Jig dọc SMT đã được nối vật lý (90° hoặc thẳng) -> GIỮ NGUYÊN hướng & tuyệt đối không tự đảo chiều hay nối ảo!
       if (retNode.isHorizontalReturn && (retNode.incomingCount > 0 || retNode.nextPartId)) continue;
+      const retLvId = retNode.part.levelId || 'lv-1';
+      const retX = retNode.part.x * 0.001;
+      const retZ = retNode.part.y * 0.001;
+      const nearRetNodes = queryNearbyLevelNodes(
+        retLvId,
+        Math.min(retNode._aabbMinX, retX) - 6.6,
+        Math.max(retNode._aabbMaxX, retX) + 6.6,
+        Math.min(retNode._aabbMinZ, retZ) - 6.6,
+        Math.max(retNode._aabbMaxZ, retZ) + 6.6
+      );
       let bestUpper = null;
       let bestD = 6500;
-      for (const cand of this.nodes.values()) {
+      for (let ni = 0; ni < nearRetNodes.length; ni++) {
+        const cand = nearRetNodes[ni];
         if (cand.isReturnConveyor || cand.isLifter || cand.isStopper || cand.processor) continue;
-        if ((cand.part.levelId || 'lv-1') !== (retNode.part.levelId || 'lv-1')) continue;
+        if ((cand.part.levelId || 'lv-1') !== retLvId) continue;
         if ((cand.simLineKey || '') !== (retNode.simLineKey || '')) continue;
         const d = Math.hypot(cand.part.x - retNode.part.x, cand.part.y - retNode.part.y);
         if (d < bestD) { bestD = d; bestUpper = cand; }
@@ -1330,9 +1560,10 @@ export class FactorySimEngine {
       const p0 = retNode.worldPts[0];
       const p1 = retNode.worldPts[retNode.worldPts.length - 1];
 
-      for (const nodeL of this.nodes.values()) {
+      for (let ni = 0; ni < nearRetNodes.length; ni++) {
+        const nodeL = nearRetNodes[ni];
         if (!nodeL.isLifter) continue;
-        if ((nodeL.part.levelId || 'lv-1') !== (retNode.part.levelId || 'lv-1')) continue;
+        if ((nodeL.part.levelId || 'lv-1') !== retLvId) continue;
         if ((nodeL.simLineKey || '') !== (retNode.simLineKey || '')) continue;
         const lc = nodeL.centerWorld || { x: nodeL.part.x * 0.001, z: nodeL.part.y * 0.001 };
         const d0 = Math.hypot(lc.x - p0.x, lc.z - p0.z);
@@ -1416,9 +1647,15 @@ export class FactorySimEngine {
           let chainHead = bestUpper;
           const seenPrev = new Set([chainHead.part.id]);
           while (true) {
-            const prevNode = Array.from(this.nodes.values()).find(
-              n => !n.isReturnConveyor && n.nextPartId === chainHead.part.id && !seenPrev.has(n.part.id)
-            );
+            const incomingIds = prevNextIdsByTarget.get(chainHead.part.id) || [];
+            let prevNode = null;
+            for (let ii = 0; ii < incomingIds.length; ii++) {
+              const candP = this.nodes.get(incomingIds[ii]);
+              if (candP && !candP.isReturnConveyor && !seenPrev.has(candP.part.id)) {
+                prevNode = candP;
+                break;
+              }
+            }
             if (!prevNode) break;
             seenPrev.add(prevNode.part.id);
             chainHead = prevNode;
@@ -1456,8 +1693,12 @@ export class FactorySimEngine {
         if (!nd) continue;
         if (!nd.isInlineMachine) return true; // Reached a real conveyor, loader, unloader, lifter, or stopper!
         if (nd.nextPartId && !visited.has(nd.nextPartId)) q.push(nd.nextPartId);
-        for (const [oid, other] of this.nodes.entries()) {
-          if (!visited.has(oid) && other.nextPartId === cid) q.push(oid);
+        const prevs = prevNextIdsByTarget.get(cid);
+        if (prevs) {
+          for (let pi = 0; pi < prevs.length; pi++) {
+            const oid = prevs[pi];
+            if (!visited.has(oid)) q.push(oid);
+          }
         }
       }
       return false;
@@ -1470,7 +1711,8 @@ export class FactorySimEngine {
       if (!isFlexibleMachinePart(part, c)) continue;
       const traits = c.traits || {};
       const aid = c.asset_id || String(part.assetId || '');
-      const lvElevMm = this._getRealLevelElevMm(part.levelId || 'lv-1');
+      const lvIdP = part.levelId || 'lv-1';
+      const lvElevMm = this._getRealLevelElevMm(lvIdP);
       const mLineInfo = this.lineIndex.resolvePartLine(part);
       const simLineKey = mLineInfo?.lineKey || '';
       const simLineCode = mLineInfo?.lineCode || '';
@@ -1482,11 +1724,8 @@ export class FactorySimEngine {
       const isPhysicallyInline = Boolean(node && (node.incomingCount > 0 || node.nextPartId) && isNodeAttachedToConveyorLine(part.id));
       const explicitMchCode = String(part.testCode || part.stationCode || '').trim();
       const explicitMchKey = normalizeLabelKey(explicitMchCode);
-      const hasOtherSourceOnLevel = Array.from(this.nodes.values()).some(
-        n => n.part.id !== part.id && !n.isReturnConveyor && (n.part.levelId || 'lv-1') === (part.levelId || 'lv-1')
-      ) || Array.from(this.workbenches.values()).some(
-        wb => (wb.part.levelId || 'lv-1') === (part.levelId || 'lv-1')
-      );
+      const nonRetOnLv = (nonReturnCountByLevel.get(lvIdP) || 0) - (node && !node.isReturnConveyor ? 1 : 0);
+      const hasOtherSourceOnLevel = nonRetOnLv > 0 || (benchCountByLevel.get(lvIdP) || 0) > 0;
       const modePref = String(part.machineMode || 'auto').toLowerCase();
       let effectiveMode = 'offline';
       if (modePref === 'inline') {
@@ -1617,12 +1856,47 @@ export class FactorySimEngine {
     }
 
     // 3. Index Operators (OPR_*) using OP Facing Priority (+Z local front) & Exclusive Linked Containers (linkedOpId)
+    const partById = new Map();
+    const chairsByLevel = new Map();
+    const packerScopes = new Set();
+    for (let pi = 0; pi < parts.length; pi++) {
+      const p = parts[pi];
+      if (!p) continue;
+      partById.set(p.id, p);
+      if (isChairPart(p)) {
+        const clv = p.levelId || 'lv-1';
+        let arr = chairsByLevel.get(clv);
+        if (!arr) { arr = []; chairsByLevel.set(clv, arr); }
+        arr.push(p);
+      }
+      if (p.opRole === 'packing' && this._isPartSimEligible(p)) {
+        const plv = p.levelId || 'lv-1';
+        const plk = this.lineIndex.resolvePartLine(p)?.lineKey || '';
+        packerScopes.add(`${plv}|${plk}`);
+      }
+    }
+
+    const containersByLevel = new Map();
+    const linkedContainersByOpId = new Map();
+    for (const [cid, cnt] of this.containers.entries()) {
+      if (this.nodes.has(cid)) continue;
+      const clv = cnt.part.levelId || 'lv-1';
+      let lArr = containersByLevel.get(clv);
+      if (!lArr) { lArr = []; containersByLevel.set(clv, lArr); }
+      lArr.push([cid, cnt]);
+      if (cnt.linkedOpId) {
+        let oArr = linkedContainersByOpId.get(cnt.linkedOpId);
+        if (!oArr) { oArr = []; linkedContainersByOpId.set(cnt.linkedOpId, oArr); }
+        oArr.push([cid, cnt]);
+      }
+    }
+
     const claimedContainers = new Map(); // containerId -> { opId, role }
     for (const p of parts) {
       if (!this._isPartSimEligible(p)) continue;
       if (p.linkedOpId && this.containers.has(p.id)) {
-        const ownerOp = parts.find(o => o.id === p.linkedOpId);
-        if (ownerOp) {
+        const ownerOp = partById.get(p.linkedOpId);
+        if (ownerOp && this._isPartSimEligible(ownerOp)) {
           claimedContainers.set(p.id, { opId: ownerOp.id, role: ownerOp.opRole || 'station' });
         }
       }
@@ -1665,7 +1939,10 @@ export class FactorySimEngine {
       let bestConvMeta = null;
       let pickDistM = 0;
 
-      for (const [nid, node] of this.nodes.entries()) {
+      const nearOpNodes = queryNearbyLevelNodes(lvId, ox - 6.8, ox + 6.8, oz - 6.8, oz + 6.8);
+      for (let ni = 0; ni < nearOpNodes.length; ni++) {
+        const node = nearOpNodes[ni];
+        const nid = node.part.id;
         if (node.isReturnConveyor || node.isUpperDeck || node.isLifter || node.isStopper || node.isLoader || node.isUnloader) continue;
         if ((node.part.levelId || 'lv-1') !== lvId) continue;
         const aid = node.contract.asset_id || '';
@@ -1711,7 +1988,11 @@ export class FactorySimEngine {
 
       let bestBench = null;
       let bestBenchMeta = null;
-      for (const [bid, wb] of this.workbenches.entries()) {
+      const lvGridOp = this._spatialByLevel.get(lvId);
+      const nearOpBenches = lvGridOp ? this._querySpatialCells(lvGridOp.benchCells, ox - 4.2, ox + 4.2, oz - 4.2, oz + 4.2) : [];
+      for (let bi = 0; bi < nearOpBenches.length; bi++) {
+        const wb = nearOpBenches[bi];
+        const bid = wb.part.id;
         if ((wb.part.levelId || 'lv-1') !== lvId) continue;
         if (!this._canOpAccessLineTarget(opLineKey, wb.simLineKey, wb.slotWorld.x, wb.slotWorld.z, lvId)) continue;
         const meta = scoreTarget(wb.slotWorld.x, wb.slotWorld.z, 3.8);
@@ -1746,12 +2027,7 @@ export class FactorySimEngine {
       }
 
       const role = part.opRole || opCfg.role || 'station';
-      const hasPackingOpOnLevel = parts.some(p =>
-        this._isPartSimEligible(p) &&
-        (p.levelId || 'lv-1') === lvId &&
-        p.opRole === 'packing' &&
-        (this.lineIndex.resolvePartLine(p)?.lineKey || '') === opLineKey
-      );
+      const hasPackingOpOnLevel = packerScopes.has(`${lvId}|${opLineKey}`);
       const lineRouting = this._getRoutingForLine(opStreamKey);
       const opInitialStage = String(lineRouting?.initialLabel || this.initialStage || 'A0').trim() || 'A0';
       const rawCode = role === 'output'
@@ -1770,15 +2046,14 @@ export class FactorySimEngine {
       const jigContainerIds = [];
 
       const linkedList = [];
-      for (const [cid, cnt] of this.containers.entries()) {
-        if (this.nodes.has(cid)) continue;
+      const myLinkedCnts = linkedContainersByOpId.get(part.id) || [];
+      for (let li = 0; li < myLinkedCnts.length; li++) {
+        const [cid, cnt] = myLinkedCnts[li];
         if (cnt.unlinkedByPacker || cnt.movedAway) continue;
-        if (cnt.linkedOpId === part.id) {
-          // Khóa tuyệt đối: KHÔNG nhận thùng ngoài vạch chuyền hoặc thuộc chuyền khác (chống ném xuyên chuyền)!
-          if (!this._canOpAccessLineTarget(opLineKey, cnt.simLineKey, cnt.worldCenter.x, cnt.worldCenter.z, lvId)) continue;
-          const d = Math.hypot(cnt.worldCenter.x - ox, cnt.worldCenter.z - oz);
-          linkedList.push({ cid, cnt, d });
-        }
+        // Khóa tuyệt đối: KHÔNG nhận thùng ngoài vạch chuyền hoặc thuộc chuyền khác (chống ném xuyên chuyền)!
+        if (!this._canOpAccessLineTarget(opLineKey, cnt.simLineKey, cnt.worldCenter.x, cnt.worldCenter.z, lvId)) continue;
+        const d = Math.hypot(cnt.worldCenter.x - ox, cnt.worldCenter.z - oz);
+        linkedList.push({ cid, cnt, d });
       }
       linkedList.sort((a, b) => a.d - b.d);
 
@@ -1830,21 +2105,28 @@ export class FactorySimEngine {
         let bestUnlinkedScore = Infinity;
         let bestUnlinkedJigId = null;
         let bestUnlinkedJigScore = Infinity;
-        const hasAnyNearbyOutCarton = role === 'output' && hasPackingOpOnLevel && Array.from(this.containers.values()).some(oc =>
-          !this.nodes.has(oc.part.id) &&
-          !isPalletLikePart(oc.part) &&
-          !oc.unlinkedByPacker && !oc.placedByPacker && !oc.movedAway && !oc.carriedByAgvId && !oc.carriedByOpId &&
-          (oc.part.levelId || 'lv-1') === lvId &&
-          oc.part.containerKind !== 'input' && oc.role !== 'jig' &&
-          (!oc.linkedOpId || oc.linkedOpId === part.id) &&
-          Math.hypot(oc.worldCenter.x - ox, oc.worldCenter.z - oz) <= 5.5
-        );
+        const lvCntEntries = containersByLevel.get(lvId) || [];
+        let hasAnyNearbyOutCarton = false;
+        if (role === 'output' && hasPackingOpOnLevel) {
+          for (let ci = 0; ci < lvCntEntries.length; ci++) {
+            const oc = lvCntEntries[ci][1];
+            if (
+              !isPalletLikePart(oc.part) &&
+              !oc.unlinkedByPacker && !oc.placedByPacker && !oc.movedAway && !oc.carriedByAgvId && !oc.carriedByOpId &&
+              oc.part.containerKind !== 'input' && oc.role !== 'jig' &&
+              (!oc.linkedOpId || oc.linkedOpId === part.id) &&
+              Math.hypot(oc.worldCenter.x - ox, oc.worldCenter.z - oz) <= 5.5
+            ) {
+              hasAnyNearbyOutCarton = true;
+              break;
+            }
+          }
+        }
 
-        for (const [cid, cnt] of this.containers.entries()) {
-          if (this.nodes.has(cid)) continue;
+        for (let ci = 0; ci < lvCntEntries.length; ci++) {
+          const [cid, cnt] = lvCntEntries[ci];
           if (cnt.unlinkedByPacker || (cnt.placedByPacker && !isPalletLikePart(cnt.part)) || cnt.movedAway || cnt.carriedByAgvId || cnt.carriedByOpId) continue;
           if (!isContainerCapablePart(cnt.part) && !cnt.linkedOpId) continue;
-          if ((cnt.part.levelId || 'lv-1') !== lvId) continue;
           if (!this._canOpAccessLineTarget(opLineKey, cnt.simLineKey, cnt.worldCenter.x, cnt.worldCenter.z, lvId)) continue;
           if (cnt.linkedOpId && cnt.linkedOpId !== part.id) continue;
           const existingClaim = claimedContainers.get(cid);
@@ -1967,7 +2249,9 @@ export class FactorySimEngine {
       let bestReturnNode = null;
       let bestReturnDist = Infinity;
       let returnDropDistM = 0;
-      for (const [nid, node] of this.nodes.entries()) {
+      for (let ni = 0; ni < nearOpNodes.length; ni++) {
+        const node = nearOpNodes[ni];
+        const nid = node.part.id;
         if (!node.isReturnConveyor && !node.isUpperDeck) continue;
         if ((node.part.levelId || 'lv-1') !== lvId) continue;
         const proj = this._closestDistOnNodeXZ(node, ox, oz);
@@ -1991,13 +2275,13 @@ export class FactorySimEngine {
       const keepPackerLive = this.simTime > 0 && role === 'packing' && Boolean(prevStats.state);
 
       // Phát hiện ghế ngồi (STN_ESD_STOOL_01 / STN_ESD_CHAIR_01) được gán hoặc đặt ngay dưới chân OP
-      let boundSeatPart = part.seatPartId
-        ? parts.find(ch => ch.id === part.seatPartId && isChairPart(ch))
-        : null;
+      const rawSeat = part.seatPartId ? partById.get(part.seatPartId) : null;
+      let boundSeatPart = rawSeat && isChairPart(rawSeat) ? rawSeat : null;
       if (!boundSeatPart && part.seated !== false) {
         let bestSeatD = 0.45;
-        for (const ch of parts) {
-          if (!isChairPart(ch) || (ch.levelId || 'lv-1') !== lvId) continue;
+        const lvChairs = chairsByLevel.get(lvId) || [];
+        for (let ci = 0; ci < lvChairs.length; ci++) {
+          const ch = lvChairs[ci];
           const dChair = Math.hypot(ch.x * 0.001 - ox, ch.y * 0.001 - oz);
           if (dChair <= bestSeatD) {
             bestSeatD = dChair;
@@ -2465,6 +2749,8 @@ export class FactorySimEngine {
   }
 
   _reconcileAfterRebuild() {
+    this._finalizeBlockingSpatialGrid();
+    this._refreshNodeAccCache(true);
     const validOpIds = new Set(this.operators.map(o => o.part.id));
     const validTsIds = new Set(this.testStations.keys());
     const validCntIds = new Set(this.containers.keys());
@@ -2545,7 +2831,7 @@ export class FactorySimEngine {
     this._dispenseHeadLoopJigsIfClear(true);
   }
 
-  _collectLoopConnectedNodes(seedId) {
+  _collectLoopConnectedNodes(seedId, reverseLinks = null) {
     const seedNode = this.nodes.get(seedId);
     const seedJigType = seedNode?.part?.accessories?.jigLoop?.enabled ? seedNode.part.accessories.jigLoop.jigType : null;
     const sameJigCompatible = (cand) => {
@@ -2572,15 +2858,27 @@ export class FactorySimEngine {
       for (const nxt of links) {
         if (nxt && !visited.has(nxt) && this.nodes.has(nxt) && sameJigCompatible(this.nodes.get(nxt))) queue.push(nxt);
       }
-      for (const [oid, other] of this.nodes.entries()) {
-        if (visited.has(oid) || !sameJigCompatible(other)) continue;
-        if (
-          other.nextPartId === curId ||
-          other.lowerNextId === curId ||
-          other.horizReturnEntryId === curId ||
-          other.horizReturnExitId === curId
-        ) {
-          queue.push(oid);
+      if (reverseLinks) {
+        const incoming = reverseLinks.get(curId);
+        if (incoming) {
+          for (let ii = 0; ii < incoming.length; ii++) {
+            const oid = incoming[ii];
+            if (!visited.has(oid) && sameJigCompatible(this.nodes.get(oid))) {
+              queue.push(oid);
+            }
+          }
+        }
+      } else {
+        for (const [oid, other] of this.nodes.entries()) {
+          if (visited.has(oid) || !sameJigCompatible(other)) continue;
+          if (
+            other.nextPartId === curId ||
+            other.lowerNextId === curId ||
+            other.horizReturnEntryId === curId ||
+            other.horizReturnExitId === curId
+          ) {
+            queue.push(oid);
+          }
         }
       }
     }
@@ -2588,12 +2886,23 @@ export class FactorySimEngine {
   }
 
   _setupAndSeedLineJigLoops() {
-    for (const nd of this.nodes.values()) {
+    const reverseFlowLinks = new Map();
+    const addRev = (fromId, toId) => {
+      if (!toId) return;
+      let arr = reverseFlowLinks.get(toId);
+      if (!arr) { arr = []; reverseFlowLinks.set(toId, arr); }
+      arr.push(fromId);
+    };
+    for (const [oid, nd] of this.nodes.entries()) {
       nd.hasLineJigLoop = false;
       nd.lineJigType = null;
       nd.lineJigCount = 0;
       nd.lineJigGroupId = null;
       nd.jigBeltPaused = false;
+      addRev(oid, nd.nextPartId);
+      addRev(oid, nd.lowerNextId);
+      addRev(oid, nd.horizReturnEntryId);
+      addRev(oid, nd.horizReturnExitId);
     }
 
     const prevGroups = this.lineJigGroups instanceof Map ? this.lineJigGroups : new Map();
@@ -2609,7 +2918,7 @@ export class FactorySimEngine {
       if (!nd.simLineKey) continue; // Chỉ đoạn nằm trong vạch 5S mới khởi tạo Jig mô phỏng!
       if (processedNodeIds.has(nd.part.id)) continue;
 
-      const members = this._collectLoopConnectedNodes(nd.part.id);
+      const members = this._collectLoopConnectedNodes(nd.part.id, reverseFlowLinks);
       const groupId = `jloop-${groupSeq++}`;
       const jigType = LINE_JIG_BY_ID[jl.jigType] ? jl.jigType : 'JIG_ASM_TRAY_01';
       const enabledSources = [];
@@ -2733,6 +3042,19 @@ export class FactorySimEngine {
    */
   _dispenseHeadLoopJigsIfClear(recomputeSpawnDist = false) {
     if (!this.lineJigGroups || !this.lineJigGroups.size) return;
+    const countByGroup = new Map();
+    const flowByHead = new Map();
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.loopGroupId && (it.kind === 'jig' || (it.kind === 'product' && it.onJig))) {
+        countByGroup.set(it.loopGroupId, (countByGroup.get(it.loopGroupId) || 0) + 1);
+      }
+      if (it.location === 'flow' && it.nodeId) {
+        let arr = flowByHead.get(it.nodeId);
+        if (!arr) { arr = []; flowByHead.set(it.nodeId, arr); }
+        arr.push(it);
+      }
+    }
     for (const grp of this.lineJigGroups.values()) {
       if (!grp.headNodeId || !this.nodes.has(grp.headNodeId)) continue;
       const headNode = this.nodes.get(grp.headNodeId);
@@ -2740,9 +3062,7 @@ export class FactorySimEngine {
         grp.spawnDistM = this._resolveHeadJigSpawnDistM(headNode);
       }
 
-      const activeInLoop = this.items.filter(
-        it => it.loopGroupId === grp.groupId && (it.kind === 'jig' || (it.kind === 'product' && it.onJig))
-      ).length;
+      const activeInLoop = countByGroup.get(grp.groupId) || 0;
       if (grp.dispensedCount >= grp.totalCount || activeInLoop >= grp.totalCount) continue;
 
       const jigSpecLenM = grp.jigType && LINE_JIG_BY_ID[grp.jigType]
@@ -2752,11 +3072,15 @@ export class FactorySimEngine {
       const spawnD = grp.spawnDistM;
 
       // Nếu trên đoạn đầu đang có bất kỳ vỏ Jig rỗng nào chờ nạp hoặc có sản phẩm chưa rời khỏi vùng nạp -> KHÔNG sinh đè thêm Jig mới!
-      const headOccupiedOrWaitingJig = this.items.some(it => {
-        if (it.location !== 'flow' || it.nodeId !== headNode.part.id) return false;
-        if (it.kind === 'jig' && !it.exitingToReturn && it.distM <= spawnD + minClearGap + 0.20) return true;
-        return Math.abs(it.distM - spawnD) < minClearGap;
-      });
+      const headArr = flowByHead.get(headNode.part.id) || [];
+      let headOccupiedOrWaitingJig = false;
+      for (let i = 0; i < headArr.length; i++) {
+        const it = headArr[i];
+        if ((it.kind === 'jig' && !it.exitingToReturn && it.distM <= spawnD + minClearGap + 0.20) || Math.abs(it.distM - spawnD) < minClearGap) {
+          headOccupiedOrWaitingJig = true;
+          break;
+        }
+      }
       if (headOccupiedOrWaitingJig) continue;
 
       this.items.push({
@@ -2783,7 +3107,9 @@ export class FactorySimEngine {
     if (!convNode) return null;
     let best = null;
     let bestD = Infinity;
-    for (const it of this.items) {
+    const pool = this._stepItemsIdx ? this._stepItemsIdx.getFlow(convNode.part.id) : this.items;
+    for (let i = 0; i < pool.length; i++) {
+      const it = pool[i];
       if (it.location !== 'flow' || it.kind !== 'jig' || it.nodeId !== convNode.part.id) continue;
       if (it.reservedByOpId) continue;
       const d = Math.abs(it.distM - targetDistM);
@@ -3117,9 +3443,15 @@ export class FactorySimEngine {
 
   _releaseEmptyJigFromItem(item, convNode, retNode, op, opts = {}) {
     if (!item || !item.onJig) return false;
+    const stepIdx = this._stepItemsIdx || null;
+    const pushNewJig = (jg) => {
+      if (stepIdx) stepIdx.add(jg);
+      else this.items.push(jg);
+    };
     const jType = item.jigType || convNode?.lineJigType || 'JIG_CARRIER_01';
     const lgId = item.loopGroupId || convNode?.lineJigGroupId || null;
-    item.onJig = false;
+    if (stepIdx) stepIdx.setOnJig(item, false);
+    else item.onJig = false;
     item.jigType = null;
     item.loopGroupId = null;
 
@@ -3129,7 +3461,7 @@ export class FactorySimEngine {
     if (jigPlan?.kind === 'conveyor' && jigPlan.node) {
       const targetNode = jigPlan.node;
       const dropD = this._findOpenDropDist(targetNode, jigPlan.dropDistM ?? op?.returnDropDistM ?? 0.12);
-      this.items.push({
+      pushNewJig({
         id: `jig-${this._itemSeq++}`,
         kind: 'jig',
         jigType: jType,
@@ -3153,7 +3485,7 @@ export class FactorySimEngine {
     // 2) Giữ lại trên băng tải hiện tại để chạy vào Lifter/vòng hồi SMT/đón phôi sau test
     if (jigPlan?.kind === 'keep_on_conv' && convNode) {
       const keepDist = Math.max(0.06, Math.min(convNode.lengthM - 0.08, item.distM ?? op?.pickOriginDistM ?? op?.pickDistM ?? 0.2));
-      this.items.push({
+      pushNewJig({
         id: `jig-${this._itemSeq++}`,
         kind: 'jig',
         jigType: jType,
@@ -3191,8 +3523,9 @@ export class FactorySimEngine {
 
     // 4) Đặt lên Bàn trung gian hướng về công đoạn cấp Jig để OP đầu chuyền lấy lại tái sử dụng!
     if (jigPlan?.kind === 'bench' && jigPlan.bench) {
-      const bPt = jigPlan.bench.getHandoffSlotWorld(jigPlan.towardPos, this.items);
-      this.items.push({
+      const benchList = stepIdx ? stepIdx.getBenchById(jigPlan.bench.part.id) : this.items;
+      const bPt = jigPlan.bench.getHandoffSlotWorld(jigPlan.towardPos, benchList);
+      pushNewJig({
         id: `jig-${this._itemSeq++}`,
         kind: 'jig',
         jigType: jType,
@@ -3256,31 +3589,67 @@ export class FactorySimEngine {
       }
     }
 
-    // Nâng & giãn cách tự động các nhãn trên Pallet xếp chồng (2 tầng hoặc xếp nhiều lớp thùng) để tuyệt đối không đè nhau!
-    for (const pal of livePallets) {
+    // Nâng & giãn cách tự động các nhãn trên Pallet xếp chồng (2 tầng hoặc xếp nhiều lớp thùng) bằng lưới băm O(N) theo (tầng, ô 1m x 1m)
+    const palCellsByLv = new Map();
+    for (let i = 0; i < livePallets.length; i++) {
+      const pal = livePallets[i];
+      const plv = pal.part.levelId || 'lv-1';
+      const pos = pal.curWorldPosM || pal.homePosM;
+      pal._liveCargoH = this.vehicleFlow._measureCargoHeightM(pal, this.containers);
+      const gx = Math.floor(pos.x);
+      const gz = Math.floor(pos.z);
+      let lvMap = palCellsByLv.get(plv);
+      if (!lvMap) { lvMap = new Map(); palCellsByLv.set(plv, lvMap); }
+      const ck = `${gx},${gz}`;
+      let cell = lvMap.get(ck);
+      if (!cell) { cell = []; lvMap.set(ck, cell); }
+      cell.push(pal);
+    }
+
+    const colStackScratch = [];
+    for (let pi = 0; pi < livePallets.length; pi++) {
+      const pal = livePallets[pi];
       const grp = pGroups.get(pal.part.id)?.group;
       if (!grp) continue;
       const pos = pal.curWorldPosM || pal.homePosM;
-      const cargoH = this.vehicleFlow._measureCargoHeightM(pal, this.containers);
+      const cargoH = pal._liveCargoH;
+      const plv = pal.part.levelId || 'lv-1';
+      const lvMap = palCellsByLv.get(plv);
+      const gx = Math.floor(pos.x);
+      const gz = Math.floor(pos.z);
 
-      // Tìm các Pallet nằm cùng cột dọc (x, z)
-      const colStack = livePallets
-        .filter(o => (o.part.levelId || 'lv-1') === (pal.part.levelId || 'lv-1'))
-        .filter(o => {
-          const op = o.curWorldPosM || o.homePosM;
-          return Math.hypot(op.x - pos.x, op.z - pos.z) <= 0.48;
-        })
-        .sort((a, b) => ((a.curWorldPosM || a.homePosM).y - (b.curWorldPosM || b.homePosM).y));
+      colStackScratch.length = 0;
+      if (lvMap) {
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const cell = lvMap.get(`${gx + dx},${gz + dz}`);
+            if (!cell) continue;
+            for (let ci = 0; ci < cell.length; ci++) {
+              const o = cell[ci];
+              const op = o.curWorldPosM || o.homePosM;
+              const ddx = op.x - pos.x;
+              const ddz = op.z - pos.z;
+              if (ddx * ddx + ddz * ddz <= 0.2304) { // 0.48^2
+                colStackScratch.push(o);
+              }
+            }
+          }
+        }
+      }
+      if (colStackScratch.length > 1) {
+        colStackScratch.sort((a, b) => ((a.curWorldPosM || a.homePosM).y - (b.curWorldPosM || b.homePosM).y));
+      }
 
-      const stackIdx = colStack.indexOf(pal);
-      const topPal = colStack[colStack.length - 1] || pal;
+      const stackLen = colStackScratch.length;
+      const stackIdx = stackLen > 1 ? colStackScratch.indexOf(pal) : 0;
+      const topPal = stackLen > 1 ? (colStackScratch[stackLen - 1] || pal) : pal;
       const topPos = topPal.curWorldPosM || topPal.homePosM;
-      const topWorldY = topPos.y + this.vehicleFlow._measureCargoHeightM(topPal, this.containers);
+      const topWorldY = topPos.y + topPal._liveCargoH;
       const palEff = this.getEffectiveContainerCount(pal);
       const palTotal = palEff.totalStored;
       const palCap = Math.max(1, Number(pal.capacity || 1));
       const palFull = palTotal >= palCap;
-      const liveBadgeY = colStack.length > 1
+      const liveBadgeY = stackLen > 1
         ? Math.max(cargoH + 0.22, (topWorldY - pos.y) + 0.20 + stackIdx * 0.28)
         : Math.max(0.48, cargoH + 0.22);
       const palPrefix = pal.part.flowLabel ? `🏷️ ${pal.part.flowLabel} · ` : '📦 ';
@@ -3288,12 +3657,15 @@ export class FactorySimEngine {
       const palAccent = palFull ? '#22c55e' : (palTotal > 0 ? '#38bdf8' : '#facc15');
       this.scene3d?.updatePalletLiveBadge?.(pal.part.id, palLiveTxt, palAccent, liveBadgeY);
 
-      for (const chObj of grp.children) {
-        if (chObj.userData?.isOpLinkBadge && colStack.length > 1 && stackIdx < colStack.length - 1) {
+      const showLbls = this.scene3d?.showFloatingLabels !== false;
+      const chs = grp.children;
+      for (let ci = 0; ci < chs.length; ci++) {
+        const chObj = chs[ci];
+        if (chObj.userData?.isOpLinkBadge && stackLen > 1 && stackIdx < stackLen - 1) {
           chObj.visible = false;
         }
         if (chObj.userData?.isFlowBadge) {
-          chObj.visible = this.scene3d?.showFloatingLabels !== false;
+          chObj.visible = showLbls;
           chObj.position.y = Math.max(chObj.userData.baseLocalY || 0.45, liveBadgeY);
         }
       }
@@ -3506,14 +3878,16 @@ export class FactorySimEngine {
     if (this.simTime <= 0 || this.nodes.size === 0) {
       this.rebuildNetwork();
     }
+    this._liveStepAccum = 0;
     this.running = true;
-    this.scene3d.setSimulationTickCallback((dt) => this.tick(dt));
+    this.scene3d.setSimulationTickCallback((dt) => this.tick(dt, false, { liveRaf: true }));
     this.scene3d.startSimLoop();
     this.onUpdate?.(this.getMetrics());
   }
 
   pause() {
     this.running = false;
+    this._liveStepAccum = 0;
     this.scene3d.stopSimLoop();
     this.onUpdate?.(this.getMetrics());
   }
@@ -3796,9 +4170,20 @@ export class FactorySimEngine {
     item.manualPushedByOp = true;
   }
 
-  _refreshNodeAccCache() {
+  _refreshNodeAccCache(force = false) {
     for (const node of this.nodes.values()) {
-      const acc = normalizeAccessories(node.part.accessories, node.isReturnConveyor);
+      const rawAcc = node.part.accessories;
+      const rDevs = rawAcc?.railDevices;
+      const rLen = Array.isArray(rDevs) ? rDevs.length : -1;
+      const rFirst = rLen > 0 ? rDevs[0] : null;
+      const rLast = rLen > 1 ? rDevs[rLen - 1] : rFirst;
+      const fastSig = `${rawAcc?.endSensor?.on ?? ''}|${rLen}|${rFirst?.id || ''}:${rFirst?.kind || ''}:${rFirst?.scope || ''}:${rFirst?.side || ''}:${rFirst?.posFrac ?? ''}|${rLast?.id || ''}:${rLast?.posFrac ?? ''}`;
+      if (!force && node._cachedAccRef === rawAcc && node._cachedAccFastSig === fastSig && typeof node._cachedEndSensorOn === 'boolean') {
+        continue;
+      }
+      const acc = normalizeAccessories(rawAcc, node.isReturnConveyor);
+      node._cachedAccRef = rawAcc;
+      node._cachedAccFastSig = fastSig;
       node._cachedEndSensorOn = Boolean(acc.endSensor?.on);
       node._cachedRailDevices = acc.railDevices || [];
     }
@@ -3828,17 +4213,28 @@ export class FactorySimEngine {
   _canPlaceOnConveyor(convNode, distM, ignoreItemId = null, allowStoppedGap = false) {
     // Cho phép OP đặt phôi/Jig lên đoạn băng đang dừng chờ bấm nút START, hoặc trả phôi vừa kiểm tra xong vào ô trống thực trên băng đang dừng cảm biến cuối
     if (!convNode || (convNode.beltStopped && !convNode.waitingForStartButton && !(allowStoppedGap && convNode.sensorTriggered))) return false;
+    const stepIdx = this._stepItemsIdx || null;
     // Nếu đang đặt sản phẩm TRỰC TIẾP LÊN chiếc Jig trống đã đặt chỗ (claimedBeltJigId) trên băng tải -> chiếm đúng vị trí chiếc Jig đó, không cần khoảng trống mới!
     if (ignoreItemId) {
-      const claimedJig = this.items.find(
-        o => o.id === ignoreItemId && o.location === 'flow' && o.nodeId === convNode.part.id && o.kind === 'jig'
-      );
+      const claimedJig = stepIdx
+        ? (() => {
+            const o = stepIdx.get(ignoreItemId);
+            return (o && o.location === 'flow' && o.nodeId === convNode.part.id && o.kind === 'jig') ? o : null;
+          })()
+        : this.items.find(
+            o => o.id === ignoreItemId && o.location === 'flow' && o.nodeId === convNode.part.id && o.kind === 'jig'
+          );
       if (claimedJig) return true;
     }
     const minGap = Math.max(0.26, this._getLivePitch(convNode).pitchM * 0.88);
-    return !this.items.some(
-      o => o.location === 'flow' && o.nodeId === convNode.part.id && o.id !== ignoreItemId && Math.abs(o.distM - distM) < minGap
-    );
+    const pool = stepIdx ? stepIdx.getFlow(convNode.part.id) : this.items;
+    for (let i = 0; i < pool.length; i++) {
+      const o = pool[i];
+      if (o.location === 'flow' && o.nodeId === convNode.part.id && o.id !== ignoreItemId && Math.abs(o.distM - distM) < minGap) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _opPressNearbyStartButton(convNode, distM, item = null) {
@@ -3984,22 +4380,56 @@ export class FactorySimEngine {
   tick(rawDt, bypassRunning = false, opts = {}) {
     if (!this.running && !bypassRunning) return;
     const headless = Boolean(opts?.headless);
-    const maxRaw = headless ? 2.0 : (bypassRunning ? 0.5 : 0.05);
-    const mult = headless ? 1 : this.speed;
-    const totalDt = Math.min(maxRaw, Math.max(0.001, Number(rawDt) || 0.016)) * mult;
+    const liveRaf = Boolean(opts?.liveRaf);
+    this._refreshNodeAccCache(false);
 
-    // Fixed sub-stepping <= 0.05s: eliminates sensor overshoot & cycle-time quantization at 4x/8x!
-    this._refreshNodeAccCache();
-    const nSteps = Math.max(1, Math.ceil(totalDt / MAX_SUBSTEP_DT));
-    const subDt = totalDt / nSteps;
-    for (let i = 0; i < nSteps; i++) {
-      this._stepPhysics(subDt, headless || i < nSteps - 1);
+    let animDt = 0;
+    if (liveRaf && !headless && !bypassRunning) {
+      // Vòng lặp trực tiếp trên trình duyệt: tích phân bước cố định độc lập FPS (1/60s ở <=2x, 0.05s ở 4x/8x)
+      // kèm trần tối đa 8 bước/khung hình chống dồn tải (anti-spiral-of-death) trên máy yếu.
+      const spd = Math.max(0.1, Number(this.speed) || 1);
+      const stepDt = spd > 2 ? MAX_SUBSTEP_DT : (1 / 60);
+      const MAX_STEPS_PER_FRAME = 8;
+      const clampedRaw = Math.min(0.05, Math.max(0.001, Number(rawDt) || (1 / 60)));
+      this._liveStepAccum = (this._liveStepAccum || 0) + clampedRaw * spd;
+      const maxAccum = stepDt * (MAX_STEPS_PER_FRAME + 0.5);
+      if (this._liveStepAccum > maxAccum) {
+        this._liveStepAccum = maxAccum;
+      }
+      let stepsRun = 0;
+      while (this._liveStepAccum >= stepDt * 0.999 && stepsRun < MAX_STEPS_PER_FRAME) {
+        this._liveStepAccum = Math.max(0, this._liveStepAccum - stepDt);
+        stepsRun += 1;
+        this._stepPhysics(stepDt, this._liveStepAccum >= stepDt * 0.999 && stepsRun < MAX_STEPS_PER_FRAME);
+      }
+      animDt = stepsRun > 0 ? stepsRun * stepDt : clampedRaw * spd;
+    } else {
+      const maxRaw = headless ? 2.0 : 0.5;
+      const mult = headless ? 1 : this.speed;
+      const totalDt = Math.min(maxRaw, Math.max(0.001, Number(rawDt) || 0.016)) * mult;
+      // Fixed sub-stepping <= 0.05s: eliminates sensor overshoot & cycle-time quantization at 4x/8x!
+      const nSteps = Math.max(1, Math.ceil(totalDt / MAX_SUBSTEP_DT));
+      const subDt = totalDt / nSteps;
+      for (let i = 0; i < nSteps; i++) {
+        this._stepPhysics(subDt, headless || i < nSteps - 1);
+      }
+      animDt = totalDt;
     }
 
     if (!headless) {
-      this._animateMovableNodes(totalDt);
+      this._animateMovableNodes(animDt);
       this._syncVisuals();
-      this.onUpdate?.(this.getMetrics());
+      if (this.onUpdate) {
+        if (bypassRunning || !liveRaf) {
+          this.onUpdate(this.getMetrics());
+        } else {
+          const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          if (nowTs - (this._lastLiveMetricsEmitTs || 0) >= 220) {
+            this._lastLiveMetricsEmitTs = nowTs;
+            this.onUpdate(this.getMetrics());
+          }
+        }
+      }
     }
   }
 
@@ -4110,7 +4540,7 @@ export class FactorySimEngine {
         const occupiedNearStart = !waitingReturningJig && this.items.some(
           it => it.location === 'flow' && it.nodeId === src.partId && it.distM < headway
         );
-        if (!occupiedNearStart && this.items.length < 220) {
+        if (!occupiedNearStart && this.items.length < Math.max(220, this.nodes.size * 4)) {
           src.timer = 0;
           this.spawned += 1;
           this.inputTotal += 1;
@@ -4178,7 +4608,10 @@ export class FactorySimEngine {
       if (!arr) { arr = []; byNode.set(it.nodeId, arr); }
       arr.push(it);
     }
-    for (const arr of byNode.values()) arr.sort((a, b) => b.distM - a.distM);
+    for (const arr of byNode.values()) {
+      arr.sort((a, b) => b.distM - a.distM);
+      for (let i = 0; i < arr.length; i++) arr[i]._nodeSortIdx = i;
+    }
 
     let lowStock = 0;
     for (const [nid, node] of this.nodes.entries()) {
@@ -4263,16 +4696,19 @@ export class FactorySimEngine {
         }
       }
     }
-    for (let pass = 0; pass < 16; pass++) {
+    const endSensorCandidates = [];
+    for (const [nid, node] of this.nodes.entries()) {
+      if (node.isUnloader || node.beltStopped || !this._isEndSensorActive(node)) continue;
+      const arr = byNode.get(nid);
+      if (arr && arr.length && arr[0].distM >= node.lengthM - 0.18) {
+        endSensorCandidates.push([nid, node, arr[0]]);
+      }
+    }
+    for (let pass = 0; pass < 16 && endSensorCandidates.length; pass++) {
       let changed = false;
-      for (const [nid, node] of this.nodes.entries()) {
-        if (node.isUnloader || node.beltStopped) continue;
-        const endSensorOn = this._isEndSensorActive(node);
-        if (!endSensorOn) continue;
-
-        const arr = byNode.get(nid) || [];
-        const lead = arr[0];
-        if (!lead || lead.distM < node.lengthM - 0.18) continue;
+      for (let ci = 0; ci < endSensorCandidates.length; ci++) {
+        const [nid, node, lead] = endSensorCandidates[ci];
+        if (node.beltStopped) continue;
 
         const targetId = node.isReturnConveyor
           ? (node.lowerNextId || node.nextPartId || (lead.kind === 'jig' ? node.horizReturnExitId : null))
@@ -4309,6 +4745,69 @@ export class FactorySimEngine {
         }
       }
       if (!changed) break;
+    }
+
+    // Pre-index Operators, Merge-zone hold lines, Jig-loader conveyors & Active Offline Test claims in O(N)
+    const opById = new Map();
+    const mergeHoldLinesByNode = new Map();
+    const jigLoaderHoldByNode = new Map();
+    for (let oi = 0; oi < this.operators.length; oi++) {
+      const o = this.operators[oi];
+      opById.set(o.part.id, o);
+      if (o.heldItemId) {
+        const stName = o.state;
+        if (
+          stName === 'TEST_WAIT_PLACE' || stName === 'TEST_RETURN_PLACE' ||
+          stName === 'STN_WAIT_PLACE' || stName === 'STN_PLACE' ||
+          stName === 'STN_WAIT_TRANSFER' || stName === 'STN_PLACE_TRANSFER'
+        ) {
+          const isXfer = stName === 'STN_WAIT_TRANSFER' || stName === 'STN_PLACE_TRANSFER';
+          const dropId = isXfer ? o.transferTarget?.conveyorId : (o.activeDropConvId || o.targetConveyorId);
+          if (dropId) {
+            const mergeD = isXfer
+              ? (o.activeDropDistM ?? o.transferTarget?.dropDistM ?? o.placeDistM)
+              : (o.activeDropDistM ?? o.placeDistM);
+            const holdLine = Math.max(0.05, mergeD - 0.30);
+            let hArr = mergeHoldLinesByNode.get(dropId);
+            if (!hArr) { hArr = []; mergeHoldLinesByNode.set(dropId, hArr); }
+            hArr.push(holdLine);
+          }
+        }
+      }
+      if (o.targetConveyorId && !jigLoaderHoldByNode.has(o.targetConveyorId)) {
+        const tNode = this.nodes.get(o.targetConveyorId);
+        if (tNode) {
+          const isLoader = (o.role === 'input' && (o.useJig || tNode.hasLineJigLoop)) ||
+            (tNode.hasLineJigLoop && (Boolean(o.benchId) || (o.inputContainerIds?.length > 0) || (o.heldItemId && (o.state === 'STN_WAIT_PLACE' || o.state === 'STN_PLACE' || o.state === 'TEST_WAIT_PLACE' || o.state === 'TEST_RETURN_PLACE'))));
+          if (isLoader) {
+            jigLoaderHoldByNode.set(o.targetConveyorId, o.transferTarget?.conveyorId === o.targetConveyorId ? o.transferTarget.dropDistM : o.placeDistM);
+          }
+        }
+      }
+      if (o.isAutoLifterUnloader && o.transferTarget?.conveyorId && !jigLoaderHoldByNode.has(o.transferTarget.conveyorId)) {
+        const xNode = this.nodes.get(o.transferTarget.conveyorId);
+        if (xNode?.hasLineJigLoop) {
+          jigLoaderHoldByNode.set(o.transferTarget.conveyorId, o.transferTarget.dropDistM);
+        }
+      }
+    }
+    for (let ri = 0; ri < this.robots.length; ri++) {
+      const rb = this.robots[ri];
+      const cid = rb.transferTarget?.conveyorId;
+      if (cid && !jigLoaderHoldByNode.has(cid)) {
+        const xNode = this.nodes.get(cid);
+        if (xNode?.hasLineJigLoop) {
+          jigLoaderHoldByNode.set(cid, rb.transferTarget.dropDistM);
+        }
+      }
+    }
+    const busyTsByCodeKey = new Set();
+    const busyTsByOpId = new Set();
+    for (const ts of this.testStations.values()) {
+      if (!ts.itemId && !ts.claimedByOpId) continue;
+      if (ts.claimedByOpId) busyTsByOpId.add(ts.claimedByOpId);
+      if (ts.linkedOpId) busyTsByOpId.add(ts.linkedOpId);
+      if (ts.codeKey) busyTsByCodeKey.add(ts.codeKey);
     }
 
     let blockedNow = 0;
@@ -4382,7 +4881,7 @@ export class FactorySimEngine {
       // Quét & giải phóng khóa reservedByOpId mồ côi trên Jig trống; nếu OP đang giữ để nạp hàng -> giữ Jig đứng yên tại vị trí đặt!
       let heldByReservedOp = false;
       if (it.kind === 'jig' && it.reservedByOpId) {
-        const resOp = this.operators.find(o => o.part.id === it.reservedByOpId);
+        const resOp = opById.get(it.reservedByOpId);
         const stillValid = resOp &&
           resOp.claimedBeltJigId === it.id &&
           resOp.state !== 'IDLE' &&
@@ -4399,7 +4898,8 @@ export class FactorySimEngine {
 
       // If held in place on the belt by an OP working directly on the Jig, freeze ONLY this item
       if (it.onBeltHoldOpId) {
-        const holdingOp = this.operators.find(o => o.part.id === it.onBeltHoldOpId && (o.state === 'WORKING_ON_BELT' || o.state === 'WALKING'));
+        const candHoldOp = opById.get(it.onBeltHoldOpId);
+        const holdingOp = (candHoldOp && (candHoldOp.state === 'WORKING_ON_BELT' || candHoldOp.state === 'WALKING')) ? candHoldOp : null;
         if (holdingOp) {
           it.waiting = false;
           nextItems.push(it);
@@ -4424,7 +4924,7 @@ export class FactorySimEngine {
           let semiAutoOp = null;
           if (node.isSemiAuto) {
             const linkedOpId = node.part.linkedOpId || null;
-            semiAutoOp = linkedOpId ? this.operators.find(o => o.part.id === linkedOpId) : null;
+            semiAutoOp = linkedOpId ? opById.get(linkedOpId) : null;
             if (!semiAutoOp) {
               node.waitingForOp = true;
               node._blockedThisStep = true;
@@ -4643,27 +5143,13 @@ export class FactorySimEngine {
       // Merge-zone yield: when an OP is actively placing a finished/tested product onto this conveyor,
       // upstream oncoming products yield 28cm behind the OP's placement slot so OP never livelocks!
       if (it.kind === 'product' && !node.isReturnConveyor && !node.isLifter) {
-        for (let oi = 0; oi < this.operators.length; oi++) {
-          const o = this.operators[oi];
-          if (!o.heldItemId) continue;
-          const stName = o.state;
-          if (
-            stName !== 'TEST_WAIT_PLACE' && stName !== 'TEST_RETURN_PLACE' &&
-            stName !== 'STN_WAIT_PLACE' && stName !== 'STN_PLACE' &&
-            stName !== 'STN_WAIT_TRANSFER' && stName !== 'STN_PLACE_TRANSFER'
-          ) continue;
-          const dropId = (stName === 'STN_WAIT_TRANSFER' || stName === 'STN_PLACE_TRANSFER')
-            ? o.transferTarget?.conveyorId
-            : (o.activeDropConvId || o.targetConveyorId);
-          if (dropId !== node.part.id) continue;
-          const mergeD = (stName === 'STN_WAIT_TRANSFER' || stName === 'STN_PLACE_TRANSFER')
-            ? (o.activeDropDistM ?? o.transferTarget?.dropDistM ?? o.placeDistM)
-            : (o.activeDropDistM ?? o.placeDistM);
-          // Only hold items still strictly behind the clearance window (mergeD - 0.30m) so any item
-          // already inside the zone glides through and clears the slot instead of stalling right at the edge!
-          const holdLine = Math.max(0.05, mergeD - 0.30);
-          if (it.distM <= holdLine + 1e-4) {
-            maxDist = Math.min(maxDist, holdLine);
+        const holdLines = mergeHoldLinesByNode.get(node.part.id);
+        if (holdLines) {
+          for (let hi = 0; hi < holdLines.length; hi++) {
+            const holdLine = holdLines[hi];
+            if (it.distM <= holdLine + 1e-4 && holdLine < maxDist) {
+              maxDist = holdLine;
+            }
           }
         }
       }
@@ -4672,45 +5158,30 @@ export class FactorySimEngine {
       // (Chỉ nhích nhẹ từ cửa ra Lifter nâng/băng hồi ngang tới đúng điểm nạp `holdD` rồi dừng đứng yên tuyệt đối; riêng vỏ Jig vừa dỡ cuối chặng `exitingToReturn` được trượt nốt vào Lifter hạ / băng hồi).
       let freezeEmptyWorkingJig = false;
       if (it.kind === 'jig' && !node.isReturnConveyor && !node.isLifter && !node.isCrossTransfer) {
-        const loaderWaitOp = this.operators.find(o => {
-          if (o.targetConveyorId === node.part.id) {
-            return (o.role === 'input' && (o.useJig || node.hasLineJigLoop)) ||
-              (node.hasLineJigLoop && (Boolean(o.benchId) || (o.inputContainerIds?.length > 0) || (o.heldItemId && (o.state === 'STN_WAIT_PLACE' || o.state === 'STN_PLACE' || o.state === 'TEST_WAIT_PLACE' || o.state === 'TEST_RETURN_PLACE'))));
-          }
-          if (node.hasLineJigLoop && o.isAutoLifterUnloader && o.transferTarget?.conveyorId === node.part.id) {
-            return true;
-          }
-          return false;
-        });
-        const loaderWaitRb = !loaderWaitOp && node.hasLineJigLoop
-          ? this.robots.find(rb => rb.transferTarget?.conveyorId === node.part.id)
-          : null;
-        let holdD = null;
-        if (loaderWaitOp || loaderWaitRb) {
-          holdD = loaderWaitRb
-            ? loaderWaitRb.transferTarget.dropDistM
-            : (loaderWaitOp.transferTarget?.conveyorId === node.part.id
-                ? loaderWaitOp.transferTarget.dropDistM
-                : loaderWaitOp.placeDistM);
-        } else if (it.loopGroupId && this.lineJigGroups?.has(it.loopGroupId)) {
+        const hasLoaderHold = jigLoaderHoldByNode.has(node.part.id);
+        let holdD = hasLoaderHold ? jigLoaderHoldByNode.get(node.part.id) : null;
+        if (!hasLoaderHold && it.loopGroupId && this.lineJigGroups?.has(it.loopGroupId)) {
           const grpInfo = this.lineJigGroups.get(it.loopGroupId);
           if (grpInfo?.headNodeId === node.part.id && Number.isFinite(grpInfo.spawnDistM)) {
             holdD = grpInfo.spawnDistM;
           }
         }
         const hasJigLoadingContext = Boolean(
-          node.hasLineJigLoop || it.loopGroupId || loaderWaitOp || loaderWaitRb || it.parkForOpId
+          node.hasLineJigLoop || it.loopGroupId || hasLoaderHold || it.parkForOpId
         );
 
         if (it.parkForOpId) {
-          const parkOp = this.operators.find(o => o.part.id === it.parkForOpId);
-          const hasPendingOffline = parkOp && (
-            Boolean(parkOp.heldItemId) ||
-            Array.from(this.testStations.values()).some(ts =>
-              (ts.itemId || ts.claimedByOpId === parkOp.part.id) &&
-              (ts.claimedByOpId === parkOp.part.id || (ts.linkedOpId && ts.linkedOpId === parkOp.part.id) || (ts.codeKey && parkOp.machineLabelKeys?.has(ts.codeKey)))
-            )
-          );
+          const parkOp = opById.get(it.parkForOpId);
+          let hasPendingOffline = false;
+          if (parkOp) {
+            if (parkOp.heldItemId || busyTsByOpId.has(parkOp.part.id)) {
+              hasPendingOffline = true;
+            } else if (parkOp.machineLabelKeys?.size && busyTsByCodeKey.size) {
+              for (const ck of parkOp.machineLabelKeys) {
+                if (busyTsByCodeKey.has(ck)) { hasPendingOffline = true; break; }
+              }
+            }
+          }
           if (hasPendingOffline) {
             const pDist = Math.min(node.lengthM - 0.20, Number.isFinite(it.parkDistM) ? it.parkDistM : (parkOp.placeDistM + 0.35));
             if (it.distM < pDist - 0.015) {
@@ -4749,7 +5220,7 @@ export class FactorySimEngine {
       }
 
       const arr = byNode.get(it.nodeId) || [];
-      const idx = arr.indexOf(it);
+      const idx = (typeof it._nodeSortIdx === 'number' && arr[it._nodeSortIdx] === it) ? it._nodeSortIdx : arr.indexOf(it);
       if (idx > 0) {
         maxDist = Math.min(maxDist, arr[idx - 1].distM - minHeadway);
       }
@@ -4932,17 +5403,21 @@ export class FactorySimEngine {
     }
 
     // Dừng chuyển động mặt băng tải làm việc chính của vòng Jig khi trên đoạn băng đó chưa có sản phẩm nào đang chạy (chỉ có vỏ Jig rỗng đứng chờ nạp hoặc trống)
+    if (!this._movingFlowNodesScratch) this._movingFlowNodesScratch = new Set();
+    const movingFlowNodes = this._movingFlowNodesScratch;
+    movingFlowNodes.clear();
+    for (let i = 0; i < nextItems.length; i++) {
+      const it = nextItems[i];
+      if (it.location === 'flow' && (it.kind === 'product' || (it.kind === 'jig' && !it.waiting))) {
+        movingFlowNodes.add(it.nodeId);
+      }
+    }
     for (const [nid, node] of this.nodes.entries()) {
       if (!node.hasLineJigLoop || node.isReturnConveyor || node.isLifter || node.isCrossTransfer) {
         node.jigBeltPaused = false;
         continue;
       }
-      const hasMovingFlowOnBelt = nextItems.some(it =>
-        it.location === 'flow' &&
-        it.nodeId === nid &&
-        (it.kind === 'product' || (it.kind === 'jig' && !it.waiting))
-      );
-      node.jigBeltPaused = !hasMovingFlowOnBelt;
+      node.jigBeltPaused = !movingFlowNodes.has(nid);
     }
 
     // Cap settled dropped_floor items FIFO at 64 so floor heaps never degrade FPS
@@ -5003,6 +5478,15 @@ export class FactorySimEngine {
     this.sensorStoppedCount = sensorStoppedNow;
 
     // Reconcile IE State Breakdown for Inline Processor Machines (exact 100% accounting)
+    if (!this._waitingProcessedNodesScratch) this._waitingProcessedNodesScratch = new Set();
+    const waitingProcessedNodes = this._waitingProcessedNodesScratch;
+    waitingProcessedNodes.clear();
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.location === 'flow' && it.waiting && it.processedOnNode && it.processedOnNode === it.nodeId) {
+        waitingProcessedNodes.add(it.nodeId);
+      }
+    }
     for (const [nid, node] of this.nodes.entries()) {
       if (!node.processor || this.testStations.has(nid)) continue;
       if (!this._isLineActiveInSim(node.simLineKey)) continue;
@@ -5010,7 +5494,7 @@ export class FactorySimEngine {
       node.activeTimeSec = (node.activeTimeSec || 0) + dt;
       const blockedOnExit = !node._busyThisStep && (
         node._blockedThisStep ||
-        this.items.some(it => it.location === 'flow' && it.nodeId === nid && it.processedOnNode === nid && it.waiting)
+        waitingProcessedNodes.has(nid)
       );
       if (node._busyThisStep) {
         node.busyTimeSec = (node.busyTimeSec || 0) + dt;
@@ -5269,10 +5753,16 @@ export class FactorySimEngine {
 
   _findOpenDropDist(retNode, preferredDistM) {
     let dist = Math.max(0.06, Math.min(retNode.lengthM - 0.12, preferredDistM));
+    const pool = this._stepItemsIdx ? this._stepItemsIdx.getFlow(retNode.part.id) : this.items;
     for (let k = 0; k < 5; k++) {
-      const blocked = this.items.some(
-        o => o.location === 'flow' && o.nodeId === retNode.part.id && Math.abs(o.distM - dist) < 0.34
-      );
+      let blocked = false;
+      for (let i = 0; i < pool.length; i++) {
+        const o = pool[i];
+        if (o.location === 'flow' && o.nodeId === retNode.part.id && Math.abs(o.distM - dist) < 0.34) {
+          blocked = true;
+          break;
+        }
+      }
       if (!blocked) return dist;
       dist = Math.max(0.06, dist - 0.36);
     }
@@ -5353,28 +5843,31 @@ export class FactorySimEngine {
       if (p && p.carriedByOpId === op.part.id) p.carriedByOpId = null;
       op.heldPalletId = null;
     }
+    const stepIdx = this._stepItemsIdx || null;
     if (op.heldItemId) {
-      const it = this.items.find(x => x.id === op.heldItemId);
+      const it = stepIdx ? stepIdx.get(op.heldItemId) : this.items.find(x => x.id === op.heldItemId);
       if (it && it.location === 'flow') {
         it.onBeltHoldOpId = null;
         it.worldOverride = null;
       } else if (it) {
-        this.items = this.items.filter(x => x.id !== op.heldItemId);
+        if (stepIdx) stepIdx.remove(op.heldItemId);
+        else this.items = this.items.filter(x => x.id !== op.heldItemId);
       }
       op.heldItemId = null;
     }
     if (op.heldJigId) {
-      const jg = this.items.find(x => x.id === op.heldJigId);
+      const jg = stepIdx ? stepIdx.get(op.heldJigId) : this.items.find(x => x.id === op.heldJigId);
       if (jg && jg.location === 'flow') {
         jg.reservedByOpId = null;
         jg.worldOverride = null;
       } else if (jg) {
-        this.items = this.items.filter(x => x.id !== op.heldJigId);
+        if (stepIdx) stepIdx.remove(op.heldJigId);
+        else this.items = this.items.filter(x => x.id !== op.heldJigId);
       }
       op.heldJigId = null;
     }
     if (op.claimedBeltJigId) {
-      const bj = this.items.find(x => x.id === op.claimedBeltJigId);
+      const bj = stepIdx ? stepIdx.get(op.claimedBeltJigId) : this.items.find(x => x.id === op.claimedBeltJigId);
       if (bj && bj.reservedByOpId === op.part.id) bj.reservedByOpId = null;
       op.claimedBeltJigId = null;
     }
@@ -5396,31 +5889,71 @@ export class FactorySimEngine {
 
   _isOpClearOfGroundFlowAndBenches(wx, wz, lvId) {
     const humanPad = 0.27;
-    for (const nd of this.nodes.values()) {
-      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
-      const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
-      const pts = nd.worldPts || [];
-      for (let i = 0; i < pts.length - 1; i++) {
-        const ax = pts[i].x, az = pts[i].z;
-        const bx = pts[i + 1].x, bz = pts[i + 1].z;
-        const abx = bx - ax, abz = bz - az;
-        const len2 = abx * abx + abz * abz;
-        const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
-        const px = ax + abx * t, pz = az + abz * t;
-        if (Math.hypot(wx - px, wz - pz) < hw) return false;
+    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const nearBlocking = lvGrid
+      ? this._querySpatialCells(lvGrid.blockingCells, wx - 0.85, wx + 0.85, wz - 0.85, wz + 0.85)
+      : null;
+    if (nearBlocking) {
+      for (let ni = 0; ni < nearBlocking.length; ni++) {
+        const nd = nearBlocking[ni];
+        const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+        const pts = nd.worldPts || [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const ax = pts[i].x, az = pts[i].z;
+          const bx = pts[i + 1].x, bz = pts[i + 1].z;
+          const abx = bx - ax, abz = bz - az;
+          const len2 = abx * abx + abz * abz;
+          const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
+          const px = ax + abx * t, pz = az + abz * t;
+          if (Math.hypot(wx - px, wz - pz) < hw) return false;
+        }
+      }
+    } else {
+      for (const nd of this.nodes.values()) {
+        if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+        const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+        const pts = nd.worldPts || [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const ax = pts[i].x, az = pts[i].z;
+          const bx = pts[i + 1].x, bz = pts[i + 1].z;
+          const abx = bx - ax, abz = bz - az;
+          const len2 = abx * abx + abz * abz;
+          const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
+          const px = ax + abx * t, pz = az + abz * t;
+          if (Math.hypot(wx - px, wz - pz) < hw) return false;
+        }
       }
     }
-    for (const wb of this.workbenches.values()) {
-      if ((wb.part.levelId || 'lv-1') !== lvId) continue;
-      const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
-      const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
-      const rot = degToRad(wb.part.rotDeg || 0);
-      const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
-      const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
-      const dx = wx - cx, dz = wz - cz;
-      const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
-      const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
-      if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
+
+    const nearBenches = lvGrid
+      ? this._querySpatialCells(lvGrid.benchCells, wx - 0.55, wx + 0.55, wz - 0.55, wz + 0.55)
+      : null;
+    if (nearBenches) {
+      for (let bi = 0; bi < nearBenches.length; bi++) {
+        const wb = nearBenches[bi];
+        const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
+        const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
+        const rot = degToRad(wb.part.rotDeg || 0);
+        const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
+        const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
+        const dx = wx - cx, dz = wz - cz;
+        const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
+        const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+        if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
+      }
+    } else {
+      for (const wb of this.workbenches.values()) {
+        if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+        const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
+        const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
+        const rot = degToRad(wb.part.rotDeg || 0);
+        const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
+        const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
+        const dx = wx - cx, dz = wz - cz;
+        const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
+        const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+        if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
+      }
     }
     return true;
   }
@@ -5431,8 +5964,14 @@ export class FactorySimEngine {
    */
   _resolveConveyorNormalStandoff(op, targetWorld, standoffM, lvId, reachM = OP_ARM_REACH_M) {
     let bestHit = null;
-    for (const nd of this.nodes.values()) {
-      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const nearBlocking = lvGrid
+      ? this._querySpatialCells(lvGrid.blockingCells, targetWorld.x - 0.85, targetWorld.x + 0.85, targetWorld.z - 0.85, targetWorld.z + 0.85)
+      : null;
+    const iterNodes = nearBlocking || Array.from(this.nodes.values());
+    for (let ni = 0; ni < iterNodes.length; ni++) {
+      const nd = iterNodes[ni];
+      if (!nearBlocking && !this._isBlockingGroundFlowNode(nd, lvId)) continue;
       const halfW = Math.max(0.24, (nd.part.w || 600) * 0.0005);
       const detectR = halfW + 0.22;
       const pts = nd.worldPts || [];
@@ -5479,81 +6018,132 @@ export class FactorySimEngine {
     let x = px;
     let z = pz;
     const humanPad = 0.27;
+    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const qPad = 1.05 + Math.max(0, Number(stepBudget) || 0);
+    const qMinX = Math.min(px, prevX ?? px) - qPad;
+    const qMaxX = Math.max(px, prevX ?? px) + qPad;
+    const qMinZ = Math.min(pz, prevZ ?? pz) - qPad;
+    const qMaxZ = Math.max(pz, prevZ ?? pz) + qPad;
+    const nearBlocking = lvGrid
+      ? this._querySpatialCells(lvGrid.blockingCells, qMinX, qMaxX, qMinZ, qMaxZ)
+      : null;
+    const nearBenches = lvGrid
+      ? this._querySpatialCells(lvGrid.benchCells, qMinX, qMaxX, qMinZ, qMaxZ)
+      : null;
 
     for (let pass = 0; pass < 2; pass++) {
-      for (const nd of this.nodes.values()) {
-        if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
-        const clearR = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
-        const pts = nd.worldPts || [];
-        for (let i = 0; i < pts.length - 1; i++) {
-          const ax = pts[i].x, az = pts[i].z;
-          const bx = pts[i + 1].x, bz = pts[i + 1].z;
-          const abx = bx - ax, abz = bz - az;
-          const len2 = abx * abx + abz * abz;
-          if (len2 < 1e-6) continue;
-          const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / len2));
-          const cx = ax + abx * t;
-          const cz = az + abz * t;
-          let dx = x - cx;
-          let dz = z - cz;
-          let dist = Math.hypot(dx, dz);
-          if (dist < clearR) {
-            const segL = Math.sqrt(len2);
-            const tx = abx / segL;
-            const tz = abz / segL;
-            let nx = -tz;
-            let nz = tx;
-            if (dist > 1e-4) {
-              nx = dx / dist;
-              nz = dz / dist;
-            } else {
-              const refDot = ((prevX - cx) * nx + (prevZ - cz) * nz);
-              if (refDot < 0) { nx = -nx; nz = -nz; }
-            }
-            x = cx + nx * (clearR + 0.01);
-            z = cz + nz * (clearR + 0.01);
+      if (nearBlocking) {
+        for (let ni = 0; ni < nearBlocking.length; ni++) {
+          const nd = nearBlocking[ni];
+          const clearR = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+          const pts = nd.worldPts || [];
+          for (let i = 0; i < pts.length - 1; i++) {
+            const ax = pts[i].x, az = pts[i].z;
+            const bx = pts[i + 1].x, bz = pts[i + 1].z;
+            const abx = bx - ax, abz = bz - az;
+            const len2 = abx * abx + abz * abz;
+            if (len2 < 1e-6) continue;
+            const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / len2));
+            const cx = ax + abx * t;
+            const cz = az + abz * t;
+            let dx = x - cx;
+            let dz = z - cz;
+            let dist = Math.hypot(dx, dz);
+            if (dist < clearR) {
+              const segL = Math.sqrt(len2);
+              const tx = abx / segL;
+              const tz = abz / segL;
+              let nx = -tz;
+              let nz = tx;
+              if (dist > 1e-4) {
+                nx = dx / dist;
+                nz = dz / dist;
+              } else {
+                const refDot = ((prevX - cx) * nx + (prevZ - cz) * nz);
+                if (refDot < 0) { nx = -nx; nz = -nz; }
+              }
+              x = cx + nx * (clearR + 0.01);
+              z = cz + nz * (clearR + 0.01);
 
-            // Nếu đang đi bộ mà đích nằm bên kia/dọc băng tải -> trượt tiếp tuyến men dọc thành băng tải & bo tròn qua đầu mút gần đích hơn
-            if (pass === 0 && stepBudget > 1e-4 && goalX !== null && goalZ !== null) {
-              const acrossDot = (goalX - cx) * nx + (goalZ - cz) * nz;
-              if (acrossDot < -0.02) {
-                const R = clearR + 0.003;
-                const tPrev = Math.max(0, Math.min(1, ((prevX - ax) * abx + (prevZ - az) * abz) / len2));
-                if (tPrev > 0.005 && tPrev < 0.995) {
-                  const cpx = ax + abx * tPrev;
-                  const cpz = az + abz * tPrev;
-                  const capAx = ax - tx * R, capAz = az - tz * R;
-                  const capBx = bx + tx * R, capBz = bz + tz * R;
-                  const dViaA = Math.hypot(prevX - capAx, prevZ - capAz) + Math.hypot(goalX - capAx, goalZ - capAz);
-                  const dViaB = Math.hypot(prevX - capBx, prevZ - capBz) + Math.hypot(goalX - capBx, goalZ - capBz);
-                  const tangSign = dViaB <= dViaA ? 1 : -1;
-                  x = cpx + nx * R + tx * tangSign * stepBudget;
-                  z = cpz + nz * R + tz * tangSign * stepBudget;
-                } else {
-                  const isEndA = tPrev <= 0.5;
-                  const capX = isEndA ? ax : bx;
-                  const capZ = isEndA ? az : bz;
-                  const outX = isEndA ? -tx : tx;
-                  const outZ = isEndA ? -tz : tz;
-                  const latX = -outZ;
-                  const latZ = outX;
-                  const uPrev = Math.max(0, (prevX - capX) * outX + (prevZ - capZ) * outZ);
-                  const vPrev = (prevX - capX) * latX + (prevZ - capZ) * latZ;
-                  const goalV = (goalX - capX) * latX + (goalZ - capZ) * latZ;
-                  const phi = Math.atan2(vPrev, uPrev);
-                  const turnDir = (goalV - vPrev) >= 0 ? 1 : -1;
-                  const nextPhi = Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, phi + turnDir * (stepBudget / R)));
-                  x = capX + outX * (R * Math.cos(nextPhi)) + latX * (R * Math.sin(nextPhi));
-                  z = capZ + outZ * (R * Math.cos(nextPhi)) + latZ * (R * Math.sin(nextPhi));
+              // Nếu đang đi bộ mà đích nằm bên kia/dọc băng tải -> trượt tiếp tuyến men dọc thành băng tải & bo tròn qua đầu mút gần đích hơn
+              if (pass === 0 && stepBudget > 1e-4 && goalX !== null && goalZ !== null) {
+                const acrossDot = (goalX - cx) * nx + (goalZ - cz) * nz;
+                if (acrossDot < -0.02) {
+                  const R = clearR + 0.003;
+                  const tPrev = Math.max(0, Math.min(1, ((prevX - ax) * abx + (prevZ - az) * abz) / len2));
+                  if (tPrev > 0.005 && tPrev < 0.995) {
+                    const cpx = ax + abx * tPrev;
+                    const cpz = az + abz * tPrev;
+                    const capAx = ax - tx * R, capAz = az - tz * R;
+                    const capBx = bx + tx * R, capBz = bz + tz * R;
+                    const dViaA = Math.hypot(prevX - capAx, prevZ - capAz) + Math.hypot(goalX - capAx, goalZ - capAz);
+                    const dViaB = Math.hypot(prevX - capBx, prevZ - capBz) + Math.hypot(goalX - capBx, goalZ - capBz);
+                    const tangSign = dViaB <= dViaA ? 1 : -1;
+                    x = cpx + nx * R + tx * tangSign * stepBudget;
+                    z = cpz + nz * R + tz * tangSign * stepBudget;
+                  } else {
+                    const isEndA = tPrev <= 0.5;
+                    const capX = isEndA ? ax : bx;
+                    const capZ = isEndA ? az : bz;
+                    const outX = isEndA ? -tx : tx;
+                    const outZ = isEndA ? -tz : tz;
+                    const latX = -outZ;
+                    const latZ = outX;
+                    const uPrev = Math.max(0, (prevX - capX) * outX + (prevZ - capZ) * outZ);
+                    const vPrev = (prevX - capX) * latX + (prevZ - capZ) * latZ;
+                    const goalV = (goalX - capX) * latX + (goalZ - capZ) * latZ;
+                    const phi = Math.atan2(vPrev, uPrev);
+                    const turnDir = (goalV - vPrev) >= 0 ? 1 : -1;
+                    const nextPhi = Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, phi + turnDir * (stepBudget / R)));
+                    x = capX + outX * (R * Math.cos(nextPhi)) + latX * (R * Math.sin(nextPhi));
+                    z = capZ + outZ * (R * Math.cos(nextPhi)) + latZ * (R * Math.sin(nextPhi));
+                  }
                 }
               }
             }
           }
         }
+      } else {
+        for (const nd of this.nodes.values()) {
+          if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+          const clearR = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+          const pts = nd.worldPts || [];
+          for (let i = 0; i < pts.length - 1; i++) {
+            const ax = pts[i].x, az = pts[i].z;
+            const bx = pts[i + 1].x, bz = pts[i + 1].z;
+            const abx = bx - ax, abz = bz - az;
+            const len2 = abx * abx + abz * abz;
+            if (len2 < 1e-6) continue;
+            const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / len2));
+            const cx = ax + abx * t;
+            const cz = az + abz * t;
+            let dx = x - cx;
+            let dz = z - cz;
+            let dist = Math.hypot(dx, dz);
+            if (dist < clearR) {
+              const segL = Math.sqrt(len2);
+              const tx = abx / segL;
+              const tz = abz / segL;
+              let nx = -tz;
+              let nz = tx;
+              if (dist > 1e-4) {
+                nx = dx / dist;
+                nz = dz / dist;
+              } else {
+                const refDot = ((prevX - cx) * nx + (prevZ - cz) * nz);
+                if (refDot < 0) { nx = -nx; nz = -nz; }
+              }
+              x = cx + nx * (clearR + 0.01);
+              z = cz + nz * (clearR + 0.01);
+            }
+          }
+        }
       }
 
-      for (const wb of this.workbenches.values()) {
-        if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+      const iterBenches = nearBenches || Array.from(this.workbenches.values());
+      for (let bi = 0; bi < iterBenches.length; bi++) {
+        const wb = iterBenches[bi];
+        if (!nearBenches && (wb.part.levelId || 'lv-1') !== lvId) continue;
         const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
         const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
         const rot = degToRad(wb.part.rotDeg || 0);
@@ -5693,8 +6283,9 @@ export class FactorySimEngine {
     const isWalkingToPick = [
       'STN_PICK', 'OUT_PICK', 'TEST_BELT_PICK', 'IN_PICK_PROD', 'IN_PICK_JIG', 'WORKING_ON_BELT'
     ].includes(op.walkNextState);
+    const stepIdx = this._stepItemsIdx || null;
     if (op.heldItemId) {
-      const it = this.items.find(x => x.id === op.heldItemId);
+      const it = stepIdx ? stepIdx.get(op.heldItemId) : this.items.find(x => x.id === op.heldItemId);
       if (it) {
         if (it.location === 'flow') {
           // NEVER stamp a floating worldOverride onto an item still riding a conveyor belt!
@@ -5708,7 +6299,7 @@ export class FactorySimEngine {
       }
     }
     if (op.heldJigId) {
-      const jg = this.items.find(x => x.id === op.heldJigId);
+      const jg = stepIdx ? stepIdx.get(op.heldJigId) : this.items.find(x => x.id === op.heldJigId);
       if (jg) {
         if (jg.location === 'flow') {
           jg.worldOverride = null;
@@ -5746,9 +6337,277 @@ export class FactorySimEngine {
     }
   }
 
+  _createStepItemsIndex() {
+    const EMPTY = [];
+    const itemById = new Map();
+    const flowByNode = new Map();
+    const benchById = new Map();
+    const benchByLevel = new Map();
+    const benchCountById = new Map();
+    const jigCountByLine = new Map();
+    let totalJigCount = 0;
+    let nextArrIdx = 0;
+    let liveCount = 0;
+    let hasRemoved = false;
+
+    const insertOrdered = (arr, it) => {
+      let pos = arr.length;
+      while (pos > 0 && arr[pos - 1]._stepArrIdx > it._stepArrIdx) pos--;
+      if (pos === arr.length) arr.push(it);
+      else arr.splice(pos, 0, it);
+    };
+    const removeFromArr = (arr, it) => {
+      if (!arr) return;
+      const k = arr.indexOf(it);
+      if (k >= 0) arr.splice(k, 1);
+    };
+    const attach = (it) => {
+      if (it.location === 'flow' && it.nodeId) {
+        let arr = flowByNode.get(it.nodeId);
+        if (!arr) { arr = []; flowByNode.set(it.nodeId, arr); }
+        insertOrdered(arr, it);
+      } else if (it.location === 'bench' && it.benchId) {
+        benchCountById.set(it.benchId, (benchCountById.get(it.benchId) || 0) + 1);
+        let idArr = benchById.get(it.benchId);
+        if (!idArr) { idArr = []; benchById.set(it.benchId, idArr); }
+        insertOrdered(idArr, it);
+        const wb = this.workbenches.get(it.benchId);
+        const blv = wb ? (wb.part.levelId || 'lv-1') : 'lv-1';
+        let lvArr = benchByLevel.get(blv);
+        if (!lvArr) { lvArr = []; benchByLevel.set(blv, lvArr); }
+        insertOrdered(lvArr, it);
+      }
+    };
+    const detach = (it) => {
+      if (it.location === 'flow' && it.nodeId) {
+        removeFromArr(flowByNode.get(it.nodeId), it);
+      } else if (it.location === 'bench' && it.benchId) {
+        const prev = benchCountById.get(it.benchId) || 0;
+        if (prev > 0) benchCountById.set(it.benchId, prev - 1);
+        removeFromArr(benchById.get(it.benchId), it);
+        const wb = this.workbenches.get(it.benchId);
+        const blv = wb ? (wb.part.levelId || 'lv-1') : 'lv-1';
+        removeFromArr(benchByLevel.get(blv), it);
+      }
+    };
+
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      it._stepArrIdx = nextArrIdx++;
+      itemById.set(it.id, it);
+      liveCount += 1;
+      if (it.kind === 'jig' || it.onJig) {
+        totalJigCount += 1;
+        const lk = it.simLineKey || '';
+        jigCountByLine.set(lk, (jigCountByLine.get(lk) || 0) + 1);
+      }
+      attach(it);
+    }
+
+    return {
+      get liveCount() { return liveCount; },
+      get(id) { return id ? (itemById.get(id) || null) : null; },
+      getFlow(nodeId) { return nodeId ? (flowByNode.get(nodeId) || EMPTY) : EMPTY; },
+      getBenchById(benchId) { return benchId ? (benchById.get(benchId) || EMPTY) : EMPTY; },
+      getBenchLevel(lvId) { return benchByLevel.get(lvId || 'lv-1') || EMPTY; },
+      countBench(benchId) { return benchCountById.get(benchId) || 0; },
+      countActiveJigs(lineKey) { return lineKey ? (jigCountByLine.get(lineKey) || 0) : totalJigCount; },
+      add(it) {
+        it._stepArrIdx = nextArrIdx++;
+        this.itemsRef.push(it);
+        itemById.set(it.id, it);
+        liveCount += 1;
+        if (it.kind === 'jig' || it.onJig) {
+          totalJigCount += 1;
+          const lk = it.simLineKey || '';
+          jigCountByLine.set(lk, (jigCountByLine.get(lk) || 0) + 1);
+        }
+        attach(it);
+      },
+      setOnJig(it, val) {
+        const wasJig = Boolean(it.kind === 'jig' || it.onJig);
+        it.onJig = Boolean(val);
+        const nowJig = Boolean(it.kind === 'jig' || it.onJig);
+        if (wasJig !== nowJig) {
+          const d = nowJig ? 1 : -1;
+          totalJigCount += d;
+          const lk = it.simLineKey || '';
+          jigCountByLine.set(lk, (jigCountByLine.get(lk) || 0) + d);
+        }
+      },
+      relocate(it, nextLoc, nextNodeId = it.nodeId, nextBenchId = it.benchId) {
+        detach(it);
+        it.location = nextLoc;
+        it.nodeId = nextNodeId;
+        it.benchId = nextBenchId;
+        attach(it);
+      },
+      remove(id) {
+        const it = id ? itemById.get(id) : null;
+        if (!it) return;
+        detach(it);
+        itemById.delete(id);
+        if (it.kind === 'jig' || it.onJig) {
+          totalJigCount -= 1;
+          const lk = it.simLineKey || '';
+          jigCountByLine.set(lk, (jigCountByLine.get(lk) || 0) - 1);
+        }
+        it.location = 'removed';
+        liveCount -= 1;
+        hasRemoved = true;
+      },
+      findInFlowPair(nodeIdA, nodeIdB, pred) {
+        const arrA = nodeIdA ? (flowByNode.get(nodeIdA) || EMPTY) : EMPTY;
+        const arrB = (nodeIdB && nodeIdB !== nodeIdA) ? (flowByNode.get(nodeIdB) || EMPTY) : EMPTY;
+        if (!arrB.length) {
+          for (let i = 0; i < arrA.length; i++) {
+            if (pred(arrA[i])) return arrA[i];
+          }
+          return null;
+        }
+        if (!arrA.length) {
+          for (let j = 0; j < arrB.length; j++) {
+            if (pred(arrB[j])) return arrB[j];
+          }
+          return null;
+        }
+        let i = 0, j = 0;
+        while (i < arrA.length && j < arrB.length) {
+          const cand = arrA[i]._stepArrIdx <= arrB[j]._stepArrIdx ? arrA[i++] : arrB[j++];
+          if (pred(cand)) return cand;
+        }
+        while (i < arrA.length) { if (pred(arrA[i++])) return arrA[i - 1]; }
+        while (j < arrB.length) { if (pred(arrB[j++])) return arrB[j - 1]; }
+        return null;
+      },
+      filterInFlowPair(nodeIdA, nodeIdB, pred) {
+        const out = [];
+        this.findInFlowPair(nodeIdA, nodeIdB, (it) => {
+          if (pred(it)) out.push(it);
+          return false;
+        });
+        return out;
+      },
+      compact() {
+        if (!hasRemoved) return;
+        const arr = this.itemsRef;
+        let w = 0;
+        for (let r = 0; r < arr.length; r++) {
+          if (arr[r].location !== 'removed') arr[w++] = arr[r];
+        }
+        arr.length = w;
+        hasRemoved = false;
+      },
+      itemsRef: this.items
+    };
+  }
+
   _stepOperators(dt) {
-    const hasDedicatedTestOp = this.operators.some(o => o.role === 'test');
-    const hasBenchInputOp = this.operators.some(o => o.role === 'input' && (!o.targetConveyorId || o.primaryWorkspace === 'bench'));
+    if (!this.operators.length) return;
+    const idx = this._createStepItemsIndex();
+    this._stepItemsIdx = idx;
+
+    let hasBenchInputOp = false;
+    const operatorById = new Map();
+    const outOpsByScope = new Map();
+    const packersByScope = new Map();
+    const opsByStream = new Map();
+    const hasTestOpByStream = new Set();
+    for (let oi = 0; oi < this.operators.length; oi++) {
+      const o = this.operators[oi];
+      operatorById.set(o.part.id, o);
+      const olv = o.part.levelId || 'lv-1';
+      const osk = o.streamKey || o.simLineKey || '';
+      const scopeKey = `${olv}|${osk}`;
+      if (o.role === 'input' && (!o.targetConveyorId || o.primaryWorkspace === 'bench')) {
+        hasBenchInputOp = true;
+      }
+      if (o.role === 'test') {
+        hasTestOpByStream.add(osk);
+      } else if (o.role === 'output') {
+        let arr = outOpsByScope.get(scopeKey);
+        if (!arr) { arr = []; outOpsByScope.set(scopeKey, arr); }
+        arr.push(o);
+      } else if (o.role === 'packing') {
+        let arr = packersByScope.get(scopeKey);
+        if (!arr) { arr = []; packersByScope.set(scopeKey, arr); }
+        arr.push(o);
+      }
+      let sArr = opsByStream.get(osk);
+      if (!sArr) { sArr = []; opsByStream.set(osk, sArr); }
+      sArr.push(o);
+    }
+
+    const palletStationById = new Map();
+    const palletStationByOutOp = new Map();
+    const palletStationsByScope = new Map();
+    if (this.palletStations?.length) {
+      for (let si = 0; si < this.palletStations.length; si++) {
+        const st = this.palletStations[si];
+        palletStationById.set(st.id, st);
+        if (st.outOpId && !palletStationByOutOp.has(st.outOpId)) {
+          palletStationByOutOp.set(st.outOpId, st);
+        }
+        const sk = `${st.levelId || 'lv-1'}|${st.streamKey || st.simLineKey || ''}`;
+        let arr = palletStationsByScope.get(sk);
+        if (!arr) { arr = []; palletStationsByScope.set(sk, arr); }
+        arr.push(st);
+      }
+    }
+
+    let containersByLv = null;
+    const scopedContainersCache = new Map();
+    const getScopedContainers = (lvId, opLineKey) => {
+      const lk = opLineKey || '';
+      const ck = `${lvId}\0${lk}`;
+      let hit = scopedContainersCache.get(ck);
+      if (hit) return hit;
+      if (!containersByLv) {
+        containersByLv = new Map();
+        for (const entry of this.containers.entries()) {
+          const clv = entry[1].part.levelId || 'lv-1';
+          let arr = containersByLv.get(clv);
+          if (!arr) { arr = []; containersByLv.set(clv, arr); }
+          arr.push(entry);
+        }
+      }
+      const lvEntries = containersByLv.get(lvId) || [];
+      hit = [];
+      for (let i = 0; i < lvEntries.length; i++) {
+        const c = lvEntries[i][1];
+        const clk = c.simLineKey || '';
+        if (!clk || clk === lk) hit.push(lvEntries[i]);
+      }
+      scopedContainersCache.set(ck, hit);
+      return hit;
+    };
+
+    let testStationsByLv = null;
+    const scopedTestStationsCache = new Map();
+    const getScopedTestStations = (lvId, opLineKey) => {
+      const lk = opLineKey || '';
+      const ck = `${lvId}\0${lk}`;
+      let hit = scopedTestStationsCache.get(ck);
+      if (hit) return hit;
+      if (!testStationsByLv) {
+        testStationsByLv = new Map();
+        for (const ts of this.testStations.values()) {
+          const tlv = ts.part.levelId || 'lv-1';
+          let arr = testStationsByLv.get(tlv);
+          if (!arr) { arr = []; testStationsByLv.set(tlv, arr); }
+          arr.push(ts);
+        }
+      }
+      const lvTs = testStationsByLv.get(lvId) || [];
+      hit = [];
+      for (let i = 0; i < lvTs.length; i++) {
+        const ts = lvTs[i];
+        const tlk = ts.simLineKey || '';
+        if (!tlk || tlk === lk) hit.push(ts);
+      }
+      scopedTestStationsCache.set(ck, hit);
+      return hit;
+    };
 
     const itemMatchesOpStream = (it, op) => !it?.streamKey || !op?.streamKey || it.streamKey === op.streamKey;
 
@@ -5756,7 +6615,9 @@ export class FactorySimEngine {
       let best = null;
       let bestScore = Infinity;
       const lvId = op.part.levelId || 'lv-1';
-      for (const it of this.items) {
+      const benchPool = idx.getBenchLevel(lvId);
+      for (let bi = 0; bi < benchPool.length; bi++) {
+        const it = benchPool[bi];
         if (it.location !== 'bench' || it.kind !== 'product' || it.reservedByOpId || op.processedIds.has(it.id)) continue;
         if (!itemMatchesOpStream(it, op)) continue;
         if (!matchFn(it)) continue;
@@ -5775,13 +6636,7 @@ export class FactorySimEngine {
       return best;
     };
 
-    const countBenchItems = (benchId) => {
-      let n = 0;
-      for (const it of this.items) {
-        if (it.location === 'bench' && it.benchId === benchId) n += 1;
-      }
-      return n;
-    };
+    const countBenchItems = (benchId) => idx.countBench(benchId);
 
     const pickAvailableInputContainer = (op) => {
       const ids = op.inputContainerIds?.length ? op.inputContainerIds : (op.containerId ? [op.containerId] : []);
@@ -5827,8 +6682,8 @@ export class FactorySimEngine {
         if (hit) return hit;
       }
       // Nếu OP Output đang làm việc trực tiếp với Pallet (KHÔNG thuộc usesCartonMode) và vừa được OP Packing cấp Pallet mới tại station -> nhận ngay Pallet đó!
-      if (op.role === 'output' && !op.usesCartonMode && this.palletStations?.length) {
-        const mySt = this.palletStations.find(s => s.outOpId === op.part.id);
+      if (op.role === 'output' && !op.usesCartonMode && palletStationByOutOp.size) {
+        const mySt = palletStationByOutOp.get(op.part.id);
         const stPal = mySt ? this._getActiveStationPallet(mySt) : null;
         if (stPal && !this._isContainerUnavailable(stPal)) {
           const eff = this.getEffectiveContainerCount(stPal);
@@ -5897,7 +6752,7 @@ export class FactorySimEngine {
         waiting: false,
         worldOverride: { x: srcPos.x, y: srcPos.y + 0.04, z: srcPos.z }
       };
-      this.items.push(newItem);
+      idx.add(newItem);
       this.spawned += 1;
       op.heldItemId = newItem.id;
       op.pickOriginWorld = { ...srcPos };
@@ -5905,6 +6760,7 @@ export class FactorySimEngine {
       return true;
     };
 
+    try {
     for (const op of this.operators) {
       if (!this._isLineActiveInSim(op.simLineKey)) continue;
       const convNode = (op.targetConveyorId && this.nodes.has(op.targetConveyorId))
@@ -5986,18 +6842,21 @@ export class FactorySimEngine {
 
           // ƯU TIÊN 1: Kiểm tra Vị trí chỉ định Pallet của OP Output có đang trống (do xe vừa kéo Pallet đầy đi) hay không -> bê Pallet rỗng dự phòng vào lắp chỗ ngay!
           const opStreamKey = op.streamKey || op.simLineKey || '';
+          const scopeKey = `${lvId}|${opStreamKey}`;
+          const scopeStations = palletStationsByScope.get(scopeKey) || [];
+          const scopePackers = packersByScope.get(scopeKey) || [];
+          const scopedContainers = getScopedContainers(lvId, op.simLineKey);
           const activeStationPalletIds = new Set();
           let emptyStation = null;
           let bestStationDist = Infinity;
-          for (const st of this.palletStations) {
-            if (st.levelId !== lvId) continue;
-            if ((st.streamKey || st.simLineKey || '') !== opStreamKey) continue;
+          for (let si = 0; si < scopeStations.length; si++) {
+            const st = scopeStations[si];
             const actPal = this._getActiveStationPallet(st);
             if (actPal) {
               activeStationPalletIds.add(actPal.part.id);
               continue;
             }
-            const claimedByOtherPacker = this.operators.some(o => o !== op && o.role === 'packing' && o.targetStationId === st.id);
+            const claimedByOtherPacker = scopePackers.some(o => o !== op && o.targetStationId === st.id);
             if (claimedByOtherPacker) continue;
             const dSt = Math.hypot(st.posM.x - op.homePos.x, st.posM.z - op.homePos.z);
             if (dSt <= 20.0 && dSt < bestStationDist) {
@@ -6009,9 +6868,9 @@ export class FactorySimEngine {
           if (emptyStation) {
             let bestReservePal = null;
             let bestResScore = Infinity;
-            for (const [cid, c] of this.containers.entries()) {
+            for (let ci = 0; ci < scopedContainers.length; ci++) {
+              const [cid, c] = scopedContainers[ci];
               if (!isPalletLikePart(c.part)) continue;
-              if ((c.part.levelId || 'lv-1') !== lvId) continue;
               if (c.movedAway || c.carriedByAgvId || c.carriedByOpId) continue;
               if (activeStationPalletIds.has(cid)) continue;
               const eff = this.getEffectiveContainerCount(c);
@@ -6051,23 +6910,24 @@ export class FactorySimEngine {
           }
 
           // ƯU TIÊN 2: Tìm Thùng Carton ĐẦY của OP Output cùng luồng/chuyền và xếp chồng lên Pallet làm việc
-          const outOpsOnLv = this.operators.filter(o =>
-            o.role === 'output' &&
-            (o.part.levelId || 'lv-1') === lvId &&
-            (o.streamKey || o.simLineKey || '') === opStreamKey
-          );
+          const outOpsOnLv = outOpsByScope.get(scopeKey) || [];
+          const outOpIdsOnLv = new Set();
           const outContainerOwner = new Map();
-          for (const outOp of outOpsOnLv) {
+          for (let oi = 0; oi < outOpsOnLv.length; oi++) {
+            const outOp = outOpsOnLv[oi];
+            outOpIdsOnLv.add(outOp.part.id);
             for (const cid of outOp.outputContainerIds || []) {
               outContainerOwner.set(cid, outOp.part.id);
             }
           }
 
+          let stationPallets = null;
+          let fallbackPallets = null;
           let bestJob = null;
           let bestJobScore = Infinity;
-          for (const [cid, c] of this.containers.entries()) {
+          for (let ci = 0; ci < scopedContainers.length; ci++) {
+            const [cid, c] = scopedContainers[ci];
             if (this.nodes.has(cid) || isPalletLikePart(c.part)) continue;
-            if ((c.part.levelId || 'lv-1') !== lvId) continue;
             if (c.movedAway || c.carriedByAgvId || c.carriedByOpId) continue;
             if (c.storedCount < c.capacity || c.capacity <= 0) continue;
             const cPos = c.curWorldPosM || c.homePosM;
@@ -6079,34 +6939,42 @@ export class FactorySimEngine {
               if (pCnt && isPalletLikePart(pCnt.part)) continue;
             }
 
-            const ownerOutId = outContainerOwner.get(cid) || (c.linkedOpId && outOpsOnLv.some(o => o.part.id === c.linkedOpId) ? c.linkedOpId : null);
-            const isOutputCarton = Boolean(ownerOutId || (outOpsOnLv.length > 0 && c.linkedOpId && outOpsOnLv.some(o => o.part.id === c.linkedOpId)) || (!c.linkedOpId && (c.role === 'output' || c.unlinkedByPacker)));
+            const ownerOutId = outContainerOwner.get(cid) || (c.linkedOpId && outOpIdsOnLv.has(c.linkedOpId) ? c.linkedOpId : null);
+            const isOutputCarton = Boolean(ownerOutId || (!c.linkedOpId && (c.role === 'output' || c.unlinkedByPacker)));
             if (!isOutputCarton) continue;
 
             const dCarton = Math.hypot(cPos.x - op.curPos.x, cPos.z - op.curPos.z);
             if (dCarton > 18.0) continue;
 
             // Tìm Pallet làm việc tương ứng cùng luồng/chuyền còn chỗ xếp theo công thức số tầng
-            let candidatePallets = [];
-            for (const st of this.palletStations) {
-              if (st.levelId !== lvId || (st.streamKey || st.simLineKey || '') !== opStreamKey) continue;
-              const actPal = this._getActiveStationPallet(st);
-              if (actPal) {
-                candidatePallets.push({
-                  pal: actPal,
-                  preferBonus: (ownerOutId && st.outOpId === ownerOutId) ? -3.0 : 0
-                });
+            if (!stationPallets) {
+              stationPallets = [];
+              for (let si = 0; si < scopeStations.length; si++) {
+                const st = scopeStations[si];
+                const actPal = this._getActiveStationPallet(st);
+                if (actPal) stationPallets.push({ pal: actPal, outOpId: st.outOpId });
               }
             }
-            if (!candidatePallets.length) {
-              for (const [, pCand] of this.containers.entries()) {
-                if (!isPalletLikePart(pCand.part) || (pCand.part.levelId || 'lv-1') !== lvId) continue;
-                if (pCand.movedAway || pCand.carriedByAgvId || pCand.carriedByOpId) continue;
-                if (pCand.linkedOpId === op.part.id) continue;
-                const pCandPos = pCand.curWorldPosM || pCand.homePosM;
-                if (!this._canOpAccessLineTarget(op.simLineKey, pCand.simLineKey, pCandPos.x, pCandPos.z, lvId)) continue;
-                candidatePallets.push({ pal: pCand, preferBonus: 0 });
+            let candidatePallets;
+            if (stationPallets.length) {
+              candidatePallets = stationPallets.map(sp => ({
+                pal: sp.pal,
+                preferBonus: (ownerOutId && sp.outOpId === ownerOutId) ? -3.0 : 0
+              }));
+            } else {
+              if (!fallbackPallets) {
+                fallbackPallets = [];
+                for (let pi = 0; pi < scopedContainers.length; pi++) {
+                  const pCand = scopedContainers[pi][1];
+                  if (!isPalletLikePart(pCand.part)) continue;
+                  if (pCand.movedAway || pCand.carriedByAgvId || pCand.carriedByOpId) continue;
+                  if (pCand.linkedOpId === op.part.id) continue;
+                  const pCandPos = pCand.curWorldPosM || pCand.homePosM;
+                  if (!this._canOpAccessLineTarget(op.simLineKey, pCand.simLineKey, pCandPos.x, pCandPos.z, lvId)) continue;
+                  fallbackPallets.push({ pal: pCand, preferBonus: 0 });
+                }
               }
+              candidatePallets = fallbackPallets;
             }
 
             for (const { pal, preferBonus } of candidatePallets) {
@@ -6137,7 +7005,7 @@ export class FactorySimEngine {
           }
         } else if (op.state === 'PACK_PICK_PALLET') {
           const palCnt = op.heldPalletId ? this.containers.get(op.heldPalletId) : null;
-          const station = this.palletStations.find(s => s.id === op.targetStationId);
+          const station = palletStationById.get(op.targetStationId);
           if (!palCnt || !station) {
             if (palCnt) palCnt.carriedByOpId = null;
             op.heldPalletId = null;
@@ -6162,7 +7030,7 @@ export class FactorySimEngine {
           }
         } else if (op.state === 'PACK_PLACE_PALLET') {
           const palCnt = op.heldPalletId ? this.containers.get(op.heldPalletId) : null;
-          const station = this.palletStations.find(s => s.id === op.targetStationId);
+          const station = palletStationById.get(op.targetStationId);
           if (!palCnt || !station) {
             if (palCnt) palCnt.carriedByOpId = null;
             op.heldPalletId = null;
@@ -6203,7 +7071,7 @@ export class FactorySimEngine {
               }
               palCnt.linkedOpId = station.outOpId;
               palCnt.part.linkedOpId = station.outOpId;
-              const outOp = this.operators.find(o => o.part.id === station.outOpId);
+              const outOp = operatorById.get(station.outOpId);
               if (outOp) {
                 const hasActiveNonPalletCarton = (outOp.outputContainerIds || []).some(cid => {
                   const oc = this.containers.get(cid);
@@ -6281,9 +7149,9 @@ export class FactorySimEngine {
           let foundPal = null;
           let foundSlot = null;
           const opSk = op.streamKey || op.simLineKey || '';
-          for (const st of this.palletStations) {
-            if (st.levelId !== lvId) continue;
-            if ((st.streamKey || st.simLineKey || '') !== opSk) continue;
+          const waitStations = palletStationsByScope.get(`${lvId}|${opSk}`) || [];
+          for (let si = 0; si < waitStations.length; si++) {
+            const st = waitStations[si];
             const actPal = this._getActiveStationPallet(st);
             if (!actPal) continue;
             const sl = this._computePalletCartonSlot(actPal, cartonCnt);
@@ -6296,11 +7164,7 @@ export class FactorySimEngine {
             this._moveOpThen(op, palAnchor, 0.84, 'PACK_PLACE_CARTON', Math.max(placeT, liveCt * 0.45), foundSlot.worldPosM);
           } else {
             // Chỉ kiểm tra trạm Pallet thuộc đúng chuyền/luồng của OP này
-            const needSelfFetchPallet = this.palletStations.some(st =>
-              st.levelId === lvId &&
-              (st.streamKey || st.simLineKey || '') === opSk &&
-              !this._getActiveStationPallet(st)
-            );
+            const needSelfFetchPallet = waitStations.some(st => !this._getActiveStationPallet(st));
             if (needSelfFetchPallet) {
               const restPos = op.pickOriginWorld || { x: op.curPos.x + 0.35, y: op.homePos.y, z: op.curPos.z };
               cartonCnt.curWorldPosM = { ...restPos };
@@ -6377,7 +7241,7 @@ export class FactorySimEngine {
         const inputToBench = !inConv || (!smartInConv && op.primaryWorkspace === 'bench' && Boolean(wb) && op.nextStageBenchHandoff);
         const destBench = inputToBench ? (this.workbenches.get(op.handoffBenchId || op.benchId) || wb) : null;
         const placePt = inputToBench && destBench
-          ? (op.activeBenchPlacePt || destBench.getHandoffSlotWorld(op.handoffTowardPos, this.items))
+          ? (op.activeBenchPlacePt || destBench.getHandoffSlotWorld(op.handoffTowardPos, idx.getBenchById(destBench.part.id)))
           : (inConv ? this._sampleSpline(inConv.worldPts, inConv.cum, inPlaceDist) : defaultFacingPt);
 
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
@@ -6406,11 +7270,11 @@ export class FactorySimEngine {
             continue;
           }
 
-          if (this.items.length >= 220) continue;
+          if (idx.liveCount >= Math.max(220, this.nodes.size * 4)) continue;
 
           if (inputToBench && destBench) {
             if (countBenchItems(destBench.part.id) < 6) {
-              op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, this.items);
+              op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, idx.getBenchById(destBench.part.id));
               startInputProductPick(op, activeInCnt, pickT, true);
             }
             continue;
@@ -6419,15 +7283,17 @@ export class FactorySimEngine {
           if (!inConv || (inConv.beltStopped && !inConv.waitingForStartButton)) continue;
 
           if (op.useJig || inConv.hasLineJigLoop) {
-            const inlineJigCandidates = this.items.filter(it =>
-              it.location === 'flow' &&
-              it.kind === 'jig' &&
-              it.nodeId === inConv.part.id &&
-              !it.reservedByOpId &&
-              (Math.abs(it.distM - inPlaceDist) <= 0.85 || ((it.waiting || inConv.beltStopped || it.stoppedByRailId) && Math.abs(it.distM - inPlaceDist) <= 1.60))
-            );
-            inlineJigCandidates.sort((a, b) => Math.abs(a.distM - inPlaceDist) - Math.abs(b.distM - inPlaceDist));
-            const inlineJig = inlineJigCandidates[0] || null;
+            const flowOnInConv = idx.getFlow(inConv.part.id);
+            let inlineJig = null;
+            let bestInlineD = Infinity;
+            for (let fi = 0; fi < flowOnInConv.length; fi++) {
+              const it = flowOnInConv[fi];
+              if (it.kind !== 'jig' || it.reservedByOpId) continue;
+              const d = Math.abs(it.distM - inPlaceDist);
+              if (d <= 0.85 || ((it.waiting || inConv.beltStopped || it.stoppedByRailId) && d <= 1.60)) {
+                if (d < bestInlineD) { bestInlineD = d; inlineJig = it; }
+              }
+            }
             if (inlineJig) {
               inlineJig.reservedByOpId = op.part.id;
               op.claimedBeltJigId = inlineJig.id;
@@ -6445,17 +7311,15 @@ export class FactorySimEngine {
             }
 
             const sepJig = sepJigNode
-              ? this.items.find(it =>
-                  it.location === 'flow' &&
+              ? idx.getFlow(sepJigNode.part.id).find(it =>
                   it.kind === 'jig' &&
-                  it.nodeId === sepJigNode.part.id &&
                   !it.reservedByOpId &&
                   Math.abs(it.distM - op.separateJigPickDistM) <= 1.8
                 )
               : null;
             if (sepJig && this._canPlaceOnConveyor(inConv, inPlaceDist)) {
               const sepPt = this._sampleSpline(sepJigNode.worldPts, sepJigNode.cum, sepJig.distM);
-              sepJig.location = 'op';
+              idx.relocate(sepJig, 'op', sepJig.nodeId, sepJig.benchId);
               sepJig.waiting = false;
               sepJig.worldOverride = { ...sepPt };
               op.heldJigId = sepJig.id;
@@ -6465,7 +7329,7 @@ export class FactorySimEngine {
             }
 
             // Nhặt lại Jig trống được công đoạn sau đặt trả về bàn thao tác lân cận (<= 6.5m)
-            const benchJig = this.items.find(it =>
+            const benchJig = idx.getBenchLevel(op.part.levelId || 'lv-1').find(it =>
               it.location === 'bench' &&
               it.kind === 'jig' &&
               !it.reservedByOpId &&
@@ -6475,8 +7339,7 @@ export class FactorySimEngine {
             );
             if (benchJig && this._canPlaceOnConveyor(inConv, inPlaceDist)) {
               const bJigPt = { ...benchJig.worldOverride };
-              benchJig.location = 'op';
-              benchJig.benchId = null;
+              idx.relocate(benchJig, 'op', benchJig.nodeId, null);
               benchJig.waiting = false;
               benchJig.worldOverride = { ...bJigPt };
               op.heldJigId = benchJig.id;
@@ -6514,7 +7377,7 @@ export class FactorySimEngine {
                   waiting: false,
                   worldOverride: { x: jPos.x, y: jPos.y + 0.04, z: jPos.z }
                 };
-                this.items.push(jigToken);
+                idx.add(jigToken);
                 op.heldJigId = jigToken.id;
                 op.jigOriginWorld = { ...jPos };
                 this._moveOpThen(op, jPos, 0.72, 'IN_PICK_JIG', pickT, jPos);
@@ -6523,10 +7386,7 @@ export class FactorySimEngine {
             } else if (this._canPlaceOnConveyor(inConv, inPlaceDist)) {
               // Không gắn khay Jig & không bật vòng kín Jig -> giới hạn trần tổng số Jig lưu thông trên chuyền chống tích tụ vô hạn!
               const maxLineJigs = Math.max(4, Math.round(inConv.lengthM / 0.45));
-              const activeLineJigs = this.items.filter(it =>
-                (it.kind === 'jig' || it.onJig) &&
-                (!op.simLineKey || it.simLineKey === op.simLineKey)
-              ).length;
+              const activeLineJigs = idx.countActiveJigs(op.simLineKey || '');
               if (activeLineJigs < maxLineJigs) {
                 startInputProductPick(op, activeInCnt, pickT, false);
               }
@@ -6538,7 +7398,7 @@ export class FactorySimEngine {
           if (!inConv) { op.state = 'IDLE'; op.heldJigId = null; continue; }
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const jg = this.items.find(it => it.id === op.heldJigId);
+          const jg = idx.get(op.heldJigId);
           if (!jg) { op.state = 'IDLE'; op.heldJigId = null; continue; }
           const t = 1 - Math.max(0, op.timer / pickT);
           const start = op.jigOriginWorld || op.curPos;
@@ -6552,7 +7412,7 @@ export class FactorySimEngine {
             this._moveOpThen(op, placePt, 0.72, 'IN_WAIT_JIG_PLACE', 0, placePt);
           }
         } else if (op.state === 'IN_WAIT_JIG_PLACE') {
-          const jg = this.items.find(it => it.id === op.heldJigId);
+          const jg = idx.get(op.heldJigId);
           if (!jg || !inConv) { op.state = 'IDLE'; op.heldJigId = null; continue; }
           jg.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           if (this._canPlaceOnConveyor(inConv, inPlaceDist)) {
@@ -6560,7 +7420,7 @@ export class FactorySimEngine {
             op.timer = placeT;
           }
         } else if (op.state === 'IN_PLACE_JIG') {
-          const jg = this.items.find(it => it.id === op.heldJigId);
+          const jg = idx.get(op.heldJigId);
           if (!jg || !inConv) { op.state = 'IDLE'; op.heldJigId = null; continue; }
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
@@ -6572,8 +7432,7 @@ export class FactorySimEngine {
             z: handPos.z + (placePt.z - handPos.z) * t
           };
           if (op.timer <= 0) {
-            jg.location = 'flow';
-            jg.nodeId = inConv.part.id;
+            idx.relocate(jg, 'flow', inConv.part.id, jg.benchId);
             jg.distM = inPlaceDist;
             jg.worldOverride = null;
             jg.reservedByOpId = op.part.id;
@@ -6593,7 +7452,7 @@ export class FactorySimEngine {
         } else if (op.state === 'IN_PICK_PROD') {
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           const t = 1 - Math.max(0, op.timer / pickT);
           const start = op.pickOriginWorld || (cnt ? cnt.worldCenter : op.curPos);
@@ -6615,35 +7474,37 @@ export class FactorySimEngine {
         } else if (op.state === 'IN_WORK') {
           op.timer -= dt;
           op.workTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           item.worldOverride = { x: strictWorkPos.x, y: strictWorkPos.y + 0.03, z: strictWorkPos.z };
           if (op.timer <= 0) {
             this._moveOpThen(op, placePt, 0.72, 'IN_WAIT_PLACE', 0, placePt);
           }
         } else if (op.state === 'IN_WAIT_PLACE') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           if (inputToBench && destBench) {
             if (countBenchItems(destBench.part.id) < 6) {
-              op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, this.items);
+              op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, idx.getBenchById(destBench.part.id));
               op.state = 'IN_PLACE_PROD';
               op.timer = placeT;
             }
           } else if (inConv) {
             if (inConv.hasLineJigLoop && !op.claimedBeltJigId) {
-              const reclaimJigs = this.items.filter(it =>
-                it.location === 'flow' &&
-                it.kind === 'jig' &&
-                it.nodeId === inConv.part.id &&
-                (!it.reservedByOpId || it.reservedByOpId === op.part.id) &&
-                Math.abs(it.distM - inPlaceDist) <= 1.65
-              );
-              reclaimJigs.sort((a, b) => Math.abs(a.distM - inPlaceDist) - Math.abs(b.distM - inPlaceDist));
-              if (reclaimJigs[0]) {
-                reclaimJigs[0].reservedByOpId = op.part.id;
-                op.claimedBeltJigId = reclaimJigs[0].id;
+              const flowOnInConv = idx.getFlow(inConv.part.id);
+              let bestReclaim = null;
+              let bestReclaimD = Infinity;
+              for (let fi = 0; fi < flowOnInConv.length; fi++) {
+                const it = flowOnInConv[fi];
+                if (it.kind !== 'jig') continue;
+                if (it.reservedByOpId && it.reservedByOpId !== op.part.id) continue;
+                const d = Math.abs(it.distM - inPlaceDist);
+                if (d <= 1.65 && d < bestReclaimD) { bestReclaimD = d; bestReclaim = it; }
+              }
+              if (bestReclaim) {
+                bestReclaim.reservedByOpId = op.part.id;
+                op.claimedBeltJigId = bestReclaim.id;
               }
             }
             if ((!inConv.hasLineJigLoop || op.claimedBeltJigId) && this._canPlaceOnConveyor(inConv, inPlaceDist, op.claimedBeltJigId)) {
@@ -6652,7 +7513,7 @@ export class FactorySimEngine {
             }
           }
         } else if (op.state === 'IN_PLACE_PROD') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           if (!inputToBench && (!inConv || !this._canPlaceOnConveyor(inConv, inPlaceDist, op.claimedBeltJigId))) {
             item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
@@ -6663,8 +7524,9 @@ export class FactorySimEngine {
           op.pickPlaceTimeSec += dt;
           const t = 1 - Math.max(0, op.timer / placeT);
           const handPos = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
-          const liveClaimedJig = (!inputToBench && op.claimedBeltJigId && inConv)
-            ? this.items.find(it => it.id === op.claimedBeltJigId && it.location === 'flow' && it.nodeId === inConv.part.id)
+          const candClaimedJig = (!inputToBench && op.claimedBeltJigId && inConv) ? idx.get(op.claimedBeltJigId) : null;
+          const liveClaimedJig = (candClaimedJig && candClaimedJig.location === 'flow' && candClaimedJig.nodeId === inConv.part.id)
+            ? candClaimedJig
             : null;
           const targetPt = inputToBench && op.activeBenchPlacePt
             ? op.activeBenchPlacePt
@@ -6676,24 +7538,24 @@ export class FactorySimEngine {
           };
           if (op.timer <= 0) {
             if (inputToBench && destBench) {
-              item.location = 'bench';
-              item.benchId = destBench.part.id;
+              idx.relocate(item, 'bench', item.nodeId, destBench.part.id);
               item.worldOverride = { ...targetPt };
             } else {
               let finalDist = inPlaceDist;
               if (op.claimedBeltJigId) {
-                const beltJig = this.items.find(it =>
-                  it.id === op.claimedBeltJigId &&
-                  it.location === 'flow' &&
-                  it.nodeId === inConv.part.id &&
-                  Math.abs(it.distM - inPlaceDist) <= 1.65
-                );
+                const candBj = idx.get(op.claimedBeltJigId);
+                const beltJig = (
+                  candBj &&
+                  candBj.location === 'flow' &&
+                  candBj.nodeId === inConv.part.id &&
+                  Math.abs(candBj.distM - inPlaceDist) <= 1.65
+                ) ? candBj : null;
                 if (beltJig) {
                   finalDist = beltJig.distM;
-                  item.onJig = true;
+                  idx.setOnJig(item, true);
                   item.jigType = beltJig.jigType || inConv?.lineJigType || 'JIG_CARRIER_01';
                   item.loopGroupId = beltJig.loopGroupId || inConv?.lineJigGroupId || null;
-                  this.items = this.items.filter(it => it.id !== beltJig.id);
+                  idx.remove(beltJig.id);
                 } else if (inConv?.hasLineJigLoop) {
                   // Jig trống đã trôi/mất khỏi vùng nạp -> quay về chờ Jig trống kế tiếp (không đặt SP trần lên vòng kín Jig!)
                   op.claimedBeltJigId = null;
@@ -6702,8 +7564,7 @@ export class FactorySimEngine {
                 }
                 op.claimedBeltJigId = null;
               }
-              item.location = 'flow';
-              item.nodeId = inConv.part.id;
+              idx.relocate(item, 'flow', inConv.part.id, item.benchId);
               item.distM = finalDist;
               item.worldOverride = null;
               this.pushItemOnManualConveyor(item, inConv);
@@ -6756,9 +7617,11 @@ export class FactorySimEngine {
 
           // Priority 1: Unload ANY finished matching offline machine (DONE_WAIT_UNLOAD) in the SAME line scope!
           const opLvId = op.part.levelId || 'lv-1';
+          const scopedTs = getScopedTestStations(opLvId, op.simLineKey);
           let doneTs = null;
           let doneDist = Infinity;
-          for (const candTs of this.testStations.values()) {
+          for (let ti = 0; ti < scopedTs.length; ti++) {
+            const candTs = scopedTs[ti];
             if (!opMatchesOfflineTs(candTs) || candTs.state !== 'DONE_WAIT_UNLOAD') continue;
             if (!this._canOpAccessLineTarget(op.simLineKey, candTs.simLineKey, candTs.centerWorld.x, candTs.centerWorld.z, opLvId)) continue;
             if (op.streamKey && candTs.streamKey && op.streamKey !== candTs.streamKey && candTs.linkedOpId !== op.part.id) continue;
@@ -6778,7 +7641,8 @@ export class FactorySimEngine {
           if (!op.rule || !op.rule.matched) continue;
           let freeTs = null;
           let freeDist = Infinity;
-          for (const candTs of this.testStations.values()) {
+          for (let ti = 0; ti < scopedTs.length; ti++) {
+            const candTs = scopedTs[ti];
             if (!opMatchesOfflineTs(candTs) || candTs.state !== 'IDLE' || candTs.isDown) continue;
             if (!this._canOpAccessLineTarget(op.simLineKey, candTs.simLineKey, candTs.centerWorld.x, candTs.centerWorld.z, opLvId)) continue;
             if (op.streamKey && candTs.streamKey && op.streamKey !== candTs.streamKey && candTs.linkedOpId !== op.part.id) continue;
@@ -6789,15 +7653,19 @@ export class FactorySimEngine {
             const nextLifterNode = (convNode?.nextPartId && this.nodes.has(convNode.nextPartId))
               ? (() => { const n = this.nodes.get(convNode.nextPartId); return (n && n.isLifter && n.lifterMode === 'down') ? n : null; })()
               : null;
-            const findBeltCand = () => convNode ? this.items.find(it => {
-              if (it.location !== 'flow' || it.kind !== 'product' || it.onBeltHoldOpId) return false;
-              if (op.processedIds.has(it.id)) return false;
-              if (!itemMatchesOpStream(it, op)) return false;
-              if (!this._matchesRuleInput(op.rule, it.stage)) return false;
-              if (nextLifterNode && it.nodeId === nextLifterNode.part.id && it.onJig && it.waiting) return true;
-              if (it.nodeId !== op.targetConveyorId) return false;
-              return Math.abs(it.distM - op.pickDistM) <= 0.95 || ((it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35) && Math.abs(it.distM - op.pickDistM) <= 1.75);
-            }) : null;
+            const findBeltCand = () => convNode ? idx.findInFlowPair(
+              op.targetConveyorId,
+              nextLifterNode ? nextLifterNode.part.id : null,
+              it => {
+                if (it.kind !== 'product' || it.onBeltHoldOpId) return false;
+                if (op.processedIds.has(it.id)) return false;
+                if (!itemMatchesOpStream(it, op)) return false;
+                if (!this._matchesRuleInput(op.rule, it.stage)) return false;
+                if (nextLifterNode && it.nodeId === nextLifterNode.part.id && it.onJig && it.waiting) return true;
+                if (it.nodeId !== op.targetConveyorId) return false;
+                return Math.abs(it.distM - op.pickDistM) <= 0.95 || ((it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35) && Math.abs(it.distM - op.pickDistM) <= 1.75);
+              }
+            ) : null;
             const findBenchCand = () => findBenchCandidateFor(op, it => this._matchesRuleInput(op.rule, it.stage));
             const candidate = op.primaryWorkspace === 'bench'
               ? (findBenchCand() || findBeltCand())
@@ -6825,8 +7693,7 @@ export class FactorySimEngine {
                   parkDistM: (!onAdjLifter && convNode.hasLineJigLoop && !op.isAutoLifterUnloader) ? parkD : null
                 });
               }
-              candidate.location = 'op';
-              candidate.benchId = null;
+              idx.relocate(candidate, 'op', candidate.nodeId, null);
               candidate.waiting = false;
               candidate.worldOverride = { ...pickPt };
               op.heldItemId = candidate.id;
@@ -6841,7 +7708,7 @@ export class FactorySimEngine {
         } else if (op.state === 'TEST_BELT_PICK') {
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item || !activeTs) {
             if (activeTs && activeTs.claimedByOpId === op.part.id) { activeTs.state = 'IDLE'; activeTs.claimedByOpId = null; }
             op.activeTestStationId = null; op.heldItemId = null; op.state = 'IDLE'; continue;
@@ -6861,7 +7728,7 @@ export class FactorySimEngine {
         } else if (op.state === 'TEST_LOAD_PLACE') {
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item || !activeTs) {
             if (activeTs && activeTs.claimedByOpId === op.part.id) { activeTs.state = 'IDLE'; activeTs.claimedByOpId = null; }
             op.activeTestStationId = null; op.heldItemId = null; op.state = 'IDLE'; continue;
@@ -6888,7 +7755,7 @@ export class FactorySimEngine {
         } else if (op.state === 'TEST_HANDLING') {
           op.timer -= dt;
           op.workTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item || !activeTs) {
             if (activeTs && activeTs.claimedByOpId === op.part.id) { activeTs.state = 'IDLE'; activeTs.claimedByOpId = null; }
             op.activeTestStationId = null; op.heldItemId = null; op.state = 'IDLE'; continue;
@@ -6900,7 +7767,7 @@ export class FactorySimEngine {
               Math.max(0.2, Number(activeTs.part?.testTimeSec ?? activeTs.part?.cycleTimeSec ?? activeTs.rawTestTimeSec ?? 6.0)),
               liveTsEff
             );
-            item.location = 'test_machine';
+            idx.relocate(item, 'test_machine', item.nodeId, item.benchId);
             activeTs.itemId = item.id;
             activeTs.state = 'TESTING';
             activeTs.testingStartedAt = this.simTime;
@@ -6915,7 +7782,7 @@ export class FactorySimEngine {
         } else if (op.state === 'TEST_UNLOAD_PICK') {
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const item = activeTs?.itemId ? this.items.find(it => it.id === activeTs.itemId) : null;
+          const item = activeTs?.itemId ? idx.get(activeTs.itemId) : null;
           if (!item || !activeTs) {
             if (activeTs) { activeTs.state = 'IDLE'; activeTs.itemId = null; activeTs.claimedByOpId = null; }
             op.activeTestStationId = null; op.state = 'IDLE'; continue;
@@ -6929,7 +7796,7 @@ export class FactorySimEngine {
             z: slot.z + (handPos.z - slot.z) * t
           };
           if (op.timer <= 0) {
-            item.location = 'op';
+            idx.relocate(item, 'op', item.nodeId, item.benchId);
             op.heldItemId = item.id;
             activeTs.itemId = null;
             activeTs.state = 'IDLE';
@@ -6945,7 +7812,7 @@ export class FactorySimEngine {
               this._moveOpThen(op, smartTestDrop.standPos || placePt, 0.72, 'TEST_WAIT_PLACE', 0, placePt);
             } else if (smartTestDrop?.kind === 'bench' && this.workbenches.has(smartTestDrop.benchId)) {
               const destBench = this.workbenches.get(smartTestDrop.benchId);
-              const bPt = destBench.getHandoffSlotWorld(smartTestDrop.towardPos || op.handoffTowardPos, this.items);
+              const bPt = destBench.getHandoffSlotWorld(smartTestDrop.towardPos || op.handoffTowardPos, idx.getBenchById(destBench.part.id));
               op.activeBenchPlacePt = bPt;
               op.activeDropBenchId = destBench.part.id;
               this._moveOpThen(op, bPt, 0.72, 'TEST_RETURN_BENCH', placeT, bPt);
@@ -6959,7 +7826,7 @@ export class FactorySimEngine {
               op.activeDropDistM = dropDist;
               this._moveOpThen(op, placePt, 0.72, 'TEST_WAIT_PLACE', 0, placePt);
             } else {
-              this.items = this.items.filter(x => x.id !== item.id);
+              idx.remove(item.id);
               if (normalizeLabelKey(item.stage) !== 'NG') {
                 this.completed += 1;
                 this._bumpLineStat(op.simLineKey || item.simLineKey, 'outputTotal', 1);
@@ -6970,7 +7837,7 @@ export class FactorySimEngine {
             }
           }
         } else if (op.state === 'TEST_RETURN_BENCH') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           const destBench = this.workbenches.get(op.activeDropBenchId || op.handoffBenchId || op.benchId) || wb;
           if (!item || !destBench) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           op.timer -= dt;
@@ -6984,8 +7851,7 @@ export class FactorySimEngine {
             z: start.z + (placePt.z - start.z) * t
           };
           if (op.timer <= 0) {
-            item.location = 'bench';
-            item.benchId = destBench.part.id;
+            idx.relocate(item, 'bench', item.nodeId, destBench.part.id);
             item.worldOverride = { ...placePt };
             op.activeBenchPlacePt = null;
             op.processedIds.add(item.id);
@@ -6995,27 +7861,28 @@ export class FactorySimEngine {
             op.state = 'IDLE';
           }
         } else if (op.state === 'TEST_WAIT_PLACE') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           const dropConv = this.nodes.get(op.activeDropConvId || op.targetConveyorId) || convNode;
           const dropDist = op.activeDropDistM ?? op.placeDistM;
           if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           if (dropConv.hasLineJigLoop) {
-            let availJig = op.claimedBeltJigId
-              ? this.items.find(it => it.id === op.claimedBeltJigId && it.location === 'flow' && it.nodeId === dropConv.part.id)
+            const candClaimed = op.claimedBeltJigId ? idx.get(op.claimedBeltJigId) : null;
+            let availJig = (candClaimed && candClaimed.location === 'flow' && candClaimed.nodeId === dropConv.part.id)
+              ? candClaimed
               : null;
             if (!availJig) {
               // Ưu tiên lấy đúng chiếc Jig trống đang đỗ chờ riêng cho OP Test này!
-              const parkedJigs = this.items.filter(it =>
-                it.location === 'flow' &&
-                it.kind === 'jig' &&
-                it.nodeId === dropConv.part.id &&
-                it.parkForOpId === op.part.id &&
-                (!it.reservedByOpId || it.reservedByOpId === op.part.id) &&
-                Math.abs(it.distM - dropDist) <= 1.65
-              );
-              parkedJigs.sort((a, b) => b.distM - a.distM); // Ưu tiên chiếc đỗ phía trước nhất
-              availJig = parkedJigs[0] || this._findEmptyLoopJigNear(dropConv, dropDist, 1.35);
+              const flowOnDrop = idx.getFlow(dropConv.part.id);
+              let bestParked = null;
+              for (let fi = 0; fi < flowOnDrop.length; fi++) {
+                const it = flowOnDrop[fi];
+                if (it.kind !== 'jig' || it.parkForOpId !== op.part.id) continue;
+                if (it.reservedByOpId && it.reservedByOpId !== op.part.id) continue;
+                if (Math.abs(it.distM - dropDist) > 1.65) continue;
+                if (!bestParked || it.distM > bestParked.distM) bestParked = it;
+              }
+              availJig = bestParked || this._findEmptyLoopJigNear(dropConv, dropDist, 1.35);
             }
             if (availJig) {
               availJig.reservedByOpId = op.part.id;
@@ -7039,7 +7906,7 @@ export class FactorySimEngine {
             }
           }
         } else if (op.state === 'TEST_RETURN_PLACE') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           const dropConv = this.nodes.get(op.activeDropConvId || op.targetConveyorId) || convNode;
           const dropDist = op.activeDropDistM ?? op.placeDistM;
           if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
@@ -7052,8 +7919,9 @@ export class FactorySimEngine {
           op.pickPlaceTimeSec += dt;
           const t = 1 - Math.max(0, op.timer / placeT);
           const start = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
-          const liveTestJig = op.claimedBeltJigId
-            ? this.items.find(it => it.id === op.claimedBeltJigId && it.location === 'flow' && it.nodeId === dropConv.part.id)
+          const candTestJig = op.claimedBeltJigId ? idx.get(op.claimedBeltJigId) : null;
+          const liveTestJig = (candTestJig && candTestJig.location === 'flow' && candTestJig.nodeId === dropConv.part.id)
+            ? candTestJig
             : null;
           const placePt = this._sampleSpline(dropConv.worldPts, dropConv.cum, liveTestJig ? liveTestJig.distM : dropDist);
           item.worldOverride = {
@@ -7064,18 +7932,19 @@ export class FactorySimEngine {
           if (op.timer <= 0) {
             let finalDropDist = dropDist;
             if (op.claimedBeltJigId) {
-              const beltJig = this.items.find(it =>
-                it.id === op.claimedBeltJigId &&
-                it.location === 'flow' &&
-                it.nodeId === dropConv.part.id &&
-                Math.abs(it.distM - dropDist) <= 1.65
-              );
+              const candBj = idx.get(op.claimedBeltJigId);
+              const beltJig = (
+                candBj &&
+                candBj.location === 'flow' &&
+                candBj.nodeId === dropConv.part.id &&
+                Math.abs(candBj.distM - dropDist) <= 1.65
+              ) ? candBj : null;
               if (beltJig) {
                 finalDropDist = beltJig.distM;
-                item.onJig = true;
+                idx.setOnJig(item, true);
                 item.jigType = beltJig.jigType || dropConv.lineJigType || 'JIG_TEST_FIXTURE_01';
                 item.loopGroupId = beltJig.loopGroupId || dropConv.lineJigGroupId || null;
-                this.items = this.items.filter(it => it.id !== beltJig.id);
+                idx.remove(beltJig.id);
               } else if (dropConv.hasLineJigLoop) {
                 op.claimedBeltJigId = null;
                 op.state = 'TEST_WAIT_PLACE';
@@ -7083,8 +7952,7 @@ export class FactorySimEngine {
               }
               op.claimedBeltJigId = null;
             }
-            item.location = 'flow';
-            item.nodeId = dropConv.part.id;
+            idx.relocate(item, 'flow', dropConv.part.id, item.benchId);
             item.distM = finalDropDist;
             item.processedOnNode = null;
             item.worldOverride = null;
@@ -7105,7 +7973,7 @@ export class FactorySimEngine {
         const hasAnyOutSlot = Boolean(op.hadInitialOutputContainers) || (op.outputContainerIds?.length || 0) > 0 || Boolean(outCnt);
         const opFinalKeys = op.finalStageKeys?.size ? op.finalStageKeys : new Set([normalizeLabelKey(this.finalStage)]);
         const isFinalStage = (stg) => opFinalKeys.has(normalizeLabelKey(stg));
-        const hasDedicatedTestOpOnLine = this.operators.some(o => o.role === 'test' && (o.streamKey || o.simLineKey || '') === (op.streamKey || op.simLineKey || ''));
+        const hasDedicatedTestOpOnLine = hasTestOpByStream.has(op.streamKey || op.simLineKey || '');
         const opAcceptsNg = normalizeLabelKey(op.part.stationCode) === 'NG' ||
           (op.rule?.matched && this._matchesRuleInput(op.rule, 'NG'));
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
@@ -7146,20 +8014,24 @@ export class FactorySimEngine {
             const nextLifterNode = (convNode.nextPartId && this.nodes.has(convNode.nextPartId))
               ? (() => { const n = this.nodes.get(convNode.nextPartId); return (n && n.isLifter && n.lifterMode === 'down') ? n : null; })()
               : null;
-            const candidates = this.items.filter(it => {
-              if (it.location !== 'flow' || it.kind !== 'product' || it.onBeltHoldOpId) return false;
-              if (!itemMatchesOpStream(it, op)) return false;
-              const onMain = it.nodeId === op.targetConveyorId;
-              const onAdjLifter = Boolean(nextLifterNode && it.nodeId === nextLifterNode.part.id);
-              if (!onMain && !onAdjLifter) return false;
-              const isNgItem = normalizeLabelKey(it.stage) === 'NG';
-              // TUYỆT ĐỐI không cho OP Output (OK) bốc nhầm sản phẩm lỗi NG vào thùng thành phẩm!
-              if (isNgItem && !opAcceptsNg) return false;
-              if (!isNgItem && normalizeLabelKey(op.part.stationCode) === 'NG') return false;
-              if (onAdjLifter) return true;
-              const isStopped = Boolean(it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35);
-              return Math.abs(it.distM - op.pickDistM) <= 0.95 || (isStopped && Math.abs(it.distM - op.pickDistM) <= 1.90) || (convNode.beltStopped && it.distM >= convNode.lengthM - 0.32);
-            });
+            const candidates = idx.filterInFlowPair(
+              op.targetConveyorId,
+              nextLifterNode ? nextLifterNode.part.id : null,
+              it => {
+                if (it.kind !== 'product' || it.onBeltHoldOpId) return false;
+                if (!itemMatchesOpStream(it, op)) return false;
+                const onMain = it.nodeId === op.targetConveyorId;
+                const onAdjLifter = Boolean(nextLifterNode && it.nodeId === nextLifterNode.part.id);
+                if (!onMain && !onAdjLifter) return false;
+                const isNgItem = normalizeLabelKey(it.stage) === 'NG';
+                // TUYỆT ĐỐI không cho OP Output (OK) bốc nhầm sản phẩm lỗi NG vào thùng thành phẩm!
+                if (isNgItem && !opAcceptsNg) return false;
+                if (!isNgItem && normalizeLabelKey(op.part.stationCode) === 'NG') return false;
+                if (onAdjLifter) return true;
+                const isStopped = Boolean(it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35);
+                return Math.abs(it.distM - op.pickDistM) <= 0.95 || (isStopped && Math.abs(it.distM - op.pickDistM) <= 1.90) || (convNode.beltStopped && it.distM >= convNode.lengthM - 0.32);
+              }
+            );
             const ruleMatch = op.rule?.matched ? candidates.find(it => this._matchesRuleInput(op.rule, it.stage)) : null;
             const finalFirst = candidates.find(it => isFinalStage(it.stage));
             // Nếu sản phẩm không phải NG bị trôi quá trạm và kẹt ngay cảm biến cuối hoặc trên Lifter Down -> OP Output gỡ kẹt để chuyền không deadlock;
@@ -7198,8 +8070,7 @@ export class FactorySimEngine {
             }
             op.activeOutputContainerId = activeOutCnt ? activeOutCnt.part.id : null;
             if (activeOutCnt) op.containerId = activeOutCnt.part.id;
-            chosen.location = 'op';
-            chosen.benchId = null;
+            idx.relocate(chosen, 'op', chosen.nodeId, null);
             chosen.waiting = false;
             chosen.worldOverride = { ...pickPt };
             op.heldItemId = chosen.id;
@@ -7210,7 +8081,7 @@ export class FactorySimEngine {
         } else if (op.state === 'OUT_PICK') {
           op.timer -= dt;
           op.pickPlaceTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           const t = 1 - Math.max(0, op.timer / pickT);
           const pickPt = op.pickOriginWorld || (convNode ? this._sampleSpline(convNode.worldPts, convNode.cum, op.pickOriginDistM ?? op.pickDistM) : op.curPos);
@@ -7226,7 +8097,7 @@ export class FactorySimEngine {
         } else if (op.state === 'OUT_WORK') {
           op.timer -= dt;
           op.workTimeSec += dt;
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           item.worldOverride = { x: strictWorkPos.x, y: strictWorkPos.y + 0.03, z: strictWorkPos.z };
           if (op.timer <= 0) {
@@ -7243,7 +8114,7 @@ export class FactorySimEngine {
             this._moveOpThen(op, dest, 0.72, 'OUT_PLACE', placeT, dest);
           }
         } else if (op.state === 'OUT_WAIT_CNT') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           const avail = pickAvailableOutputContainer(op);
@@ -7254,7 +8125,7 @@ export class FactorySimEngine {
             this._moveOpThen(op, dest, 0.72, 'OUT_PLACE', placeT, dest);
           }
         } else if (op.state === 'OUT_PLACE') {
-          const item = this.items.find(it => it.id === op.heldItemId);
+          const item = idx.get(op.heldItemId);
           if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
           let targetPack = (op.activeOutputContainerId && this.containers.get(op.activeOutputContainerId)) || activeOutCnt;
           if (hasAnyOutSlot && (!targetPack || this._isContainerUnavailable(targetPack) || targetPack.storedCount >= targetPack.capacity || this._isAncestorFull(targetPack))) {
@@ -7301,7 +8172,7 @@ export class FactorySimEngine {
               item.bypassFlagged = true;
               this.bypassedCount += 1;
             }
-            this.items = this.items.filter(it => it.id !== item.id);
+            idx.remove(item.id);
             if (!opAcceptsNg) {
               this.completed += 1;
               this._bumpLineStat(op.simLineKey || item.simLineKey, 'outputTotal', 1);
@@ -7343,16 +8214,20 @@ export class FactorySimEngine {
           const nextLifterNode = (convNode.nextPartId && this.nodes.has(convNode.nextPartId))
             ? (() => { const n = this.nodes.get(convNode.nextPartId); return (n && n.isLifter && n.lifterMode === 'down') ? n : null; })()
             : null;
-          return this.items.find(it => {
-            if (it.location !== 'flow' || it.kind !== 'product' || it.onBeltHoldOpId) return false;
-            if (!itemMatchesOpStream(it, op)) return false;
-            if (op.processedIds.has(it.id)) return false;
-            if (!this._matchesRuleInput(op.rule, it.stage)) return false;
-            if (nextLifterNode && it.nodeId === nextLifterNode.part.id && it.onJig && it.waiting) return true;
-            if (it.nodeId !== op.targetConveyorId) return false;
-            const isStopped = Boolean(it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35);
-            return Math.abs(it.distM - op.pickDistM) <= 0.78 || (isStopped && Math.abs(it.distM - op.pickDistM) <= 1.75);
-          }) || null;
+          return idx.findInFlowPair(
+            op.targetConveyorId,
+            nextLifterNode ? nextLifterNode.part.id : null,
+            it => {
+              if (it.kind !== 'product' || it.onBeltHoldOpId) return false;
+              if (!itemMatchesOpStream(it, op)) return false;
+              if (op.processedIds.has(it.id)) return false;
+              if (!this._matchesRuleInput(op.rule, it.stage)) return false;
+              if (nextLifterNode && it.nodeId === nextLifterNode.part.id && it.onJig && it.waiting) return true;
+              if (it.nodeId !== op.targetConveyorId) return false;
+              const isStopped = Boolean(it.waiting || convNode.beltStopped || it.stoppedByRailId || it.distM >= convNode.lengthM - 0.35);
+              return Math.abs(it.distM - op.pickDistM) <= 0.78 || (isStopped && Math.abs(it.distM - op.pickDistM) <= 1.75);
+            }
+          ) || null;
         };
 
         const findBenchStationCand = () => findBenchCandidateFor(op, it => this._matchesRuleInput(op.rule, it.stage));
@@ -7375,7 +8250,7 @@ export class FactorySimEngine {
               op.heldItemId = candidate.id;
               this._moveOpThen(op, beltPt, 0.72, 'WORKING_ON_BELT', sampleOpCt(), beltPt);
             } else {
-              candidate.location = 'op';
+              idx.relocate(candidate, 'op', candidate.nodeId, candidate.benchId);
               candidate.waiting = false;
               candidate.worldOverride = { ...beltPt };
               op.heldItemId = candidate.id;
@@ -7384,8 +8259,7 @@ export class FactorySimEngine {
           } else {
             const pickPt = { ...(candidate.worldOverride || wb?.slotWorld || op.curPos) };
             op.pickOriginWorld = pickPt;
-            candidate.location = 'op';
-            candidate.benchId = null;
+            idx.relocate(candidate, 'op', candidate.nodeId, null);
             candidate.waiting = false;
             candidate.worldOverride = { ...pickPt };
             op.heldItemId = candidate.id;
@@ -7399,7 +8273,7 @@ export class FactorySimEngine {
           activeInCnt &&
           activeInCnt.role === 'input' &&
           activeInCnt.storedCount > 0 &&
-          this.items.length < 220
+          idx.liveCount < Math.max(220, this.nodes.size * 4)
         ) {
           // First bench OP with a linked raw-material tray can pull A0 directly onto their workbench!
           activeInCnt.storedCount = Math.max(0, activeInCnt.storedCount - 1);
@@ -7425,7 +8299,7 @@ export class FactorySimEngine {
             waiting: false,
             worldOverride: { x: inPos.x, y: inPos.y + 0.04, z: inPos.z }
           };
-          this.items.push(rawItem);
+          idx.add(rawItem);
           this.spawned += 1;
           this.inputTotal += 1;
           this._bumpLineStat(op.simLineKey, 'inputTotal', 1);
@@ -7438,7 +8312,7 @@ export class FactorySimEngine {
       } else if (op.state === 'WORKING_ON_BELT') {
         op.timer -= dt;
         op.workTimeSec += dt;
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item || !convNode || item.location !== 'flow') { op.state = 'IDLE'; op.heldItemId = null; continue; }
         item.worldOverride = null;
 
@@ -7460,16 +8334,16 @@ export class FactorySimEngine {
             const lgId = item.loopGroupId || convNode?.lineJigGroupId || null;
             const srcNd = this.nodes.get(item.nodeId) || convNode;
             const liftPt = this._sampleSpline(srcNd.worldPts, srcNd.cum, item.distM);
-            this.items.push({
+            idx.add({
               id: `jig-${this._itemSeq++}`, kind: 'jig', jigType: jType, loopGroupId: lgId, location: 'flow',
               nodeId: srcNd.part.id, distM: item.distM, stage: 'JIG',
               simLineKey: srcNd.simLineKey || item.simLineKey || '',
               holdRemaining: 0, processedOnNode: null, waiting: false, exitingToReturn: true, worldOverride: null
             });
-            item.onJig = false;
+            idx.setOnJig(item, false);
             item.jigType = null;
             item.loopGroupId = null;
-            item.location = 'op';
+            idx.relocate(item, 'op', item.nodeId, item.benchId);
             item.waiting = false;
             item.worldOverride = { x: liftPt.x, y: liftPt.y + 0.04, z: liftPt.z };
             op.liftOriginPt = { ...liftPt };
@@ -7482,7 +8356,7 @@ export class FactorySimEngine {
             if (jigDropPlan && jigDropPlan.kind !== 'keep_on_conv') {
               const jType = item.jigType || convNode?.lineJigType || 'JIG_CARRIER_01';
               const lgId = item.loopGroupId || convNode?.lineJigGroupId || null;
-              item.onJig = false;
+              idx.setOnJig(item, false);
               item.jigType = null;
               item.loopGroupId = null;
               const startPt = this._sampleSpline(convNode.worldPts, convNode.cum, item.distM);
@@ -7494,7 +8368,7 @@ export class FactorySimEngine {
                 holdRemaining: 0, processedOnNode: null, waiting: false, exitingToReturn: true,
                 worldOverride: { x: startPt.x, y: startPt.y, z: startPt.z }
               };
-              this.items.push(jigToken);
+              idx.add(jigToken);
               op.heldItemId = jigToken.id;
               op.jigStartPt = startPt;
               op.activeJigDropPlan = jigDropPlan;
@@ -7510,7 +8384,7 @@ export class FactorySimEngine {
       } else if (op.state === 'STN_PICK_JIG') {
         op.timer -= dt;
         op.pickPlaceTimeSec += dt;
-        const jigToken = this.items.find(it => it.id === op.heldItemId);
+        const jigToken = idx.get(op.heldItemId);
         if (!jigToken) { op.state = 'IDLE'; op.heldItemId = null; op.activeJigDropPlan = null; continue; }
         const t = 1 - Math.max(0, op.timer / pickT);
         const start = op.jigStartPt || op.curPos;
@@ -7529,7 +8403,7 @@ export class FactorySimEngine {
             destPt = this._sampleSpline(jPlan.node.worldPts, jPlan.node.cum, jPlan.dropDistM ?? op.returnDropDistM ?? 0.12);
             walkPt = jPlan.standPos || destPt;
           } else if (jPlan?.kind === 'bench' && jPlan.bench) {
-            destPt = jPlan.bench.getHandoffSlotWorld(jPlan.towardPos, this.items);
+            destPt = jPlan.bench.getHandoffSlotWorld(jPlan.towardPos, idx.getBenchById(jPlan.bench.part.id));
             jPlan.placePt = destPt;
             walkPt = destPt;
           } else if (jPlan?.kind === 'container' && jPlan.container) {
@@ -7537,7 +8411,7 @@ export class FactorySimEngine {
             walkPt = destPt;
           }
           if (!destPt) {
-            this.items = this.items.filter(x => x.id !== jigToken.id);
+            idx.remove(jigToken.id);
             op.heldItemId = null;
             op.activeJigDropPlan = null;
             op.state = 'IDLE';
@@ -7546,7 +8420,7 @@ export class FactorySimEngine {
           this._moveOpThen(op, walkPt, 0.72, 'STN_PLACE_JIG', placeT, destPt);
         }
       } else if (op.state === 'STN_PLACE_JIG') {
-        const jigToken = this.items.find(it => it.id === op.heldItemId);
+        const jigToken = idx.get(op.heldItemId);
         if (!jigToken) { op.state = 'IDLE'; op.heldItemId = null; op.activeJigDropPlan = null; continue; }
         const jPlan = op.activeJigDropPlan || this._resolveSmartJigDropPlan(op, convNode, retNode, jigCnt);
         op.timer -= dt;
@@ -7567,14 +8441,11 @@ export class FactorySimEngine {
         };
         if (op.timer <= 0) {
           if (dropNode) {
-            jigToken.location = 'flow';
-            jigToken.nodeId = dropNode.part.id;
+            idx.relocate(jigToken, 'flow', dropNode.part.id, jigToken.benchId);
             jigToken.distM = dropD;
             jigToken.worldOverride = null;
           } else if (jPlan?.kind === 'bench' && jPlan.bench) {
-            jigToken.location = 'bench';
-            jigToken.benchId = jPlan.bench.part.id;
-            jigToken.nodeId = null;
+            idx.relocate(jigToken, 'bench', null, jPlan.bench.part.id);
             jigToken.worldOverride = { ...dest };
           } else if (jPlan?.kind === 'container' && jPlan.container && jPlan.container.storedCount < jPlan.container.capacity) {
             const jc = jPlan.container;
@@ -7583,7 +8454,7 @@ export class FactorySimEngine {
               ? `Đầy Jig (${jc.capacity}/${jc.capacity})`
               : `Thu hồi Jig (${jc.storedCount}/${jc.capacity})`;
             this._refreshAncestorContainerStatus(jc);
-            this.items = this.items.filter(x => x.id !== jigToken.id);
+            idx.remove(jigToken.id);
           } else {
             // Khay thu hồi Jig đang đầy -> giữ Jig trên tay chờ khay trống (không xóa mất Jig!)
             op.timer = 0.25;
@@ -7599,7 +8470,7 @@ export class FactorySimEngine {
       } else if (op.state === 'STN_PICK_TRANSFER') {
         op.timer -= dt;
         op.pickPlaceTimeSec += dt;
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         const t = 1 - Math.max(0, op.timer / pickT);
         const start = op.liftOriginPt || op.curPos;
@@ -7615,21 +8486,22 @@ export class FactorySimEngine {
             const dropPt = this._sampleSpline(tc.worldPts, tc.cum, op.transferTarget.dropDistM);
             this._moveOpThen(op, op.transferTarget.standPos, 0, 'STN_WAIT_TRANSFER', 0, dropPt);
           } else {
-            this.items = this.items.filter(x => x.id !== item.id);
+            idx.remove(item.id);
             op.heldItemId = null;
             op.state = 'IDLE';
           }
         }
       } else if (op.state === 'STN_WAIT_TRANSFER') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         const dropConv = op.transferTarget ? this.nodes.get(op.transferTarget.conveyorId) : null;
         if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         const dropD = op.transferTarget.dropDistM;
         item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
         if (dropConv.hasLineJigLoop) {
           // Chặng 2 chạy vòng Jig loại 2 -> đợi Jig 2 trống chạy tới, giữ cố định rồi mới đặt sản phẩm lên Jig 2!
-          const availJig2 = op.claimedBeltJigId
-            ? this.items.find(it => it.id === op.claimedBeltJigId && it.location === 'flow' && it.nodeId === dropConv.part.id)
+          const candJ2 = op.claimedBeltJigId ? idx.get(op.claimedBeltJigId) : null;
+          const availJig2 = (candJ2 && candJ2.location === 'flow' && candJ2.nodeId === dropConv.part.id)
+            ? candJ2
             : this._findEmptyLoopJigNear(dropConv, dropD, 0.95);
           if (availJig2) {
             availJig2.reservedByOpId = op.part.id;
@@ -7643,7 +8515,7 @@ export class FactorySimEngine {
           op.timer = placeT;
         }
       } else if (op.state === 'STN_PLACE_TRANSFER') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         const dropConv = op.transferTarget ? this.nodes.get(op.transferTarget.conveyorId) : null;
         if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         const targetDropD = op.activeDropDistM ?? op.transferTarget.dropDistM;
@@ -7665,18 +8537,19 @@ export class FactorySimEngine {
         if (op.timer <= 0) {
           let finalDist = targetDropD;
           if (op.claimedBeltJigId) {
-            const beltJig2 = this.items.find(it =>
-              it.id === op.claimedBeltJigId &&
-              it.location === 'flow' &&
-              it.nodeId === dropConv.part.id &&
-              Math.abs(it.distM - targetDropD) <= 1.10
-            );
+            const candBj2 = idx.get(op.claimedBeltJigId);
+            const beltJig2 = (
+              candBj2 &&
+              candBj2.location === 'flow' &&
+              candBj2.nodeId === dropConv.part.id &&
+              Math.abs(candBj2.distM - targetDropD) <= 1.10
+            ) ? candBj2 : null;
             if (beltJig2) {
               finalDist = beltJig2.distM;
-              item.onJig = true;
+              idx.setOnJig(item, true);
               item.jigType = beltJig2.jigType || dropConv.lineJigType || 'JIG_ASM_TRAY_01';
               item.loopGroupId = beltJig2.loopGroupId || dropConv.lineJigGroupId || null;
-              this.items = this.items.filter(it => it.id !== beltJig2.id);
+              idx.remove(beltJig2.id);
             } else if (dropConv.hasLineJigLoop) {
               op.claimedBeltJigId = null;
               op.state = 'STN_WAIT_TRANSFER';
@@ -7684,8 +8557,7 @@ export class FactorySimEngine {
             }
             op.claimedBeltJigId = null;
           }
-          item.location = 'flow';
-          item.nodeId = dropConv.part.id;
+          idx.relocate(item, 'flow', dropConv.part.id, item.benchId);
           item.distM = finalDist;
           item.processedOnNode = null;
           item.worldOverride = null;
@@ -7698,7 +8570,7 @@ export class FactorySimEngine {
       } else if (op.state === 'STN_PICK') {
         op.timer -= dt;
         op.pickPlaceTimeSec += dt;
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         const t = 1 - Math.max(0, op.timer / pickT);
         const pickPt = op.pickOriginWorld || (convNode ? this._sampleSpline(convNode.worldPts, convNode.cum, op.pickOriginDistM ?? op.pickDistM) : op.curPos);
@@ -7714,7 +8586,7 @@ export class FactorySimEngine {
       } else if (op.state === 'WORKING') {
         op.timer -= dt;
         op.workTimeSec += dt;
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         item.worldOverride = { x: workPos.x, y: workPos.y + 0.03, z: workPos.z };
         if (op.timer <= 0) {
@@ -7738,9 +8610,9 @@ export class FactorySimEngine {
             // Chuyển bàn hướng về công đoạn tiếp theo (tuyệt đối không đặt ngược công đoạn trước!)
             const opStreamKey = op.streamKey || op.simLineKey || '';
             const itemNormStage = normalizeLabelKey(item.stage);
-            const hasDownConsumer = this.operators.some(o =>
+            const streamOps = opsByStream.get(opStreamKey) || [];
+            const hasDownConsumer = streamOps.some(o =>
               o !== op &&
-              (o.streamKey || o.simLineKey || '') === opStreamKey &&
               ((o.rule?.matched && this._matchesRuleInput(o.rule, item.stage)) ||
                (o.role === 'output' && (o.finalStageKeys?.has?.(itemNormStage) || itemNormStage === normalizeLabelKey(o.finalStage || this.finalStage))))
             );
@@ -7752,13 +8624,13 @@ export class FactorySimEngine {
               const destBench = this.workbenches.get(smartDrop?.benchId || op.handoffBenchId || op.benchId) || wb;
               if (destBench) {
                 const toward = smartDrop?.towardPos || op.handoffTowardPos;
-                const bPt = destBench.getHandoffSlotWorld(toward, this.items);
+                const bPt = destBench.getHandoffSlotWorld(toward, idx.getBenchById(destBench.part.id));
                 op.activeDropBenchId = destBench.part.id;
                 op.activeBenchPlacePt = bPt;
                 op.handoffTowardPos = toward;
                 this._moveOpThen(op, bPt, 0.72, 'STN_WAIT_BENCH_PLACE', 0, bPt);
               } else {
-                this.items = this.items.filter(x => x.id !== item.id);
+                idx.remove(item.id);
                 op.processedIds.add(item.id);
                 op.heldItemId = null;
                 op.opDone = (op.opDone || 0) + 1;
@@ -7776,17 +8648,17 @@ export class FactorySimEngine {
           }
         }
       } else if (op.state === 'STN_WAIT_BENCH_PLACE') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         const destBench = this.workbenches.get(op.activeDropBenchId || op.handoffBenchId || op.benchId) || wb;
         if (!item || !destBench) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
         if (countBenchItems(destBench.part.id) < 6) {
-          op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, this.items);
+          op.activeBenchPlacePt = destBench.getHandoffSlotWorld(op.handoffTowardPos, idx.getBenchById(destBench.part.id));
           op.state = 'STN_PLACE_BENCH';
           op.timer = placeT;
         }
       } else if (op.state === 'STN_PLACE_BENCH') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         const destBench = this.workbenches.get(op.activeDropBenchId || op.handoffBenchId || op.benchId) || wb;
         if (!item || !destBench) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         op.timer -= dt;
@@ -7800,8 +8672,7 @@ export class FactorySimEngine {
           z: start.z + (placePt.z - start.z) * t
         };
         if (op.timer <= 0) {
-          item.location = 'bench';
-          item.benchId = destBench.part.id;
+          idx.relocate(item, 'bench', item.nodeId, destBench.part.id);
           item.worldOverride = { ...placePt };
           op.activeBenchPlacePt = null;
           op.processedIds.add(item.id);
@@ -7811,7 +8682,7 @@ export class FactorySimEngine {
           op.state = 'IDLE';
         }
       } else if (op.state === 'STN_PACK_OUT_CNT') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         const stOut = (op.activeOutputContainerId && this.containers.get(op.activeOutputContainerId)) || activeOutCnt || outCnt;
         if (!item || !stOut) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         op.timer -= dt;
@@ -7842,7 +8713,7 @@ export class FactorySimEngine {
             ? `Đầy (${stOut.capacity}/${stOut.capacity}) · Dừng`
             : `Đang xếp (${stOut.storedCount}/${stOut.capacity})`;
           this._refreshAncestorContainerStatus(stOut);
-          this.items = this.items.filter(x => x.id !== item.id);
+          idx.remove(item.id);
           op.processedIds.add(item.id);
           op.heldItemId = null;
           op.activeOutputContainerId = null;
@@ -7855,14 +8726,15 @@ export class FactorySimEngine {
           op.state = 'IDLE';
         }
       } else if (op.state === 'STN_WAIT_PLACE') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item || !convNode) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         item.worldOverride = wb && Math.hypot(op.curPos.x - workPos.x, op.curPos.z - workPos.z) <= 1.15
           ? { x: workPos.x, y: workPos.y + 0.03, z: workPos.z }
           : { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
         if (convNode.hasLineJigLoop) {
-          const availJig = op.claimedBeltJigId
-            ? this.items.find(it => it.id === op.claimedBeltJigId && it.location === 'flow')
+          const candStnJ = op.claimedBeltJigId ? idx.get(op.claimedBeltJigId) : null;
+          const availJig = (candStnJ && candStnJ.location === 'flow')
+            ? candStnJ
             : this._findEmptyLoopJigNear(convNode, op.placeDistM, 0.75);
           if (availJig) {
             availJig.reservedByOpId = op.part.id;
@@ -7875,7 +8747,7 @@ export class FactorySimEngine {
           op.timer = placeT;
         }
       } else if (op.state === 'STN_PLACE') {
-        const item = this.items.find(it => it.id === op.heldItemId);
+        const item = idx.get(op.heldItemId);
         if (!item || !convNode) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         if (!this._canPlaceOnConveyor(convNode, op.placeDistM, op.claimedBeltJigId)) {
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
@@ -7895,18 +8767,19 @@ export class FactorySimEngine {
         if (op.timer <= 0) {
           let finalDist = op.placeDistM;
           if (op.claimedBeltJigId) {
-            const beltJig = this.items.find(it =>
-              it.id === op.claimedBeltJigId &&
-              it.location === 'flow' &&
-              it.nodeId === op.targetConveyorId &&
-              Math.abs(it.distM - op.placeDistM) <= 0.95
-            );
+            const candBj = idx.get(op.claimedBeltJigId);
+            const beltJig = (
+              candBj &&
+              candBj.location === 'flow' &&
+              candBj.nodeId === op.targetConveyorId &&
+              Math.abs(candBj.distM - op.placeDistM) <= 0.95
+            ) ? candBj : null;
             if (beltJig) {
               finalDist = beltJig.distM;
-              item.onJig = true;
+              idx.setOnJig(item, true);
               item.jigType = beltJig.jigType || convNode.lineJigType || 'JIG_ASM_TRAY_01';
               item.loopGroupId = beltJig.loopGroupId || convNode.lineJigGroupId || null;
-              this.items = this.items.filter(it => it.id !== beltJig.id);
+              idx.remove(beltJig.id);
             } else if (convNode.hasLineJigLoop) {
               op.claimedBeltJigId = null;
               op.state = 'STN_WAIT_PLACE';
@@ -7914,8 +8787,7 @@ export class FactorySimEngine {
             }
             op.claimedBeltJigId = null;
           }
-          item.location = 'flow';
-          item.nodeId = op.targetConveyorId;
+          idx.relocate(item, 'flow', op.targetConveyorId, item.benchId);
           item.distM = finalDist;
           item.worldOverride = null;
           this.pushItemOnManualConveyor(item, this.nodes.get(op.targetConveyorId));
@@ -7930,33 +8802,67 @@ export class FactorySimEngine {
     }
     this._applyOperatorVehicleSidestep(dt);
     // Chốt bảo vệ cuối mỗi bước: mọi OP (kể cả khi đang WALK_HOME hoặc né xe) không bao giờ nằm ngập trong thân băng tải
-    for (const op of this.operators) {
+    for (let oi = 0; oi < this.operators.length; oi++) {
+      const op = this.operators[oi];
       if (!op?.curPos) continue;
+      if (op._lastSafeX === op.curPos.x && op._lastSafeZ === op.curPos.z) continue;
       const lvId = op.part?.levelId || 'lv-1';
       const safe = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.homePos.x, op.homePos.z, null, null, lvId, 0);
       op.curPos.x = safe.x;
       op.curPos.z = safe.z;
+      op._lastSafeX = safe.x;
+      op._lastSafeZ = safe.z;
+    }
+    } finally {
+      idx.compact();
+      this._stepItemsIdx = null;
     }
   }
 
   _isOpSidestepPointClear(wx, wz, lvId) {
     const humanPad = 0.28;
-    for (const nd of this.nodes.values()) {
-      if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
-      const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
-      const pts = nd.worldPts || [];
-      for (let i = 0; i < pts.length - 1; i++) {
-        const ax = pts[i].x, az = pts[i].z;
-        const bx = pts[i + 1].x, bz = pts[i + 1].z;
-        const abx = bx - ax, abz = bz - az;
-        const len2 = abx * abx + abz * abz;
-        const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
-        const px = ax + abx * t, pz = az + abz * t;
-        if (Math.hypot(wx - px, wz - pz) < hw) return false;
+    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const nearBlocking = lvGrid
+      ? this._querySpatialCells(lvGrid.blockingCells, wx - 0.90, wx + 0.90, wz - 0.90, wz + 0.90)
+      : null;
+    if (nearBlocking) {
+      for (let ni = 0; ni < nearBlocking.length; ni++) {
+        const nd = nearBlocking[ni];
+        const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+        const pts = nd.worldPts || [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const ax = pts[i].x, az = pts[i].z;
+          const bx = pts[i + 1].x, bz = pts[i + 1].z;
+          const abx = bx - ax, abz = bz - az;
+          const len2 = abx * abx + abz * abz;
+          const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
+          const px = ax + abx * t, pz = az + abz * t;
+          if (Math.hypot(wx - px, wz - pz) < hw) return false;
+        }
+      }
+    } else {
+      for (const nd of this.nodes.values()) {
+        if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+        const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
+        const pts = nd.worldPts || [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const ax = pts[i].x, az = pts[i].z;
+          const bx = pts[i + 1].x, bz = pts[i + 1].z;
+          const abx = bx - ax, abz = bz - az;
+          const len2 = abx * abx + abz * abz;
+          const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - ax) * abx + (wz - az) * abz) / len2)) : 0;
+          const px = ax + abx * t, pz = az + abz * t;
+          if (Math.hypot(wx - px, wz - pz) < hw) return false;
+        }
       }
     }
-    for (const wb of this.workbenches.values()) {
-      if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+    const nearBenches = lvGrid
+      ? this._querySpatialCells(lvGrid.benchCells, wx - 1.60, wx + 1.60, wz - 1.60, wz + 1.60)
+      : null;
+    const iterBenches = nearBenches || Array.from(this.workbenches.values());
+    for (let bi = 0; bi < iterBenches.length; bi++) {
+      const wb = iterBenches[bi];
+      if (!nearBenches && (wb.part.levelId || 'lv-1') !== lvId) continue;
       const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + humanPad;
       const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + humanPad;
       const rot = degToRad(wb.part.rotDeg || 0);
@@ -7967,8 +8873,13 @@ export class FactorySimEngine {
       const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
       if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
     }
-    for (const ts of this.testStations.values()) {
-      if ((ts.part.levelId || 'lv-1') !== lvId) continue;
+    const nearTs = lvGrid?.testStationCells
+      ? this._querySpatialCells(lvGrid.testStationCells, wx - 1.60, wx + 1.60, wz - 1.60, wz + 1.60)
+      : null;
+    const iterTs = nearTs || Array.from(this.testStations.values());
+    for (let ti = 0; ti < iterTs.length; ti++) {
+      const ts = iterTs[ti];
+      if (!nearTs && (ts.part.levelId || 'lv-1') !== lvId) continue;
       const hl = Math.max(0.32, (ts.part.l || 900) * 0.0005) + humanPad;
       const hw = Math.max(0.28, (ts.part.w || 800) * 0.0005) + humanPad;
       const rot = degToRad(ts.part.rotDeg || 0);
@@ -7984,11 +8895,20 @@ export class FactorySimEngine {
 
   _applyOperatorVehicleSidestep(dt) {
     if (!this.agvs?.length || !this.operators?.length || dt <= 0) return;
-    const activeDriveStates = new Set([
-      'DRIVE_TO_PICK', 'DOCK_IN_PICK', 'BACK_OUT_PICK',
-      'DRIVE_TO_STEP', 'BACK_OUT_DROP', 'RETURNING_HOME', 'DRIVE_TO_WAIT_AISLE'
-    ]);
+    if (!this._activeDriveStatesSet) {
+      this._activeDriveStatesSet = new Set([
+        'DRIVE_TO_PICK', 'DOCK_IN_PICK', 'BACK_OUT_PICK',
+        'DRIVE_TO_STEP', 'BACK_OUT_DROP', 'RETURNING_HOME', 'DRIVE_TO_WAIT_AISLE'
+      ]);
+      this._yieldableOpStatesSet = new Set([
+        'IDLE', 'WALK_HOME', 'WALKING',
+        'OUT_WAIT_CNT', 'IN_WAIT_JIG', 'STN_WAIT_PLACE', 'TEST_WAIT_PLACE', 'PACK_WAIT_PALLET'
+      ]);
+    }
+    const activeDriveStates = this._activeDriveStatesSet;
+    const yieldableOpStates = this._yieldableOpStatesSet;
 
+    let opsByLv = null;
     for (const agv of this.agvs) {
       const vPos = agv?.curPosM || agv?.curPos;
       if (!vPos) continue;
@@ -7997,7 +8917,22 @@ export class FactorySimEngine {
         : activeDriveStates.has(agv.flowState);
       if (!isActiveVehicle) continue;
 
+      if (!opsByLv) {
+        opsByLv = new Map();
+        for (let oi = 0; oi < this.operators.length; oi++) {
+          const op = this.operators[oi];
+          if (!op?.curPos || op.isSeated) continue;
+          const olv = op.part?.levelId || 'lv-1';
+          let arr = opsByLv.get(olv);
+          if (!arr) { arr = []; opsByLv.set(olv, arr); }
+          arr.push(op);
+        }
+      }
+
       const agvLv = agv.part?.levelId || 'lv-1';
+      const lvOps = opsByLv.get(agvLv);
+      if (!lvOps || !lvOps.length) continue;
+
       const yaw = Number(agv.yawRad ?? agv.curRotY ?? 0);
       let fx = Math.sin(yaw);
       let fz = Math.cos(yaw);
@@ -8021,13 +8956,8 @@ export class FactorySimEngine {
       const vHalfW = Math.max(0.40, Math.min(agv.part?.l || 1200, agv.part?.w || 900) * 0.0005);
       const clearLatM = vHalfW + 0.56;
 
-      const yieldableOpStates = new Set([
-        'IDLE', 'WALK_HOME', 'WALKING',
-        'OUT_WAIT_CNT', 'IN_WAIT_JIG', 'STN_WAIT_PLACE', 'TEST_WAIT_PLACE', 'PACK_WAIT_PALLET'
-      ]);
-      for (const op of this.operators) {
-        if (!op?.curPos || op.isSeated) continue;
-        if ((op.part?.levelId || 'lv-1') !== agvLv) continue;
+      for (let oi = 0; oi < lvOps.length; oi++) {
+        const op = lvOps[oi];
         if (!yieldableOpStates.has(op.state)) continue;
 
         const rx = op.curPos.x - vPos.x;
@@ -8350,10 +9280,12 @@ export class FactorySimEngine {
     const THREE = this.scene3d.THREE;
     const dynRoutes = [];
     for (const agv of this.agvs) {
-      if (agv.requiresOperator && agv.pusherOpId) {
-        const pushOp = this.operators.find(o => o.part.id === agv.pusherOpId);
-        const opEntry = pushOp ? pGroups?.get(pushOp.part.id) : null;
-        if (opEntry?.group && pushOp) {
+      const pushOp = (agv.requiresOperator && agv.pusherOpId)
+        ? this.operators.find(o => o.part.id === agv.pusherOpId)
+        : null;
+      if (pushOp) {
+        const opEntry = pGroups?.get(pushOp.part.id) || null;
+        if (opEntry?.group) {
           opEntry.group.position.set(pushOp.curPos.x, pushOp.curPos.y, pushOp.curPos.z);
           opEntry.group.rotation.y = agv.yawRad;
         }
@@ -8363,7 +9295,6 @@ export class FactorySimEngine {
       const agvYMm = (agv.curPosM?.z ?? 0) * 1000;
       this.scene3d.reparentPartGroupToLevel?.(agv.part.id, agvLvId, agvXMm, agvYMm);
       if (agv.requiresOperator && agv.pusherOpId) {
-        const pushOp = this.operators.find(o => o.part.id === agv.pusherOpId);
         const pxMm = pushOp ? pushOp.curPos.x * 1000 : agvXMm;
         const pyMm = pushOp ? pushOp.curPos.z * 1000 : agvYMm;
         this.scene3d.reparentPartGroupToLevel?.(agv.pusherOpId, agvLvId, pxMm, pyMm);
@@ -8519,50 +9450,67 @@ export class FactorySimEngine {
     const pGroups = this.scene3d.partGroups;
     if (!pGroups) return;
 
+    if (!this._stoppedRailKeysScratch) this._stoppedRailKeysScratch = new Set();
+    if (!this._inlineBusyNodesScratch) this._inlineBusyNodesScratch = new Set();
+    const stoppedRailKeys = this._stoppedRailKeysScratch;
+    const inlineBusyNodes = this._inlineBusyNodesScratch;
+    stoppedRailKeys.clear();
+    inlineBusyNodes.clear();
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.location !== 'flow' || !it.nodeId) continue;
+      if (it.stoppedByRailId) stoppedRailKeys.add(`${it.nodeId}\0${it.stoppedByRailId}`);
+      if (it.holdRemaining > 0) inlineBusyNodes.add(it.nodeId);
+    }
+
     for (const [partId, entry] of pGroups.entries()) {
       const mNodes = entry.movableNodes || {};
       const sNode = this.nodes.get(partId);
+      const pLvId = entry.part?.levelId || 'lv-1';
+      const levelVisible = dt <= 0 || this._isLevelShownInView(pLvId);
 
       // 1. Roller rotation (ONLY around local axle pivot!) + Belt Pitch Marks scrolling + End Sensor LED
       // QUY TẮC BẮT BUỘC: Băng tải nằm ngoài vạch vàng 5S hoặc thuộc chuyền đang bỏ tích chọn TUYỆT ĐỐI KHÔNG QUAY / KHÔNG CUỘN!
       const beltLineActive = Boolean(sNode && this._isLineActiveInSim(sNode.simLineKey));
       const stoppedBelt = !beltLineActive || Boolean(sNode?.beltStopped || sNode?.sensorTriggered || sNode?.jigBeltPaused);
-      if (mNodes.roller_group && mNodes.roller_group.userData?.localAxlePivot) {
+      if (mNodes.roller_group && mNodes.roller_group.userData?.localAxlePivot && levelVisible) {
         const speedMul = this.running && !stoppedBelt ? (this._getLiveSpeed(sNode) * 8.5) : 0;
         mNodes.roller_group.rotation.z -= dt * speedMul;
       }
       if (mNodes.belt_pitch_marks && sNode) {
-        const pitchM = mNodes.belt_pitch_marks.userData?.pitchM || this._getLivePitch(sNode).pitchM;
-        const halfSpan = mNodes.belt_pitch_marks.userData?.halfSpan ?? Math.max(0.1, sNode.lengthM * 0.5 - 0.05);
         const liveSpd = this._getLiveSpeed(sNode);
         if (this.running && !stoppedBelt && dt > 0) {
           sNode.beltScrollM = (sNode.beltScrollM || 0) + liveSpd * dt;
         }
-        // Làm mờ tự động theo tốc độ hiển thị (speed-adaptive anti-strobe): chạy nhanh không gây rối mắt bởi nét chia ô!
-        const visualSpd = this.running && !stoppedBelt ? liveSpd * Math.max(1, Number(this.speedMul || this.speed || 1)) : 0;
-        const markMat = mNodes.belt_pitch_marks.userData?.markMat;
-        if (markMat && typeof markMat.opacity === 'number') {
-          const baseOp = 0.24;
-          const targetOp = visualSpd <= 0.22
-            ? baseOp
-            : Math.max(0.05, baseOp * (1 - Math.min(1, (visualSpd - 0.22) / 0.65) * 0.82));
-          markMat.opacity = targetOp;
-        }
-        const phase = ((sNode.beltScrollM % pitchM) + pitchM) % pitchM;
-        const marks = mNodes.belt_pitch_marks.children;
-        if (marks.length === 1 && (marks[0].userData?.isMergedPitchMarks || mNodes.belt_pitch_marks.userData?.isMergedPitchMarks)) {
-          const maxSlide = mNodes.belt_pitch_marks.userData?.maxSlideHalfM ?? (pitchM * 0.5);
-          marks[0].position.x = Math.max(-maxSlide, Math.min(maxSlide, phase - pitchM * 0.5));
-          marks[0].visible = true;
-        } else {
-          for (let i = 0; i < marks.length; i++) {
-            const mx = -halfSpan + phase + (i - 1) * pitchM;
-            marks[i].position.x = mx;
-            marks[i].visible = mx >= -halfSpan && mx <= halfSpan;
+        if (levelVisible) {
+          const pitchM = mNodes.belt_pitch_marks.userData?.pitchM || this._getLivePitch(sNode).pitchM;
+          const halfSpan = mNodes.belt_pitch_marks.userData?.halfSpan ?? Math.max(0.1, sNode.lengthM * 0.5 - 0.05);
+          // Làm mờ tự động theo tốc độ hiển thị (speed-adaptive anti-strobe): chạy nhanh không gây rối mắt bởi nét chia ô!
+          const visualSpd = this.running && !stoppedBelt ? liveSpd * Math.max(1, Number(this.speedMul || this.speed || 1)) : 0;
+          const markMat = mNodes.belt_pitch_marks.userData?.markMat;
+          if (markMat && typeof markMat.opacity === 'number') {
+            const baseOp = 0.24;
+            const targetOp = visualSpd <= 0.22
+              ? baseOp
+              : Math.max(0.05, baseOp * (1 - Math.min(1, (visualSpd - 0.22) / 0.65) * 0.82));
+            markMat.opacity = targetOp;
+          }
+          const phase = ((sNode.beltScrollM % pitchM) + pitchM) % pitchM;
+          const marks = mNodes.belt_pitch_marks.children;
+          if (marks.length === 1 && (marks[0].userData?.isMergedPitchMarks || mNodes.belt_pitch_marks.userData?.isMergedPitchMarks)) {
+            const maxSlide = mNodes.belt_pitch_marks.userData?.maxSlideHalfM ?? (pitchM * 0.5);
+            marks[0].position.x = Math.max(-maxSlide, Math.min(maxSlide, phase - pitchM * 0.5));
+            marks[0].visible = true;
+          } else {
+            for (let i = 0; i < marks.length; i++) {
+              const mx = -halfSpan + phase + (i - 1) * pitchM;
+              marks[i].position.x = mx;
+              marks[i].visible = mx >= -halfSpan && mx <= halfSpan;
+            }
           }
         }
       }
-      if (mNodes.end_sensor_led?.material) {
+      if (mNodes.end_sensor_led?.material && levelVisible) {
         const activeOn = sNode ? this._isEndSensorActive(sNode) : true;
         const trig = Boolean(sNode?.sensorTriggered);
         mNodes.end_sensor_led.visible = activeOn;
@@ -8573,7 +9521,7 @@ export class FactorySimEngine {
       }
 
       // 1a. Tháp đèn Andon 3 tầng sống (Xanh = Đang chạy · Vàng nhấp nháy = Dừng/Chờ cảm biến · Đỏ = Báo lỗi MTTR)
-      if (Array.isArray(mNodes.andonNodes) && mNodes.andonNodes.length) {
+      if (levelVisible && Array.isArray(mNodes.andonNodes) && mNodes.andonNodes.length) {
         const pulse = 0.65 + 0.35 * Math.sin(this.simTime * 6.5);
         const tsDown = Boolean(this.testStations.get(partId)?.isDown);
         const isFaultDown = Boolean(sNode?.isDown || tsDown);
@@ -8608,16 +9556,17 @@ export class FactorySimEngine {
       }
 
       // 1b. Sliding Rail Devices LED feedback (Nút START & Cảm biến trượt dọc ray)
-      const railDevs = sNode ? (normalizeAccessories(sNode.part.accessories, sNode.isReturnConveyor).railDevices || []) : [];
+      const railDevs = (levelVisible && sNode) ? (sNode._cachedRailDevices || []) : [];
       if (railDevs.length) {
-        for (const dev of railDevs) {
+        for (let di = 0; di < railDevs.length; di++) {
+          const dev = railDevs[di];
           const led = mNodes[`rail_dev_led_${dev.id}`];
           if (!led?.material) continue;
           const lastPressT = sNode.railState?.pressedAtByDevId?.get(dev.id);
           const recentlyPulsed = Number.isFinite(lastPressT) && (this.simTime - lastPressT) <= 0.85;
           if (dev.kind === 'start_button') {
             const waitingBelt = dev.scope === 'belt' && Boolean(sNode.waitingForStartButton);
-            const holdingJig = dev.scope === 'jig' && this.items.some(it => it.location === 'flow' && it.nodeId === partId && it.stoppedByRailId === dev.id);
+            const holdingJig = dev.scope === 'jig' && stoppedRailKeys.has(`${partId}\0${dev.id}`);
             const col = recentlyPulsed ? '#4ade80' : (waitingBelt || holdingJig ? '#f59e0b' : '#22c55e');
             const emi = recentlyPulsed ? '#22c55e' : (waitingBelt || holdingJig ? '#b45309' : '#15803d');
             led.material.color.set(col);
@@ -8626,7 +9575,7 @@ export class FactorySimEngine {
               led.material.emissiveIntensity = recentlyPulsed ? 1.15 : (waitingBelt || holdingJig ? 0.85 : 0.4);
             }
           } else if (dev.kind === 'stop_sensor') {
-            const triggered = this.items.some(it => it.location === 'flow' && it.nodeId === partId && it.stoppedByRailId === dev.id);
+            const triggered = stoppedRailKeys.has(`${partId}\0${dev.id}`);
             led.material.color.set(triggered ? '#ef4444' : '#f97316');
             led.material.emissive.set(triggered ? '#b91c1c' : '#7c2d12');
           } else {
@@ -8637,14 +9586,14 @@ export class FactorySimEngine {
       }
 
       // 2. Stopper pin lift
-      if (mNodes.stopper_pin) {
+      if (mNodes.stopper_pin && levelVisible) {
         const engaged = Boolean(this.stopperStates.get(partId));
         const base = mNodes.stopper_pin.userData._basePos || { x: 0, y: mNodes.stopper_pin.position.y, z: 0 };
         mNodes.stopper_pin.position.y = base.y + (engaged ? 0.09 : -0.02);
       }
 
       // 3. Lifter platform (STRICTLY bounded in [-0.55, 0.0] => 0.25m..0.80m!)
-      if (mNodes.lifter_platform && sNode?.lifterState) {
+      if (mNodes.lifter_platform && sNode?.lifterState && levelVisible) {
         const base = mNodes.lifter_platform.userData._basePos || { x: 0, y: mNodes.lifter_platform.position.y, z: 0 };
         mNodes.lifter_platform.position.y = base.y + sNode.lifterState.offsetY;
       }
@@ -8656,8 +9605,8 @@ export class FactorySimEngine {
       }
 
       // 4. Test machine door opens/closes when processing (inline OR autonomous TEST_MACHINE cycle)
-      if (mNodes.door_panel) {
-        const inlineBusy = this.items.some(it => it.location === 'flow' && it.nodeId === partId && it.holdRemaining > 0);
+      if (mNodes.door_panel && levelVisible) {
+        const inlineBusy = inlineBusyNodes.has(partId);
         const tsEntry = this.testStations.get(partId);
         const testBusy = Boolean(tsEntry && (tsEntry.state === 'TESTING' || tsEntry.state === 'LOADING'));
         const base = mNodes.door_panel.userData._basePos || { x: 0, y: mNodes.door_panel.position.y, z: 0 };
@@ -8670,14 +9619,16 @@ export class FactorySimEngine {
         if (fanActive && dt > 0 && sNode) {
           sNode._pthFanSpinRad = ((sNode._pthFanSpinRad || 0) + dt * 18.0) % (Math.PI * 2);
         }
-        const spinRad = sNode?._pthFanSpinRad || 0;
-        for (const fObj of mNodes.pthCoolingFans) {
-          if (fObj) fObj.rotation.y = spinRad;
+        if (levelVisible) {
+          const spinRad = sNode?._pthFanSpinRad || 0;
+          for (const fObj of mNodes.pthCoolingFans) {
+            if (fObj) fObj.rotation.y = spinRad;
+          }
         }
       }
 
       // 4c. Semi-Auto Glue Dispenser Y-Sliding Lanes & Single Overhead X-Gantry Nozzle
-      if (mNodes.lane_y1 || mNodes.lane_y2 || mNodes.lane_y_center || mNodes.gantry_x_head) {
+      if (levelVisible && (mNodes.lane_y1 || mNodes.lane_y2 || mNodes.lane_y_center || mNodes.gantry_x_head)) {
         const ts1 = this.testStations.get(partId);
         const ts2 = this.testStations.get(`${partId}::lane2`);
         const lerpVal = dt > 0 ? Math.min(1, dt * 9.0) : 1;
@@ -8709,17 +9660,18 @@ export class FactorySimEngine {
     // 5. Operator walking + sit-to-stand-to-sit chair pose + hip/shoulder articulated stride & reach
     for (const op of this.operators) {
       const entry = pGroups.get(op.part.id);
-      const wb = op.benchId ? this.workbenches.get(op.benchId) : null;
-      const cnt = op.containerId ? this.containers.get(op.containerId) : null;
-      const ts = op.activeTestStationId ? this.testStations.get(op.activeTestStationId) : null;
-      const conv = op.targetConveyorId ? this.nodes.get(op.targetConveyorId) : null;
-
       const isWalking = op.state === 'WALKING' || op.state === 'WALK_HOME';
       const atHomeSeat = Math.hypot(op.curPos.x - op.homePos.x, op.curPos.z - op.homePos.z) <= 0.16;
       const wantSeated = Boolean(op.seatedByDefault && atHomeSeat && !isWalking);
       op.isSeatedNow = wantSeated;
 
       if (!entry) continue;
+      entry.group.position.set(op.curPos.x, op.curPos.y, op.curPos.z);
+      if (dt > 0 && !this._isLevelShownInView(op.part.levelId || 'lv-1')) continue;
+
+      const wb = op.benchId ? this.workbenches.get(op.benchId) : null;
+      const conv = op.targetConveyorId ? this.nodes.get(op.targetConveyorId) : null;
+
       if (entry.seatedPose && entry.standingPose) {
         entry.seatedPose.visible = wantSeated;
         entry.standingPose.visible = !wantSeated;
@@ -8727,9 +9679,6 @@ export class FactorySimEngine {
       const mNodes = (wantSeated && entry.seatedPose && entry.seatedMovables)
         ? entry.seatedMovables
         : (entry.standingMovables && entry.standingPose ? entry.standingMovables : (entry.movableNodes || {}));
-
-      // Sync walking OP position on the floor
-      entry.group.position.set(op.curPos.x, op.curPos.y, op.curPos.z);
 
       let targetWorld = op.faceTarget || null;
       if (!targetWorld) {
@@ -8902,7 +9851,25 @@ export class FactorySimEngine {
     return tex;
   }
 
+  _clearInstancedSimPool() {
+    if (!this._instSimGroups || !this._instSimGroups.size) return;
+    const simGroup = this.scene3d?.simGroup;
+    for (const spRec of this._instSimGroups.values()) {
+      for (const b of spRec.batches.values()) {
+        if (b.instMesh) {
+          spRec.group.remove(b.instMesh);
+          b.instMesh.dispose?.();
+          b.instMesh = null;
+        }
+      }
+      spRec.batches.clear();
+      if (simGroup && spRec.group) simGroup.remove(spRec.group);
+    }
+    this._instSimGroups.clear();
+  }
+
   _clearMatCache() {
+    this._clearInstancedSimPool();
     for (const mat of this._matCache.values()) {
       const mats = Array.isArray(mat) ? mat : [mat];
       for (const m of mats) {
@@ -9022,61 +9989,73 @@ export class FactorySimEngine {
     }
 
     let curVisLvId = 'lv-1';
+    if (!this._visEntryPool) this._visEntryPool = [];
+    const entryPool = this._visEntryPool;
+    let entryCount = 0;
+    const pushVisEntry = (levelId, geo, mat, px, py, pz, rotY, sx = 1, sy = 1, sz = 1, castShadow = true) => {
+      let rec = entryPool[entryCount];
+      if (!rec) {
+        rec = { levelId: 'lv-1', geo: null, mat: null, px: 0, py: 0, pz: 0, rotY: 0, sx: 1, sy: 1, sz: 1, castShadow: true };
+        entryPool[entryCount] = rec;
+      }
+      rec.levelId = levelId;
+      rec.geo = geo;
+      rec.mat = mat;
+      rec.px = px;
+      rec.py = py;
+      rec.pz = pz;
+      rec.rotY = rotY;
+      rec.sx = sx;
+      rec.sy = sy;
+      rec.sz = sz;
+      rec.castShadow = castShadow;
+      entryCount += 1;
+    };
+
     const pushJigVisual = (jType, px, baseY, pz, rotY, isBlocked = false) => {
       const key = this._jigTypeGeos[jType] ? jType : 'JIG_CARRIER_01';
       const jGeo = this._jigTypeGeos[key] || this._jigGeo;
       const jH = jGeo.parameters?.height || 0.030;
       const jMat = isBlocked ? this._blockedMat : (this._jigTypeMats[key] || this._getStageMaterial('JIG'));
-      renderEntries.push({
-        levelId: curVisLvId,
-        geo: jGeo,
-        mat: jMat,
-        pos: { x: px, y: baseY + jH * 0.5, z: pz },
-        rotY,
-        scale: [1, 1, 1]
-      });
+      pushVisEntry(curVisLvId, jGeo, jMat, px, baseY + jH * 0.5, pz, rotY, 1, 1, 1, true);
       const accGeo = this._jigTypeAccentGeos[key];
       const accMat = this._jigTypeAccentMats[key];
       if (accGeo && accMat) {
-        renderEntries.push({
-          levelId: curVisLvId,
-          geo: accGeo,
-          mat: accMat,
-          pos: { x: px, y: baseY + jH + 0.002, z: pz },
-          rotY,
-          scale: [1, 1, 1]
-        });
+        pushVisEntry(curVisLvId, accGeo, accMat, px, baseY + jH + 0.002, pz, rotY, 1, 1, 1, true);
       }
       return jH;
     };
 
     const prodStyle = this.store.productVisualStyle || 'pcb_psu';
     const richPcbComponents = !this.store.ecoMode && (prodStyle === 'pcb_psu' || prodStyle === 'pcb_smt');
+    const camPos = this.scene3d?.camera?.position || null;
     const pushProductVisual = (px, baseY, pz, rotY, stage) => {
       const isBox = prodStyle === 'box_finished';
       const geo = isBox ? this._boxItemGeo : this._itemGeo;
       const bodyH = isBox ? 0.076 : 0.020;
-      renderEntries.push({
-        levelId: curVisLvId,
-        geo,
-        mat: this._getStageMaterial(stage),
-        pos: { x: px, y: baseY + bodyH * 0.5, z: pz },
-        rotY,
-        scale: [1, 1, 1]
-      });
+      pushVisEntry(curVisLvId, geo, this._getStageMaterial(stage), px, baseY + bodyH * 0.5, pz, rotY, 1, 1, 1, true);
       if (!richPcbComponents || isBox) return;
+      if (camPos) {
+        const cdx = px - camPos.x;
+        const cdy = baseY - camPos.y;
+        const cdz = pz - camPos.z;
+        // Ẩn linh kiện SMD 1-2cm khi camera ở xa > 26m (< 0.8 pixel trên màn hình), giữ nguyên khi zoom cận cảnh!
+        if (cdx * cdx + cdy * cdy + cdz * cdz > 676) return;
+      }
       const cosR = Math.cos(-rotY);
       const sinR = Math.sin(-rotY);
       const putSub = (lx, dy, lz, subGeo, subMat) => {
-        renderEntries.push({
-          levelId: curVisLvId,
-          geo: subGeo,
-          mat: subMat,
-          pos: { x: px + lx * cosR - lz * sinR, y: baseY + bodyH + dy, z: pz + lx * sinR + lz * cosR },
+        pushVisEntry(
+          curVisLvId,
+          subGeo,
+          subMat,
+          px + lx * cosR - lz * sinR,
+          baseY + bodyH + dy,
+          pz + lx * sinR + lz * cosR,
           rotY,
-          scale: [1, 1, 1],
-          castShadow: false
-        });
+          1, 1, 1,
+          false
+        );
       };
       if (prodStyle === 'pcb_psu') {
         // Biến áp vàng + Khối tản nhiệt nhôm + 2 Tụ hóa đen (giữ nguyên độ thật kể cả khi xếp hàng chờ cảm biến!)
@@ -9091,8 +10070,8 @@ export class FactorySimEngine {
       }
     };
 
-    const renderEntries = [];
-    for (const it of this.items) {
+    for (let ii = 0; ii < this.items.length; ii++) {
+      const it = this.items[ii];
       curVisLvId = this._resolveItemLevelId(it);
       if (!this._isLevelShownInView(curVisLvId)) continue;
       let px = 0, py = 0, pz = 0, rotY = 0;
@@ -9121,7 +10100,9 @@ export class FactorySimEngine {
       }
     }
 
+    let hasRealMovedCargo = false;
     for (const cnt of this.containers.values()) {
+      if (cnt.movedAway) hasRealMovedCargo = true;
       curVisLvId = cnt.currentLevelId || cnt.part.levelId || 'lv-1';
       if (!this._isLevelShownInView(curVisLvId)) continue;
       const cntLm = Math.max(0.25, (cnt.part.l || 600) * 0.001);
@@ -9131,16 +10112,11 @@ export class FactorySimEngine {
         const showN = Math.min(cnt.visualCap, cnt.storedCount);
         const sx = Math.min(0.62, Math.max(0.28, (cntLm - 0.08) / 0.36));
         const sz = Math.min(0.62, Math.max(0.28, (cntWm - 0.08) / 0.30));
+        const jMat = this._getStageMaterial('JIG');
+        const cRotY = -degToRad(cnt.part.rotDeg || 0);
         for (let k = 0; k < showN; k++) {
           const sl = cnt.getSlotWorld(k);
-          renderEntries.push({
-            levelId: curVisLvId,
-            geo: this._jigGeo,
-            mat: this._getStageMaterial('JIG'),
-            pos: { x: sl.x, y: sl.y + 0.010, z: sl.z },
-            rotY: -degToRad(cnt.part.rotDeg || 0),
-            scale: [sx, 0.85, sz]
-          });
+          pushVisEntry(curVisLvId, this._jigGeo, jMat, sl.x, sl.y + 0.010, sl.z, cRotY, sx, 0.85, sz, true);
         }
         continue;
       }
@@ -9151,17 +10127,11 @@ export class FactorySimEngine {
       for (let k = 0; k < showPacked; k++) {
         const pk = cnt.packedItems[k];
         const livePos = typeof pk.slotIndex === 'number' ? cnt.getSlotWorld(pk.slotIndex) : pk.pos;
+        const pRotY = cnt.curRotY ?? pk.rotY ?? 0;
         if (cnt.isFlatTopSurface) {
-          pushProductVisual(livePos.x, livePos.y, livePos.z, cnt.curRotY ?? pk.rotY ?? 0, pk.stage);
+          pushProductVisual(livePos.x, livePos.y, livePos.z, pRotY, pk.stage);
         } else {
-          renderEntries.push({
-            levelId: curVisLvId,
-            geo: this._itemGeo,
-            mat: this._getStageMaterial(pk.stage),
-            pos: { x: livePos.x, y: livePos.y + 0.012, z: livePos.z },
-            rotY: cnt.curRotY ?? pk.rotY ?? 0,
-            scale: [sx, 0.80, sz]
-          });
+          pushVisEntry(curVisLvId, this._itemGeo, this._getStageMaterial(pk.stage), livePos.x, livePos.y + 0.012, livePos.z, pRotY, sx, 0.80, sz, true);
         }
       }
     }
@@ -9182,22 +10152,20 @@ export class FactorySimEngine {
         ? 0.85
         : (Array.isArray(slotPos) ? Number(slotPos[2] || 0) : 0.52);
       const slotY = Array.isArray(slotPos) ? Number(slotPos[1] || 0.18) : 0.20;
-      renderEntries.push({
-        levelId: curVisLvId,
-        geo: this._itemGeo,
-        mat: this._getStageMaterial(agv.carryingCargo.stage || 'OK'),
-        pos: {
-          x: agv.curPosM.x + fwdX * forkDist,
-          y: agv.curPosM.y + slotY + 0.12 + (agv.liftAction || 0.22) * liftScale,
-          z: agv.curPosM.z + fwdZ * forkDist
-        },
-        rotY: agv.yawRad,
-        scale: [2.3, 5.2, 2.3]
-      });
+      pushVisEntry(
+        curVisLvId,
+        this._itemGeo,
+        this._getStageMaterial(agv.carryingCargo.stage || 'OK'),
+        agv.curPosM.x + fwdX * forkDist,
+        agv.curPosM.y + slotY + 0.12 + (agv.liftAction || 0.22) * liftScale,
+        agv.curPosM.z + fwdZ * forkDist,
+        agv.yawRad,
+        2.3, 5.2, 2.3,
+        true
+      );
     }
 
     // Các kiện hàng 5S fallback (chỉ vẽ khối giả nếu chưa có Pallet / Bàn kệ 3D thật đặt tại ô đích)
-    const hasRealMovedCargo = Array.from(this.containers.values()).some(c => c.movedAway);
     if (!hasRealMovedCargo && !this.deliveredGroup?.children?.length) {
       for (const fm of this.store.factory.floorMarkings || []) {
         curVisLvId = fm.levelId || 'lv-1';
@@ -9208,7 +10176,7 @@ export class FactorySimEngine {
         const cols = Math.max(1, Math.min(4, Math.floor((fm.w * 0.001) / 0.72)));
         const rows = Math.max(1, Math.min(3, Math.floor((fm.d * 0.001) / 0.72)));
         const showStacks = Math.min(delivered, cols * rows * 2);
-        const stageKey = fm.markingType === 'red_ng' ? 'NG' : 'OK';
+        const stageMat = this._getStageMaterial(fm.markingType === 'red_ng' ? 'NG' : 'OK');
         for (let k = 0; k < showStacks; k++) {
           const layer = Math.floor(k / (cols * rows));
           const rem = k % (cols * rows);
@@ -9216,51 +10184,177 @@ export class FactorySimEngine {
           const c = rem % cols;
           const px = (fm.x * 0.001) + ((c + 0.5) / cols) * (fm.w * 0.001);
           const pz = (fm.y * 0.001) + ((r + 0.5) / rows) * (fm.d * 0.001);
-          renderEntries.push({
-            levelId: curVisLvId,
-            geo: this._itemGeo,
-            mat: this._getStageMaterial(stageKey),
-            pos: { x: px, y: lvY + 0.16 + layer * 0.30, z: pz },
-            rotY: 0,
-            scale: [2.4, 5.4, 2.4]
-          });
+          pushVisEntry(curVisLvId, this._itemGeo, stageMat, px, lvY + 0.16 + layer * 0.30, pz, 0, 2.4, 5.4, 2.4, true);
         }
       }
     }
 
-    while (simGroup.children.length < renderEntries.length) {
-      const m = new THREE.Mesh(this._itemGeo, this._getStageMaterial('A0'));
-      m.castShadow = true;
-      m.receiveShadow = true;
-      simGroup.add(m);
-    }
+    if (this.scene3d?.mode === 'three' && THREE.InstancedMesh) {
+      // Gom nhóm toàn bộ sản phẩm / Jig / linh kiện SMD theo (levelId, workshopId, geo, mat) bằng THREE.InstancedMesh:
+      // Cắt giảm từ hàng nghìn Mesh lẻ xuống ~10-20 draw calls và 0 cấp phát bộ nhớ trên mỗi khung hình,
+      // đồng thời giữ nguyên tương thích 60 FPS với hiệu ứng Tách tầng / Tách xưởng 3D (syncSimChild trượt nhóm con theo userData).
+      if (!this._instSimGroups) this._instSimGroups = new Map();
+      if (!this._nextBatchUid) this._nextBatchUid = 1;
+      const getBatchId = (obj) => obj._simBatchId || (obj._simBatchId = ++this._nextBatchUid);
 
-    for (let i = 0; i < simGroup.children.length; i++) {
-      const mesh = simGroup.children[i];
-      if (i >= renderEntries.length) {
-        mesh.visible = false;
-        continue;
+      // Ẩn các Mesh đơn lẻ cũ nếu từng chuyển chế độ
+      for (let i = 0; i < simGroup.children.length; i++) {
+        const ch = simGroup.children[i];
+        if (!ch.userData?._isInstSimSpatialGroup) ch.visible = false;
       }
-      const ent = renderEntries[i];
-      const lvId = ent.levelId || 'lv-1';
-      const spOff = this.store?.getSpatialPointExplodeOffsetMm
-        ? this.store.getSpatialPointExplodeOffsetMm(lvId, ent.pos.x * 1000, ent.pos.z * 1000)
-        : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
-      const ptMode = this.store?.getSpatialPointDisplayMode
-        ? this.store.getSpatialPointDisplayMode(lvId, ent.pos.x * 1000, ent.pos.z * 1000)
-        : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
-      mesh.userData.levelId = lvId;
-      mesh.userData.workshopId = spOff.workshopId || null;
-      mesh.userData.baseRealX = ent.pos.x;
-      mesh.userData.baseRealY = ent.pos.y;
-      mesh.userData.baseRealZ = ent.pos.z;
-      mesh.geometry = ent.geo;
-      mesh.material = ent.mat;
-      mesh.position.set(ent.pos.x + spOff.dx * 0.001, ent.pos.y + spOff.dy * 0.001, ent.pos.z + spOff.dz * 0.001);
-      mesh.rotation.y = ent.rotY;
-      mesh.scale.set(ent.scale[0], ent.scale[1], ent.scale[2]);
-      mesh.castShadow = !this.store.ecoMode && ent.castShadow !== false;
-      mesh.visible = ptMode !== 'hidden';
+
+      for (const spRec of this._instSimGroups.values()) {
+        spRec.activeEntries = 0;
+        for (const b of spRec.batches.values()) {
+          b.count = 0;
+        }
+      }
+
+      for (let i = 0; i < entryCount; i++) {
+        const ent = entryPool[i];
+        const lvId = ent.levelId || 'lv-1';
+        const rxMm = ent.px * 1000;
+        const rzMm = ent.pz * 1000;
+        const ptMode = this.store?.getSpatialPointDisplayMode
+          ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
+          : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+        if (ptMode === 'hidden') continue;
+
+        const spOff = this.store?.getSpatialPointExplodeOffsetMm
+          ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
+          : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
+        const wsId = spOff.workshopId || '';
+        const spKey = `${lvId}|${wsId}`;
+        let spRec = this._instSimGroups.get(spKey);
+        if (!spRec) {
+          const grp = new THREE.Group();
+          grp.userData = {
+            _isInstSimSpatialGroup: true,
+            levelId: lvId,
+            workshopId: wsId || null,
+            baseRealX: 0,
+            baseRealY: 0,
+            baseRealZ: 0
+          };
+          simGroup.add(grp);
+          spRec = { group: grp, batches: new Map(), activeEntries: 0 };
+          this._instSimGroups.set(spKey, spRec);
+        } else if (spRec.group.parent !== simGroup) {
+          simGroup.add(spRec.group);
+        }
+        if (spRec.activeEntries === 0) {
+          spRec.group.position.set(spOff.dx * 0.001, spOff.dy * 0.001, spOff.dz * 0.001);
+        }
+        spRec.activeEntries += 1;
+
+        const bKey = getBatchId(ent.geo) * 65536 + getBatchId(ent.mat);
+        let batch = spRec.batches.get(bKey);
+        if (!batch) {
+          batch = { geo: ent.geo, mat: ent.mat, castShadow: ent.castShadow !== false, list: [], count: 0, instMesh: null, capacity: 0 };
+          spRec.batches.set(bKey, batch);
+        }
+        batch.list[batch.count++] = ent;
+      }
+
+      const allowShadows = !this.store.ecoMode;
+      for (const spRec of this._instSimGroups.values()) {
+        if (spRec.activeEntries === 0) {
+          spRec.group.visible = false;
+          continue;
+        }
+        spRec.group.visible = true;
+        for (const batch of spRec.batches.values()) {
+          const n = batch.count;
+          if (n === 0) {
+            if (batch.instMesh) {
+              batch.instMesh.visible = false;
+              batch.instMesh.count = 0;
+            }
+            continue;
+          }
+          if (!batch.instMesh || batch.capacity < n) {
+            if (batch.instMesh) {
+              spRec.group.remove(batch.instMesh);
+              batch.instMesh.dispose?.();
+            }
+            let cap = Math.max(16, batch.capacity || 16);
+            while (cap < n) cap *= 2;
+            const inst = new THREE.InstancedMesh(batch.geo, batch.mat, cap);
+            if (inst.instanceMatrix?.setUsage && THREE.DynamicDrawUsage) {
+              inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            }
+            inst.frustumCulled = false;
+            spRec.group.add(inst);
+            batch.instMesh = inst;
+            batch.capacity = cap;
+          }
+          const inst = batch.instMesh;
+          inst.visible = true;
+          inst.count = n;
+          inst.castShadow = allowShadows && batch.castShadow;
+          inst.receiveShadow = allowShadows;
+          const arr = inst.instanceMatrix.array;
+          const list = batch.list;
+          for (let k = 0; k < n; k++) {
+            const e = list[k];
+            const c = Math.cos(e.rotY);
+            const s = Math.sin(e.rotY);
+            const o = k * 16;
+            arr[o] = c * e.sx;
+            arr[o + 1] = 0;
+            arr[o + 2] = -s * e.sx;
+            arr[o + 3] = 0;
+            arr[o + 4] = 0;
+            arr[o + 5] = e.sy;
+            arr[o + 6] = 0;
+            arr[o + 7] = 0;
+            arr[o + 8] = s * e.sz;
+            arr[o + 9] = 0;
+            arr[o + 10] = c * e.sz;
+            arr[o + 11] = 0;
+            arr[o + 12] = e.px;
+            arr[o + 13] = e.py;
+            arr[o + 14] = e.pz;
+            arr[o + 15] = 1;
+          }
+          inst.instanceMatrix.needsUpdate = true;
+        }
+      }
+    } else {
+      while (simGroup.children.length < entryCount) {
+        const m = new THREE.Mesh(this._itemGeo, this._getStageMaterial('A0'));
+        m.castShadow = true;
+        m.receiveShadow = true;
+        simGroup.add(m);
+      }
+
+      for (let i = 0; i < simGroup.children.length; i++) {
+        const mesh = simGroup.children[i];
+        if (i >= entryCount) {
+          mesh.visible = false;
+          continue;
+        }
+        const ent = entryPool[i];
+        const lvId = ent.levelId || 'lv-1';
+        const spOff = this.store?.getSpatialPointExplodeOffsetMm
+          ? this.store.getSpatialPointExplodeOffsetMm(lvId, ent.px * 1000, ent.pz * 1000)
+          : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
+        const ptMode = this.store?.getSpatialPointDisplayMode
+          ? this.store.getSpatialPointDisplayMode(lvId, ent.px * 1000, ent.pz * 1000)
+          : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+        mesh.userData.levelId = lvId;
+        mesh.userData.workshopId = spOff.workshopId || null;
+        mesh.userData.baseRealX = ent.px;
+        mesh.userData.baseRealY = ent.py;
+        mesh.userData.baseRealZ = ent.pz;
+        mesh.geometry = ent.geo;
+        mesh.material = ent.mat;
+        mesh.position.set(ent.px + spOff.dx * 0.001, ent.py + spOff.dy * 0.001, ent.pz + spOff.dz * 0.001);
+        mesh.rotation.y = ent.rotY;
+        mesh.scale.set(ent.sx, ent.sy, ent.sz);
+        mesh.castShadow = !this.store.ecoMode && ent.castShadow !== false;
+        mesh.visible = ptMode !== 'hidden';
+      }
     }
     if (this.deliveredGroup?.children?.length) {
       for (const ch of this.deliveredGroup.children) {

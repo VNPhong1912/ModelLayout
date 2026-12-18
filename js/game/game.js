@@ -3224,9 +3224,11 @@ function updateSelToolbar() {
     const opLineKey = opStreamInfo?.simLineKey || '';
     const opStreamKey = opStreamInfo?.streamKey || opLineKey;
     const routing = getRoutingForLine(store.factory, opStreamKey);
+    const escLineCode = _escRes(opStreamInfo?.lineCode || '');
+    const escStreamCode = _escRes(opStreamInfo?.streamCode || '');
     const lineTagHtml = opStreamInfo?.isMultiStream && opStreamInfo?.streamCode
-      ? `[${opStreamInfo.simLineKey ? `${opStreamInfo.lineCode}·` : ''}${opStreamInfo.streamCode}] `
-      : (opStreamInfo?.simLineKey && opStreamInfo?.lineCode ? `[${opStreamInfo.lineCode}] ` : '');
+      ? `[${opStreamInfo.simLineKey ? `${escLineCode}·` : ''}${escStreamCode}] `
+      : (opStreamInfo?.simLineKey && opStreamInfo?.lineCode ? `[${escLineCode}] ` : '');
     const inpStream = document.getElementById('inpOpStream');
     if (inpStream) {
       if (document.activeElement !== inpStream) inpStream.value = p.flowStream || '';
@@ -3238,29 +3240,33 @@ function updateSelToolbar() {
       flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Xếp thùng → Pallet &amp; Bù Pallet`;
       flowPill.classList.add('output');
     } else if (role === 'output') {
-      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Nhận "${getFinalRoutingLabel(routing, opStreamKey)}"`;
+      const escFinalLbl = _escRes(getFinalRoutingLabel(routing, opStreamKey));
+      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Nhận "${escFinalLbl}"`;
       flowPill.classList.add('output');
     } else if (role === 'input') {
       const initLbl = String(routing.initialLabel || 'A0').trim() || 'A0';
-      flowPill.innerHTML = p.useJig ? `${iconSvg('download', 'ico sm')} ${lineTagHtml}"${initLbl}" + Jig` : `${iconSvg('download', 'ico sm')} ${lineTagHtml}Cấp "${initLbl}"`;
+      const escInitLbl = _escRes(initLbl);
+      flowPill.innerHTML = p.useJig ? `${iconSvg('download', 'ico sm')} ${lineTagHtml}"${escInitLbl}" + Jig` : `${iconSvg('download', 'ico sm')} ${lineTagHtml}Cấp "${escInitLbl}"`;
       flowPill.classList.add('input');
     } else if (role === 'test') {
       const tCode = String(p.stationCode || 'T1').trim() || 'T1';
+      const escTCode = _escRes(tCode);
       if (document.activeElement !== inpSt) inpSt.value = tCode;
       const rule = resolveOpRoutingRule(routing, tCode, opStreamKey);
       const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
       flowPill.innerHTML = rule.matched
-        ? `${iconSvg('flask', 'ico sm')} ${lineTagHtml}${rule.inputStage} → ${rule.outputStage}${rule.ngOutputStage ? ` / ${rule.ngOutputStage}` : ''} (${tCode})${xfer}`
-        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${tCode}" chưa nối`;
+        ? `${iconSvg('flask', 'ico sm')} ${lineTagHtml}${_escRes(rule.inputStage)} → ${_escRes(rule.outputStage)}${rule.ngOutputStage ? ` / ${_escRes(rule.ngOutputStage)}` : ''} (${escTCode})${xfer}`
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${escTCode}" chưa nối`;
       flowPill.classList.add('test');
     } else {
       const sCode = String(p.stationCode || 'A1').trim() || 'A1';
+      const escSCode = _escRes(sCode);
       if (document.activeElement !== inpSt) inpSt.value = sCode;
       const rule = resolveOpRoutingRule(routing, sCode, opStreamKey);
       const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
       flowPill.innerHTML = rule.matched
-        ? `${lineTagHtml}${rule.inputStage} → ${rule.outputStage}${xfer}`
-        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${sCode}" chưa nối`;
+        ? `${lineTagHtml}${_escRes(rule.inputStage)} → ${_escRes(rule.outputStage)}${xfer}`
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${escSCode}" chưa nối`;
     }
     if (document.activeElement !== inpCt) inpCt.value = ct.toFixed(1).replace(/\.0$/, '');
     const inpEff = document.getElementById('inpOpEff');
@@ -8383,7 +8389,17 @@ function updateSimBarUI(m, force = false) {
 }
 
 const simEngine = new FactorySimEngine(store, scene3d, updateSimBarUI);
-scene3d.setSceneRebuiltCallback(() => simEngine.syncLivePosesTo3D?.());
+scene3d.setSceneRebuiltCallback((reason = 'rebuild') => {
+  if (reason === 'spatial') {
+    simEngine._animateMovableNodes?.(0);
+    simEngine._syncVisuals?.();
+  } else {
+    simEngine.syncLivePosesTo3D?.();
+    if (simEngine.running || simEngine.simTime > 0) {
+      simEngine._animateMovableNodes?.(0);
+    }
+  }
+});
 
 function ensureFactoryRouting() {
   store.factory.routing = ensureRoutingGraph(store.factory.routing || createDefaultRouting());
