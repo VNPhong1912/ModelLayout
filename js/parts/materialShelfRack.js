@@ -138,13 +138,10 @@ export const MATERIAL_SHELF_RACK_MODULE = {
         addBox(legW, topBarY - 0.02, legW, lx, (topBarY - 0.02) * 0.5 + 0.02, lz, mats.aluminum);
         // Rãnh T-slot mặt ngoài
         addBox(0.006, topBarY - 0.06, 0.003, lx, topBarY * 0.5, lz + s * (legW * 0.5 + 0.001), mats.tSlot);
-        // Chân đế cao su + bóng tiếp xúc sàn
+        // Chân đế cao su
         const pad = new THREE.Mesh(geos.footPad, mats.rubberBlack);
         pad.position.set(lx, 0.009, lz);
         root.add(pad);
-        const sh = new THREE.Mesh(geos.shadowDisc, mats.contactShadow);
-        sh.position.set(lx, 0.002, lz);
-        root.add(sh);
       }
       // Thanh giằng ngang chân dưới (16cm), tầng bàn phụ (76cm) & thanh đỉnh khung
       addBox(0.032, 0.032, railZ * 2, lx, 0.16, 0, mats.aluminum);
@@ -220,7 +217,8 @@ export const MATERIAL_SHELF_RACK_MODULE = {
       }
     }
 
-    mergeConveyorStaticMeshes(THREE, root);
+    const rackCacheSig = `mat_shelf|${cfg.l}|${cfg.w}|${cfg.tiers}|${cfg.tilt}|${cfg.faces}`;
+    mergeConveyorStaticMeshes(THREE, root, rackCacheSig);
     return root;
   },
 

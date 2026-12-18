@@ -10,9 +10,13 @@
 
 import { getMechanicalMaterials } from './materials.js';
 import { buildConveyorAccessoriesStandalone } from './conveyorAccessories.js';
-import { mergeConveyorStaticMeshes } from './beltConveyor1m.js';
+import { mergeConveyorStaticMeshes, buildConveyorStaticAccSig } from './beltConveyor1m.js';
 
 const MM = 0.001;
+
+function _deckSig(part) {
+  return part?.deckPos || (part?.upperDeck ? 'upper' : 'floor');
+}
 
 function addBox(THREE, group, sx, sy, sz, x, y, z, mat) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
@@ -133,8 +137,10 @@ export const PTH_CHAIN_MODULE = {
     const isSlim = Hm < 0.20;
     addBox(THREE, g, 0.11, 0.018, railZ * 2 + 0.02, motX, isSlim ? 0.042 : Hm - 0.125, 0, mats.bearingCast);
     addCyl(THREE, g, isSlim ? 0.032 : 0.056, isSlim ? 0.14 : 0.21, motX, isSlim ? 0.032 : Hm - 0.185, 0, mats.motorBody, 'z', 16);
-    g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    mergeConveyorStaticMeshes(THREE, g);
+    const pthPart = part?.moduleId ? part : { ...part, moduleId: 'pth_chain_conveyor' };
+    g.add(buildConveyorAccessoriesStandalone(THREE, pthPart));
+    const cacheSig = `pth_chain|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(pthPart, Hm < 0.45)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };
@@ -185,7 +191,8 @@ export const WHEEL_MANUAL_MODULE = {
       }
     }
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    mergeConveyorStaticMeshes(THREE, g);
+    const cacheSig = `wheel_manual|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };
@@ -226,7 +233,8 @@ export const JIG_RETURN_HORIZ_MODULE = {
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, motX, Hm - 0.12, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, motX, Hm - 0.172, 0, mats.motorBody, 'z', 14);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    mergeConveyorStaticMeshes(THREE, g);
+    const cacheSig = `jig_ret_h|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };
@@ -278,7 +286,8 @@ export const JIG_XFER_CROSS_MODULE = {
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, 0, Hm - 0.125, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, 0, Hm - 0.178, 0, mats.motorBody, 'z', 14);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    mergeConveyorStaticMeshes(THREE, g);
+    const cacheSig = `jig_xfer_x|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };
@@ -346,7 +355,8 @@ export const BALL_TRANSFER_MODULE = {
       }
     }
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    mergeConveyorStaticMeshes(THREE, g);
+    const cacheSig = `ball_table|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${isUpperDeck ? 'up' : 'fl'}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };
@@ -540,7 +550,8 @@ export const CURVED_CONVEYOR_MODULE = {
     // 6. Động cơ giảm tốc treo gọn dưới cung giữa
     const midA = spec.a0 + spec.theta * 0.5;
     addCyl(THREE, arcGroup, 0.056, 0.20, spec.radiusM * Math.cos(midA), spec.hM - 0.18, spec.radiusM * Math.sin(midA), mats.motorBody, 'y', 14);
-    mergeConveyorStaticMeshes(THREE, g);
+    const cacheSig = `curved_conv|${spec.angleDeg.toFixed(2)}|${spec.radiusM.toFixed(4)}|${spec.beltW.toFixed(4)}|${spec.hM.toFixed(4)}`;
+    mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
 };

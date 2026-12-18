@@ -19,42 +19,56 @@ const MOVABLE_SCOPE_NAMES = new Set([
 
 const NO_MERGE_EXACT_NAMES = new Set([
   'andon_green', 'andon_amber', 'andon_red',
-  'end_sensor_led', 'static_demo_jigs', 'door_panel'
+  'end_sensor_led', 'static_demo_jigs'
 ]);
 
 const _sharedVColMatCache = new WeakMap();
 
-function _getSharedVertexColorMaterial(THREE, isMetal, side = 0) {
+function _getSharedVertexColorMaterial(THREE, kind, side = 0) {
   let byKey = _sharedVColMatCache.get(THREE);
   if (!byKey) {
     byKey = new Map();
     _sharedVColMatCache.set(THREE, byKey);
   }
-  const key = `${isMetal ? 'metal' : 'matte'}|${side}`;
+  const key = `${kind}|${side}`;
   let mat = byKey.get(key);
   if (!mat) {
-    mat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: isMetal ? 0.34 : 0.50,
-      metalness: isMetal ? 0.76 : 0.10,
-      envMapIntensity: isMetal ? 0.82 : 0.44,
-      side
-    });
-    mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+    if (kind === 'emissive') {
+      mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side
+      });
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _isEmissiveVCol: true };
+    } else {
+      const isMetal = kind === 'metal';
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: isMetal ? 0.34 : 0.50,
+        metalness: isMetal ? 0.76 : 0.10,
+        envMapIntensity: isMetal ? 0.82 : 0.44,
+        side
+      });
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+    }
     byKey.set(key, mat);
   }
   return mat;
 }
 
-function _isOperatorBlueEsdCoat(m, isOperatorAsset) {
+function _isOperatorBlueEsdCoat(obj, m, isOperatorAsset) {
   if (!isOperatorAsset || !m?.color?.getHSL) return false;
+  const nm = String(obj?.name || '');
+  if (nm && !/(?:smock|coat|jacket|torso|sleeve|cap|hat)/i.test(nm)) {
+    return false;
+  }
   const hsl = { h: 0, s: 0, l: 0 };
   m.color.getHSL(hsl);
   return hsl.h >= 0.50 && hsl.h <= 0.67 && hsl.s >= 0.25 && hsl.l >= 0.30 && hsl.l <= 0.78;
 }
 
-function _isEligibleVertexColorStandardMat(m, isOperatorAsset) {
+function _isEligibleVertexColorStandardMat(obj, m, isOperatorAsset) {
   if (!m || !(m.isMeshStandardMaterial || m.type === 'MeshStandardMaterial') || m.isMeshPhysicalMaterial) {
     return false;
   }
@@ -68,10 +82,24 @@ function _isEligibleVertexColorStandardMat(m, isOperatorAsset) {
   if (emSum >= 0.08) {
     return false;
   }
-  if (_isOperatorBlueEsdCoat(m, isOperatorAsset)) {
+  if (_isOperatorBlueEsdCoat(obj, m, isOperatorAsset)) {
     return false;
   }
   return true;
+}
+
+function _isEligibleEmissiveVertexColorMat(m) {
+  if (!m || !(m.isMeshStandardMaterial || m.type === 'MeshStandardMaterial') || m.isMeshPhysicalMaterial) {
+    return false;
+  }
+  if (m.map || m.alphaMap || m.emissiveMap || m.aoMap) {
+    return false;
+  }
+  if (m.transparent || (m.opacity ?? 1) < 0.98 || m.depthWrite === false) {
+    return false;
+  }
+  const emSum = (m.emissive?.r || 0) + (m.emissive?.g || 0) + (m.emissive?.b || 0);
+  return emSum >= 0.08;
 }
 
 function _isNoMergeNodeName(name) {
@@ -166,17 +194,40 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
     }
 
     const m = obj.material;
-    if (_isEligibleVertexColorStandardMat(m, isOperatorAsset)) {
-      const isMetal = (m.metalness ?? 0) >= 0.45;
+    if (_isEligibleVertexColorStandardMat(obj, m, isOperatorAsset)) {
+      const isMetal = isOperatorAsset ? false : ((m.metalness ?? 0) >= 0.45);
+      const vColKind = isMetal ? 'metal' : 'matte';
       const side = m.side ?? 0;
-      const bucketKey = `vcol|${isMetal ? 'metal' : 'matte'}|${side}`;
+      const bucketKey = `vcol|${vColKind}|${side}`;
       totalVColCounts.set(bucketKey, (totalVColCounts.get(bucketKey) || 0) + 1);
       let bucket = anchorBuckets.get(bucketKey);
       if (!bucket) {
         bucket = {
           isVertexColor: true,
+          vColKind,
           vColKey: bucketKey,
-          material: _getSharedVertexColorMaterial(THREE, isMetal, side),
+          material: _getSharedVertexColorMaterial(THREE, vColKind, side),
+          hasUv: false,
+          hasCol: true,
+          meshes: []
+        };
+        anchorBuckets.set(bucketKey, bucket);
+      }
+      bucket.meshes.push(obj);
+      return;
+    }
+
+    if (scopeAnchor === holder && _isEligibleEmissiveVertexColorMat(m)) {
+      const side = m.side ?? 0;
+      const bucketKey = `vcol|emissive|${side}`;
+      totalVColCounts.set(bucketKey, (totalVColCounts.get(bucketKey) || 0) + 1);
+      let bucket = anchorBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          isVertexColor: true,
+          vColKind: 'emissive',
+          vColKey: bucketKey,
+          material: _getSharedVertexColorMaterial(THREE, 'emissive', side),
           hasUv: false,
           hasCol: true,
           meshes: []
@@ -213,7 +264,9 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
   for (const [scopeAnchor, anchorBuckets] of bucketsByAnchor.entries()) {
     const invAnchor = scopeAnchor.matrixWorld.clone().invert();
     for (const bucket of anchorBuckets.values()) {
-      const minMeshes = (bucket.isVertexColor && (totalVColCounts.get(bucket.vColKey) || 0) >= 2) ? 1 : 2;
+      const minMeshes = bucket.isVertexColor
+        ? (bucket.vColKind === 'emissive' || (totalVColCounts.get(bucket.vColKey) || 0) >= 2 ? 1 : 2)
+        : 2;
       if (bucket.meshes.length < minMeshes) continue;
       const geos = [];
       let failed = false;
@@ -240,19 +293,31 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
           const cr = srcMat?.color ? srcMat.color.r : 1;
           const cg = srcMat?.color ? srcMat.color.g : 1;
           const cb = srcMat?.color ? srcMat.color.b : 1;
+          let br = cr;
+          let bg = cg;
+          let bb = cb;
+          if (bucket.vColKind === 'emissive') {
+            const er = srcMat?.emissive ? srcMat.emissive.r : 0;
+            const eg = srcMat?.emissive ? srcMat.emissive.g : 0;
+            const eb = srcMat?.emissive ? srcMat.emissive.b : 0;
+            const ei = Number(srcMat?.emissiveIntensity ?? 1);
+            br = Math.min(1, cr + er * ei);
+            bg = Math.min(1, cg + eg * ei);
+            bb = Math.min(1, cb + eb * ei);
+          }
           const oldCol = g.getAttribute('color');
           const colArr = new Float32Array(vCount * 3);
           if (oldCol && oldCol.count === vCount) {
             for (let vi = 0; vi < vCount; vi++) {
-              colArr[vi * 3] = oldCol.getX(vi) * cr;
-              colArr[vi * 3 + 1] = oldCol.getY(vi) * cg;
-              colArr[vi * 3 + 2] = oldCol.getZ(vi) * cb;
+              colArr[vi * 3] = Math.min(1, oldCol.getX(vi) * br);
+              colArr[vi * 3 + 1] = Math.min(1, oldCol.getY(vi) * bg);
+              colArr[vi * 3 + 2] = Math.min(1, oldCol.getZ(vi) * bb);
             }
           } else {
             for (let vi = 0; vi < vCount; vi++) {
-              colArr[vi * 3] = cr;
-              colArr[vi * 3 + 1] = cg;
-              colArr[vi * 3 + 2] = cb;
+              colArr[vi * 3] = br;
+              colArr[vi * 3 + 1] = bg;
+              colArr[vi * 3 + 2] = bb;
             }
           }
           g.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
@@ -293,6 +358,10 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
       merged.computeBoundingSphere();
       merged.userData = { _sharedCached: true };
       const mergedMesh = new THREE.Mesh(merged, bucket.material);
+      if (bucket.vColKind === 'emissive') {
+        mergedMesh.castShadow = false;
+        mergedMesh.receiveShadow = false;
+      }
       scopeAnchor.add(mergedMesh);
 
       for (const srcMesh of bucket.meshes) {
@@ -548,7 +617,11 @@ export class LibraryModelCache {
         for (const m of mats) {
           if (!m) continue;
           if (m.transparent && (m.opacity ?? 1) < 0.72) isGlass = true;
-          if (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.35 && (m.metalness ?? 0) < 0.2) {
+          if (
+            m.isMeshBasicMaterial ||
+            m.userData?._isEmissiveVCol ||
+            (m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.35 && (m.metalness ?? 0) < 0.2)
+          ) {
             isEmissiveOnly = true;
           }
           if ('envMapIntensity' in m) {

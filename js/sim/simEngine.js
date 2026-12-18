@@ -3665,7 +3665,9 @@ export class FactorySimEngine {
           chObj.visible = false;
         }
         if (chObj.userData?.isFlowBadge) {
-          chObj.visible = showLbls;
+          chObj.visible = this.scene3d?._shouldShowFloatingLabelSprite
+            ? this.scene3d._shouldShowFloatingLabelSprite(chObj)
+            : (showLbls && !chObj.userData?.staticHidden);
           chObj.position.y = Math.max(chObj.userData.baseLocalY || 0.45, liveBadgeY);
         }
       }
