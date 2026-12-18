@@ -107,12 +107,136 @@ export class FactoryStore {
     this.snapOrtho = true;
     this.snapPort = true;
 
-    // Lịch sử Undo / Redo & Clipboard nội bộ
+    // Lịch sử Undo / Redo, Clipboard nội bộ & Phiên xem mã chia sẻ cách ly tạm thời
     this.undoStack = [];
     this.redoStack = [];
     this._partClipboard = [];
+    this.ephemeralShareSession = null; // null | { code, mode: 'view_only' | 'allow_clone', title, updatedAt }
+    this._preShareLocalProjectBackup = null;
+    this._preShareHadSavedLocal = false;
     this.listeners = new Set();
     this._saveTimer = null;
+  }
+
+  isEphemeralShareActive() {
+    return Boolean(this.ephemeralShareSession);
+  }
+
+  isViewOnlyShareLocked() {
+    return Boolean(this.ephemeralShareSession && this.ephemeralShareSession.mode === 'view_only');
+  }
+
+  async capturePreShareBackup() {
+    if (this.ephemeralShareSession) return;
+    const hadLocal = this.hasLocalStorageProject();
+    let backupObj = this.factory;
+    let hasAnyPersisted = hadLocal;
+    try {
+      const draft = await loadProjectDraftIdb('autosave');
+      if (draft && Array.isArray(draft.parts) && Array.isArray(draft.zones)) {
+        const curUpdated = Number(this.factory?.meta?.updatedAt || this.factory?._savedAt || 0);
+        const idbUpdated = Number(draft?.meta?.updatedAt || draft?._savedAt || 0);
+        const localHasStrippedTiles = (this.factory?.floorTiles || []).some((ft, idx) =>
+          !ft?.dataUrl && Boolean(draft?.floorTiles?.[idx]?.dataUrl)
+        );
+        if (!hadLocal || idbUpdated >= curUpdated || localHasStrippedTiles) {
+          backupObj = draft;
+        }
+        hasAnyPersisted = true;
+      }
+    } catch (_) {}
+    this._preShareHadSavedLocal = hasAnyPersisted;
+    try {
+      this._preShareLocalProjectBackup = JSON.stringify(backupObj);
+    } catch (_) {
+      this._preShareLocalProjectBackup = null;
+    }
+  }
+
+  enterEphemeralShareSession(projectObj, sessionMeta = {}) {
+    clearTimeout(this._saveTimer);
+    if (!this.ephemeralShareSession && this._preShareLocalProjectBackup === null) {
+      this._preShareHadSavedLocal = this.hasLocalStorageProject();
+      try {
+        this._preShareLocalProjectBackup = JSON.stringify(this.factory);
+      } catch (_) {
+        this._preShareLocalProjectBackup = null;
+      }
+    }
+    const cleanMode = sessionMeta?.mode === 'allow_clone' ? 'allow_clone' : 'view_only';
+    this.ephemeralShareSession = {
+      code: String(sessionMeta?.code || 'FCAD').trim().toUpperCase(),
+      mode: cleanMode,
+      title: String(sessionMeta?.title || projectObj?.meta?.name || 'Factory Layout'),
+      updatedAt: Number(sessionMeta?.updatedAt || Date.now())
+    };
+    this.loadProject(projectObj);
+    this.emit('shareSession');
+    return this.ephemeralShareSession;
+  }
+
+  commitEphemeralShareToLocal() {
+    if (!this.ephemeralShareSession || this.ephemeralShareSession.mode !== 'allow_clone') {
+      return false;
+    }
+    clearTimeout(this._saveTimer);
+    this.ephemeralShareSession = null;
+    this._preShareLocalProjectBackup = null;
+    this._preShareHadSavedLocal = true;
+    try {
+      this.factory.meta = this.factory.meta || {};
+      this.factory.meta.updatedAt = Date.now();
+      saveProjectDraftIdb('autosave', this.factory).catch(() => {});
+    } catch (_) {}
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.factory));
+      }
+    } catch (_) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const slim = {
+            ...this.factory,
+            floorTiles: (this.factory.floorTiles || []).map(ft => ({ ...ft, dataUrl: '' }))
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+        }
+      } catch (__) {}
+    }
+    this.emit('shareSession');
+    return true;
+  }
+
+  exitEphemeralShareSession() {
+    if (!this.ephemeralShareSession) return false;
+    clearTimeout(this._saveTimer);
+    const backupStr = this._preShareLocalProjectBackup;
+    const hadLocal = this._preShareHadSavedLocal;
+    this.ephemeralShareSession = null;
+    this._preShareLocalProjectBackup = null;
+    this._preShareHadSavedLocal = false;
+
+    let restored = null;
+    if (backupStr) {
+      try {
+        const parsed = JSON.parse(backupStr);
+        if (parsed && Array.isArray(parsed.parts)) restored = parsed;
+      } catch (_) {}
+    }
+    if (!restored) {
+      restored = createProjectFromTemplate('ems-3floor-megafactory', this.getAllCatalog());
+    }
+    this._suppressNextAutoSave = true;
+    try {
+      this.loadProject(restored);
+    } finally {
+      this._suppressNextAutoSave = false;
+    }
+    if (!hadLocal) {
+      clearTimeout(this._saveTimer);
+    }
+    this.emit('shareSession');
+    return true;
   }
 
   hasLocalStorageProject() {
@@ -200,7 +324,9 @@ export class FactoryStore {
 
   _scheduleAutoSave() {
     clearTimeout(this._saveTimer);
+    if (this.ephemeralShareSession || this._suppressNextAutoSave) return;
     this._saveTimer = setTimeout(() => {
+      if (this.ephemeralShareSession) return;
       try {
         this.factory.meta = this.factory.meta || {};
         this.factory.meta.updatedAt = Date.now();

@@ -45,20 +45,25 @@
             <button type="button" id="btnNewProject"><i data-ico="plus"></i> <span data-i18n="new_project">Dự án mới</span></button>
             <button type="button" id="btnLoadSmartFactory"><i data-ico="spark"></i> <span data-i18n="smart_factory">Nhà máy 3 tầng (10 SMT)</span></button>
             <button type="button" id="btnNameEdit"><i data-ico="pencil"></i> <span data-i18n="rename">Đổi tên</span></button>
-            <div class="pop-sep"></div>
+            <div class="pop-sep" data-share-hide-viewonly="1"></div>
+            <button type="button" id="btnMenuShare"><i data-ico="share"></i> <span data-i18n="share_menu_open">Chia sẻ / Nhập mã</span></button>
             <button type="button" id="btnSaveProjectJson"><i data-ico="download"></i> <span data-i18n="proj_save_json">Lưu dự án (.json)</span></button>
             <button type="button" id="btnOpenProjectJson"><i data-ico="upload"></i> <span data-i18n="proj_open_json">Mở dự án (.json)</span></button>
             <input type="file" id="inpProjectJsonFile" accept=".json,.factory.json,application/json" class="hidden" />
-            <div class="pop-sep"></div>
+            <div class="pop-sep" data-share-hide-viewonly="1"></div>
             <button type="button" id="btnOpenImport"><i data-ico="upload"></i> <span data-i18n="import_cad">Nhập CAD / 3D</span></button>
             <button type="button" id="btnExport"><i data-ico="download"></i> <span data-i18n="export_dxf">Xuất DXF</span></button>
             <button type="button" id="btnMenuRecord">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><polygon points="22 8 16 12 22 16 22 8"/></svg>
               <span data-i18n="rec_cinema_btn">Quay phim 60 FPS</span>
             </button>
-            <a href="./cad.html"><i data-ico="ruler"></i> <span data-i18n="cad_editor">Trình sửa CAD</span></a>
+            <a href="./cad.html" id="lnkCadEditor"><i data-ico="ruler"></i> <span data-i18n="cad_editor">Trình sửa CAD</span></a>
           </div>
         </div>
+        <button type="button" id="btnIslandShare" class="di-pill-btn di-share-btn" data-i18n-title="share_menu_open" title="Chia sẻ / Nhập mã">
+          <i data-ico="share" class="ico sm"></i>
+          <span data-i18n="share_btn">Chia sẻ</span>
+        </button>
         <span class="di-divider"></span>
         <div class="menu-anchor di-line-picker-wrap">
           <button type="button" id="btnSimLineFilter" class="di-line-btn" data-i18n-title="all_lines" title="Tất cả chuyền">
@@ -112,6 +117,19 @@
     </header>
 
     <!-- Dải điều khiển phụ Mô phỏng kính mờ -->
+    <div id="shareSessionBar" class="share-session-bar glass-surface hidden" role="status">
+      <span id="lblShareBannerBadge" class="share-session-badge">MÃ 234 · CHỈ XEM</span>
+      <span id="lblShareBannerTitle" class="share-session-title">—</span>
+      <button type="button" id="btnShareCloneLocal" class="share-session-cta primary hidden">
+        <i data-ico="download" class="ico xs"></i>
+        <span data-i18n="share_save_local_btn">Lưu bản sao về máy để sửa</span>
+      </button>
+      <button type="button" id="btnShareExitSession" class="share-session-cta ghost">
+        <i data-ico="x" class="ico xs"></i>
+        <span data-i18n="share_exit_btn">Thoát bản chia sẻ</span>
+      </button>
+    </div>
+
     <div id="simBar" class="sim-sub-island glass-surface hidden">
       <div class="sim-controls">
         <button type="button" id="btnSimReset" class="sim-btn" data-i18n-title="reset" title="Đặt lại"><i data-ico="reset" class="ico sm"></i><span data-i18n="reset">Đặt lại</span></button>
@@ -1202,6 +1220,155 @@
         <button class="round-btn" id="btnCloseNewProj" type="button"><i data-ico="x"></i></button>
       </div>
       <div id="projectTplGrid" class="tpl-grid"></div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: CHIA SẺ & TRÌNH CHIẾU ĐA THIẾT BỊ QUA MÃ SỐ / CHỮ + GÓI .FCAD -->
+  <input type="file" id="inpFcadFile" accept=".fcad,.json,.factory.json" class="hidden" />
+  <div id="modalShareProject" class="gmodal-backdrop hidden">
+    <div class="gmodal share-modal">
+      <div class="gmodal-head">
+        <div class="share-modal-head-title">
+          <i data-ico="share" class="ico"></i>
+          <h3 data-i18n="share_modal_title">Chia sẻ &amp; Trình chiếu đa thiết bị</h3>
+        </div>
+        <button class="round-btn" id="btnCloseShareModal" type="button"><i data-ico="x"></i></button>
+      </div>
+
+      <div class="share-tabs" role="tablist">
+        <button type="button" id="btnShareTabPublish" class="share-tab active" data-share-tab="publish">
+          <i data-ico="globe" class="ico sm"></i>
+          <span data-i18n="share_tab_publish">Tạo mã chia sẻ</span>
+        </button>
+        <button type="button" id="btnShareTabJoin" class="share-tab" data-share-tab="join">
+          <i data-ico="eye" class="ico sm"></i>
+          <span data-i18n="share_tab_join">Nhập mã mở bản vẽ</span>
+        </button>
+      </div>
+
+      <div id="shareModalStatus" class="share-status-msg hidden"></div>
+
+      <!-- TAB 1: PHÁT HÀNH / CẬP NHẬT MÃ CHIA SẺ -->
+      <div id="paneSharePublish" class="share-pane">
+        <div class="share-field">
+          <label for="inpSharePublishCode" data-i18n="share_code_label">Mã chia sẻ (cho phép sửa tay chữ &amp; số)</label>
+          <div class="share-code-input-row">
+            <input
+              type="text"
+              id="inpSharePublishCode"
+              class="share-code-input"
+              maxlength="32"
+              spellcheck="false"
+              autocomplete="off"
+              data-i18n-placeholder="share_code_ph"
+              placeholder="VD: 234, SMT-234, XUONG-3T"
+            />
+            <button
+              type="button"
+              id="btnShareRandomCode"
+              class="pill-btn ghost share-rand-btn"
+              data-i18n-title="share_code_random_tip"
+              title="Sinh mã ngẫu nhiên mới"
+            >
+              <i data-ico="refresh" class="ico sm"></i>
+            </button>
+          </div>
+          <small class="share-hint" data-i18n="share_code_rule_hint">Chấp nhận chữ cái A–Z, chữ số 0–9, dấu gạch ngang (-) và gạch dưới (_).</small>
+        </div>
+
+        <div class="share-field">
+          <label data-i18n="share_perm_label">Quyền truy cập trên máy nhận</label>
+          <div class="share-perm-grid" id="sharePermGrid">
+            <button type="button" class="share-perm-card active" data-share-perm="view_only">
+              <div class="spc-top">
+                <i data-ico="lock" class="ico sm"></i>
+                <strong data-i18n="share_perm_view">Chỉ xem &amp; Trình chiếu</strong>
+              </div>
+              <p data-i18n="share_perm_view_desc">Khóa chỉnh sửa và khóa tải tệp nguồn; cho phép xoay 3D, đi bộ và chạy mô phỏng.</p>
+            </button>
+            <button type="button" class="share-perm-card" data-share-perm="allow_clone">
+              <div class="spc-top">
+                <i data-ico="copy" class="ico sm"></i>
+                <strong data-i18n="share_perm_clone">Cho phép lưu bản sao &amp; tự sửa trên máy nhận</strong>
+              </div>
+              <p data-i18n="share_perm_clone_desc">Máy nhận có thể bấm Lưu bản sao về máy để chỉnh sửa độc lập (không ảnh hưởng bản gốc).</p>
+            </button>
+          </div>
+        </div>
+
+        <div class="share-publish-actions">
+          <button type="button" id="btnSharePublishNow" class="pill-btn share-primary-cta">
+            <i data-ico="globe" class="ico sm"></i>
+            <span id="lblSharePublishCta" data-i18n="share_publish_cta">Phát hành mã chia sẻ</span>
+          </button>
+        </div>
+
+        <div id="shareResultBox" class="share-result-box hidden">
+          <div class="srb-main">
+            <div class="srb-code-wrap">
+              <strong id="lblShareActiveCode" class="srb-big-code">---</strong>
+              <input type="text" id="inpShareDirectUrl" class="srb-url-readonly" readonly />
+            </div>
+            <div class="srb-btns">
+              <button type="button" id="btnShareCopyCode" class="pill-btn ghost sm">
+                <i data-ico="copy" class="ico xs"></i>
+                <span data-i18n="share_copy_code">Chép mã</span>
+              </button>
+              <button type="button" id="btnShareCopyLink" class="pill-btn ghost sm">
+                <i data-ico="link" class="ico xs"></i>
+                <span data-i18n="share_copy_link">Chép link trực tiếp</span>
+              </button>
+              <button type="button" id="btnShareRevokeCode" class="pill-btn ghost sm danger">
+                <i data-ico="trash" class="ico xs"></i>
+                <span data-i18n="share_revoke_btn">Thu hồi mã</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="shareOwnedWrap" class="share-owned-wrap hidden">
+          <div class="share-sub-lbl" data-i18n="share_my_codes_label">Mã đã phát hành trên thiết bị này</div>
+          <div id="shareOwnedChips" class="share-owned-chips"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: NHẬP MÃ MỞ BẢN VẼ TRÊN MÁY NHẬN / PHÒNG HỌP -->
+      <div id="paneShareJoin" class="share-pane hidden">
+        <div class="share-field">
+          <label for="inpShareJoinCode" data-i18n="share_join_code_label">Nhập mã chia sẻ để mở mặt bằng</label>
+          <div class="share-code-input-row">
+            <input
+              type="text"
+              id="inpShareJoinCode"
+              class="share-code-input lg"
+              maxlength="32"
+              spellcheck="false"
+              autocomplete="off"
+              data-i18n-placeholder="share_join_code_ph"
+              placeholder="Nhập mã (VD: 234 hoặc SMT-234)…"
+            />
+            <button type="button" id="btnShareJoinNow" class="pill-btn share-join-cta">
+              <i data-ico="arrowRight" class="ico sm"></i>
+              <span data-i18n="share_join_cta">Tải &amp; Mở ngay</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- DỰ PHÒNG NGOẠI TUYẾN 1 TỆP .FCAD (CHẠY CẢ KHI PHÒNG HỌP MẤT INTERNET) -->
+      <div class="share-offline-bar">
+        <span class="sob-lbl" data-i18n="share_offline_title">Dự phòng ngoại tuyến 1 tệp (.fcad — kèm cả mô hình 3D tự nạp)</span>
+        <div class="sob-actions">
+          <button type="button" id="btnShareExportFcad" class="pill-btn ghost sm">
+            <i data-ico="download" class="ico xs"></i>
+            <span data-i18n="share_export_fcad">Xuất gói .fcad</span>
+          </button>
+          <button type="button" id="btnShareImportFcad" class="pill-btn ghost sm">
+            <i data-ico="upload" class="ico xs"></i>
+            <span data-i18n="share_import_fcad">Mở gói .fcad</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

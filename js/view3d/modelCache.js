@@ -39,7 +39,7 @@ function _getSharedVertexColorMaterial(THREE, kind, side = 0) {
         vertexColors: true,
         side
       });
-      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _isEmissiveVCol: true };
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true, _isEmissiveVCol: true };
     } else {
       const isMetal = kind === 'metal';
       mat = new THREE.MeshStandardMaterial({
@@ -50,7 +50,7 @@ function _getSharedVertexColorMaterial(THREE, kind, side = 0) {
         envMapIntensity: isMetal ? 0.82 : 0.44,
         side
       });
-      mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true };
     }
     byKey.set(key, mat);
   }
@@ -437,10 +437,87 @@ function _normalizeModelInputUrl(url) {
   return trimmed;
 }
 
+function _normalizeEvictPartId(rawId) {
+  let s = String(rawId || '').trim();
+  if (!s) return '';
+  if (s.startsWith('lib:')) s = s.slice(4).trim();
+  if (s.startsWith(`./${IDB_GLB_PREFIX}`)) s = s.slice(2);
+  if (s.startsWith(IDB_GLB_PREFIX)) s = s.slice(IDB_GLB_PREFIX.length).trim();
+  return s;
+}
+
+function _disposePrototypeScene(protoRoot) {
+  if (!protoRoot || typeof protoRoot.traverse !== 'function') return;
+  const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap'];
+  const geos = new Set();
+  const mats = new Set();
+  const texs = new Set();
+
+  protoRoot.traverse(obj => {
+    if (obj.geometry) geos.add(obj.geometry);
+    if (!obj.material) return;
+    const matList = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of matList) {
+      if (!m || m.userData?._globalSharedVCol === true) continue;
+      mats.add(m);
+      for (const tk of texSlots) {
+        if (m[tk] && m[tk].userData?._globalSharedVCol !== true) {
+          texs.add(m[tk]);
+        }
+      }
+    }
+  });
+
+  for (const g of geos) {
+    if (g.userData) g.userData._sharedCached = false;
+    g.dispose?.();
+  }
+  for (const t of texs) {
+    if (t.userData) t.userData._sharedCached = false;
+    t.dispose?.();
+  }
+  for (const m of mats) {
+    if (m.userData) m.userData._sharedCached = false;
+    m.dispose?.();
+  }
+}
+
 export class LibraryModelCache {
   constructor() {
     this.entries = new Map(); // cacheKey -> { status: 'loading'|'ready'|'error', proto, baseSize, waiters: Set }
     this._loaderPromise = null;
+  }
+
+  evictPartIds(partIds = []) {
+    if (!partIds || typeof partIds[Symbol.iterator] !== 'function') return 0;
+    const targets = new Set();
+    for (const raw of partIds) {
+      const pid = _normalizeEvictPartId(raw);
+      if (pid) targets.add(pid);
+    }
+    if (targets.size === 0) return 0;
+
+    let evictedCount = 0;
+    for (const [key, rec] of Array.from(this.entries.entries())) {
+      const normKey = _normalizeEvictPartId(key);
+      if (!normKey || !targets.has(normKey)) continue;
+      this.entries.delete(key);
+      if (this._inflight && typeof this._inflight.delete === 'function') {
+        this._inflight.delete(key);
+        this._inflight.delete(normKey);
+        this._inflight.delete(`${IDB_GLB_PREFIX}${normKey}`);
+      }
+      if (rec) {
+        rec._evicted = true;
+        rec.waiters?.clear?.();
+        if (rec.proto) {
+          _disposePrototypeScene(rec.proto);
+          rec.proto = null;
+        }
+      }
+      evictedCount++;
+    }
+    return evictedCount;
   }
 
   async _getLoader() {
@@ -477,6 +554,10 @@ export class LibraryModelCache {
       })
       .then(gltf => {
         const scene = gltf.scene || gltf.scenes?.[0];
+        if (rec._evicted || this.entries.get(cacheKey) !== rec) {
+          _disposePrototypeScene(scene);
+          return;
+        }
         scene.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(scene);
         const sz = new THREE.Vector3();

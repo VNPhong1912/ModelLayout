@@ -19,6 +19,11 @@ const _memStores = {
 
 const _blobUrlCache = new Map(); // partId -> blob:... URL
 
+// Lớp phủ bộ nhớ tạm cho phiên xem dự án chia sẻ (Ephemeral Shared Overlay — tuyệt đối không ghi đè IndexedDB máy khách)
+const _ephemeralParts = new Map();    // partId -> { id, part, thumbDataUrl, updatedAt }
+const _ephemeralGlbs = new Map();     // partId -> Uint8Array
+const _ephemeralBlobUrls = new Map(); // partId -> blob:... | data:model/gltf-binary;base64,...
+
 let _dbPromise = null;
 let _useMemoryFallback = false;
 
@@ -100,9 +105,16 @@ function _slugifyPartId(text) {
 }
 
 function _normalizePartId(partId) {
-  const raw = String(partId || '').trim();
+  let raw = String(partId || '').trim();
   if (!raw) return '';
+  if (raw.startsWith(`./${IDB_GLB_PREFIX}`)) raw = raw.slice(2);
   return raw.startsWith(IDB_GLB_PREFIX) ? raw.slice(IDB_GLB_PREFIX.length).trim() : raw;
+}
+
+function _isIdbGlbUri(val) {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  return s.startsWith(IDB_GLB_PREFIX) || s.startsWith(`./${IDB_GLB_PREFIX}`);
 }
 
 function _decodeBase64ToBytes(rawStr) {
@@ -141,6 +153,30 @@ function _encodeBytesToBase64(bytes) {
     return btoa(bin);
   }
   return '';
+}
+
+function _normalizeGlbBytesSync(rawPayload) {
+  if (!rawPayload) return null;
+  if (rawPayload instanceof Uint8Array) {
+    return rawPayload.byteLength > 0
+      ? new Uint8Array(rawPayload.buffer, rawPayload.byteOffset, rawPayload.byteLength)
+      : null;
+  }
+  if (rawPayload instanceof ArrayBuffer) {
+    return rawPayload.byteLength > 0 ? new Uint8Array(rawPayload) : null;
+  }
+  if (ArrayBuffer.isView(rawPayload)) {
+    return rawPayload.byteLength > 0
+      ? new Uint8Array(rawPayload.buffer, rawPayload.byteOffset, rawPayload.byteLength)
+      : null;
+  }
+  if (Array.isArray(rawPayload)) {
+    return rawPayload.length > 0 ? Uint8Array.from(rawPayload) : null;
+  }
+  if (typeof rawPayload === 'string') {
+    return _decodeBase64ToBytes(rawPayload);
+  }
+  return null;
 }
 
 async function _normalizeGlbPayload(glbBlobOrBase64) {
@@ -235,11 +271,21 @@ export function revokeGlbBlobUrlIdb(partId) {
 }
 
 /**
- * Lấy ObjectURL `blob:...` đã được nạp sẵn trong bộ nhớ cho partId (hoặc null).
+ * Lấy ObjectURL `blob:...` đã được nạp sẵn trong bộ nhớ cho partId (ưu tiên lớp phủ phiên chia sẻ tạm trước).
  */
 export function getGlbBlobUrlIdb(partId) {
   const pid = _normalizePartId(partId);
   if (!pid) return null;
+  if (_ephemeralBlobUrls.has(pid)) {
+    return _ephemeralBlobUrls.get(pid) || null;
+  }
+  if (_ephemeralGlbs.has(pid)) {
+    const ephUrl = _createObjectUrlForGlb(_ephemeralGlbs.get(pid));
+    if (ephUrl) {
+      _ephemeralBlobUrls.set(pid, ephUrl);
+      return ephUrl;
+    }
+  }
   return _blobUrlCache.get(pid) || null;
 }
 
@@ -248,18 +294,26 @@ export function getGlbBlobUrlIdb(partId) {
  */
 export function resolveGlbUrl(url) {
   if (typeof url !== 'string') return url;
-  if (url.startsWith(IDB_GLB_PREFIX)) {
-    return getGlbBlobUrlIdb(url.slice(IDB_GLB_PREFIX.length));
+  if (_isIdbGlbUri(url)) {
+    return getGlbBlobUrlIdb(_normalizePartId(url));
   }
   return url;
 }
 
 /**
- * Nạp bất đồng bộ ObjectURL GLB từ IndexedDB (hoặc Map dự phòng) nếu chưa có trong bộ đệm.
+ * Nạp bất đồng bộ ObjectURL GLB (ưu tiên lớp phủ chia sẻ tạm trước khi đọc từ IndexedDB / Map dự phòng).
  */
 export async function ensureGlbBlobUrlIdb(partId) {
   const pid = _normalizePartId(partId);
   if (!pid) return null;
+  if (_ephemeralBlobUrls.has(pid)) {
+    return _ephemeralBlobUrls.get(pid) || null;
+  }
+  if (_ephemeralGlbs.has(pid)) {
+    const ephUrl = _createObjectUrlForGlb(_ephemeralGlbs.get(pid));
+    if (ephUrl) _ephemeralBlobUrls.set(pid, ephUrl);
+    return ephUrl;
+  }
   const cached = _blobUrlCache.get(pid);
   if (cached) return cached;
 
@@ -404,7 +458,7 @@ export async function loadAllCustomPartsIdb() {
     glbRecordsMap = new Map(_memStores[STORE_GLBS].entries());
   }
 
-  const out = [];
+  const byId = new Map();
   for (const rec of partRecords) {
     if (!rec || typeof rec !== 'object') continue;
     const part = rec.part ? { ...rec.part } : { ...rec };
@@ -419,9 +473,24 @@ export async function loadAllCustomPartsIdb() {
       _cacheBlobUrlForPart(partId, glbBytesOrBlob);
     }
     const thumbDataUrl = rec.thumbDataUrl ?? part.thumbUrl ?? part.thumb ?? null;
-    out.push({ part, glbBytesOrBlob, thumbDataUrl });
+    byId.set(partId, { part, glbBytesOrBlob, thumbDataUrl });
   }
-  return out;
+
+  // Phủ lên bằng tài sản chia sẻ tạm trong RAM (không can thiệp bản lưu bền vững của máy khách)
+  for (const [pid, ephRec] of _ephemeralParts.entries()) {
+    const part = { ..._cloneJsonSafe(ephRec.part), id: pid };
+    if (!part.glbUrl) part.glbUrl = `${IDB_GLB_PREFIX}${pid}`;
+    const ephBytes = _ephemeralGlbs.get(pid) || null;
+    if (ephBytes && !_ephemeralBlobUrls.has(pid)) {
+      const ephUrl = _createObjectUrlForGlb(ephBytes);
+      if (ephUrl) _ephemeralBlobUrls.set(pid, ephUrl);
+    }
+    const glbBytesOrBlob = ephBytes ?? byId.get(pid)?.glbBytesOrBlob ?? null;
+    const thumbDataUrl = ephRec.thumbDataUrl ?? part.thumbDataUrl ?? part.thumbUrl ?? part.thumb ?? null;
+    byId.set(pid, { part, glbBytesOrBlob, thumbDataUrl });
+  }
+
+  return Array.from(byId.values());
 }
 
 /**
@@ -520,4 +589,265 @@ export async function clearProjectDraftIdb(key = 'autosave') {
   }
 
   return { ok: true, key: draftKey };
+}
+
+/**
+ * Lấy danh sách toàn bộ partId hiện đang nằm trong lớp phủ chia sẻ tạm (để thu hồi prototype 3D tương ứng).
+ */
+export function getEphemeralSharedPartIds() {
+  return Array.from(new Set([
+    ..._ephemeralParts.keys(),
+    ..._ephemeralGlbs.keys(),
+    ..._ephemeralBlobUrls.keys()
+  ]));
+}
+
+/**
+ * Xóa toàn bộ lớp phủ tài sản chia sẻ tạm trong bộ nhớ và thu hồi các ObjectURL tạm.
+ */
+export function clearEphemeralSharedAssets() {
+  const clearedCount = _ephemeralParts.size || _ephemeralGlbs.size || _ephemeralBlobUrls.size;
+  for (const url of _ephemeralBlobUrls.values()) {
+    if (typeof url === 'string' && url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }
+  }
+  _ephemeralBlobUrls.clear();
+  _ephemeralParts.clear();
+  _ephemeralGlbs.clear();
+  return clearedCount;
+}
+
+/**
+ * Đăng ký tài sản tùy chỉnh & nhị phân GLB từ gói dự án chia sẻ vào lớp phủ RAM (không ghi vào IndexedDB).
+ */
+export function registerEphemeralSharedAssets(customParts = [], glbs = []) {
+  clearEphemeralSharedAssets();
+
+  if (Array.isArray(glbs)) {
+    for (const item of glbs) {
+      if (!item || typeof item !== 'object') continue;
+      const pid = _normalizePartId(item.id || item.partId);
+      if (!pid) continue;
+      const bytes = _normalizeGlbBytesSync(item.bytes ?? item.data ?? item.glb ?? item.base64);
+      if (!bytes || bytes.byteLength === 0) continue;
+      _ephemeralGlbs.set(pid, bytes);
+      const url = _createObjectUrlForGlb(bytes);
+      if (url) _ephemeralBlobUrls.set(pid, url);
+    }
+  }
+
+  if (Array.isArray(customParts)) {
+    const now = Date.now();
+    for (const entry of customParts) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rawPart = entry.part && typeof entry.part === 'object' ? entry.part : entry;
+      let rawId = rawPart.id || entry.id || rawPart.libId || '';
+      if (!rawId && typeof rawPart.tplId === 'string' && rawPart.tplId.startsWith('lib:')) {
+        rawId = rawPart.tplId.slice(4);
+      }
+      if (!rawId && _isIdbGlbUri(rawPart.glbUrl)) rawId = rawPart.glbUrl;
+      if (!rawId && _isIdbGlbUri(rawPart.model)) rawId = rawPart.model;
+      const pid = _normalizePartId(rawId);
+      if (!pid) continue;
+
+      const hasGlb = _ephemeralGlbs.has(pid);
+      const cleanThumb = entry.thumbDataUrl ?? rawPart.thumbDataUrl ?? rawPart.thumbUrl ?? rawPart.thumb ?? null;
+      const part = {
+        ..._cloneJsonSafe(rawPart),
+        id: pid
+      };
+      if (hasGlb) {
+        part.glbUrl = `${IDB_GLB_PREFIX}${pid}`;
+        if (!part.model || _isIdbGlbUri(part.model)) {
+          part.model = part.glbUrl;
+        }
+      } else if (!part.glbUrl && _isIdbGlbUri(part.model)) {
+        part.glbUrl = `${IDB_GLB_PREFIX}${pid}`;
+      }
+      if (cleanThumb && !part.thumbUrl) {
+        part.thumbUrl = cleanThumb;
+      }
+
+      _ephemeralParts.set(pid, {
+        id: pid,
+        part,
+        thumbDataUrl: cleanThumb,
+        updatedAt: now
+      });
+    }
+  }
+
+  return {
+    countParts: _ephemeralParts.size,
+    countGlbs: _ephemeralGlbs.size
+  };
+}
+
+/**
+ * Lưu vĩnh viễn toàn bộ tài sản trong lớp phủ chia sẻ tạm vào IndexedDB khi nhân bản dự án (allow_clone).
+ */
+export async function persistEphemeralSharedAssetsToIdb() {
+  const partEntries = Array.from(_ephemeralParts.entries());
+  const glbEntries = Array.from(_ephemeralGlbs.entries());
+  const handledIds = new Set();
+  let savedCount = 0;
+
+  for (const [pid, rec] of partEntries) {
+    handledIds.add(pid);
+    const glbBytes = _ephemeralGlbs.get(pid) || null;
+    const res = await saveCustomPartIdb(rec.part, glbBytes, rec.thumbDataUrl || null);
+    if (res?.ok) savedCount++;
+  }
+
+  for (const [pid, glbBytes] of glbEntries) {
+    if (handledIds.has(pid)) continue;
+    const res = await saveCustomPartIdb({ id: pid, name: pid }, glbBytes, null);
+    if (res?.ok) savedCount++;
+  }
+
+  clearEphemeralSharedAssets();
+  return { ok: true, savedCount };
+}
+
+async function _readRawGlbByPartId(partId) {
+  const pid = _normalizePartId(partId);
+  if (!pid) return null;
+  if (_ephemeralGlbs.has(pid)) return _ephemeralGlbs.get(pid);
+
+  const db = await _getDb();
+  let glbRec = null;
+  if (db) {
+    try {
+      const tx = db.transaction([STORE_GLBS], 'readonly');
+      glbRec = await _reqToPromise(tx.objectStore(STORE_GLBS).get(pid));
+    } catch (_) {
+      glbRec = _memStores[STORE_GLBS].get(pid) || null;
+    }
+  } else {
+    glbRec = _memStores[STORE_GLBS].get(pid) || null;
+  }
+  return _extractGlbBytesOrBlob(glbRec);
+}
+
+function _collectCustomIdsFromItem(item, outIds) {
+  if (!item || typeof item !== 'object') return;
+  if (_isIdbGlbUri(item.glbUrl)) {
+    const pid = _normalizePartId(item.glbUrl);
+    if (pid) outIds.add(pid);
+  }
+  if (_isIdbGlbUri(item.model)) {
+    const pid = _normalizePartId(item.model);
+    if (pid) outIds.add(pid);
+  }
+  if (_isIdbGlbUri(item.meshUrl)) {
+    const pid = _normalizePartId(item.meshUrl);
+    if (pid) outIds.add(pid);
+  }
+  if (typeof item.libId === 'string' && item.libId.trim()) {
+    const pid = _normalizePartId(item.libId);
+    if (pid) outIds.add(pid);
+  }
+  if (typeof item.tplId === 'string' && item.tplId.trim().startsWith('lib:')) {
+    const pid = _normalizePartId(item.tplId.trim().slice(4));
+    if (pid) outIds.add(pid);
+  }
+}
+
+/**
+ * Thu thập toàn bộ metadata thiết bị tùy chỉnh và byte nhị phân GLB được tham chiếu trong dự án để đóng gói chia sẻ / xuất .fcad.
+ */
+export async function collectReferencedCustomAssets(projectObj) {
+  const proj = projectObj && typeof projectObj === 'object' ? projectObj : {};
+  const partsList = Array.isArray(proj.parts)
+    ? proj.parts
+    : (Array.isArray(proj.factory?.parts) ? proj.factory.parts : []);
+  const catalogList = Array.isArray(proj.customCatalog)
+    ? proj.customCatalog
+    : (Array.isArray(proj.factory?.customCatalog) ? proj.factory.customCatalog : []);
+
+  const referencedIds = new Set();
+  for (const p of partsList) {
+    _collectCustomIdsFromItem(p, referencedIds);
+  }
+
+  const catalogById = new Map();
+  for (const c of catalogList) {
+    if (!c || typeof c !== 'object') continue;
+    _collectCustomIdsFromItem(c, referencedIds);
+    const hasIdbUrl = _isIdbGlbUri(c.glbUrl) || _isIdbGlbUri(c.model);
+    if (hasIdbUrl) {
+      const cid = _normalizePartId(
+        c.id || c.libId ||
+        (typeof c.tplId === 'string' && c.tplId.startsWith('lib:') ? c.tplId.slice(4) : '') ||
+        c.glbUrl || c.model
+      );
+      if (cid) {
+        referencedIds.add(cid);
+        if (!catalogById.has(cid)) catalogById.set(cid, c);
+      }
+    }
+  }
+
+  if (referencedIds.size === 0) {
+    return { customParts: [], glbs: [] };
+  }
+
+  const allLoaded = await loadAllCustomPartsIdb();
+  const loadedById = new Map();
+  if (Array.isArray(allLoaded)) {
+    for (const rec of allLoaded) {
+      const pid = _normalizePartId(rec?.part?.id);
+      if (pid) loadedById.set(pid, rec);
+    }
+  }
+
+  const customParts = [];
+  const glbs = [];
+
+  for (const pid of referencedIds) {
+    const loadedRec = loadedById.get(pid) || null;
+    const catEntry = catalogById.get(pid) || null;
+    let rawGlb = _ephemeralGlbs.get(pid) ?? loadedRec?.glbBytesOrBlob ?? null;
+    if (!rawGlb) {
+      rawGlb = await _readRawGlbByPartId(pid);
+    }
+    const normBytes = await _normalizeGlbPayload(rawGlb);
+    const cleanBytes = normBytes instanceof Uint8Array && normBytes.byteLength > 0
+      ? new Uint8Array(normBytes)
+      : null;
+
+    if (!loadedRec && !catEntry && !cleanBytes) {
+      continue;
+    }
+
+    const basePart = loadedRec?.part
+      ? _cloneJsonSafe(loadedRec.part)
+      : (catEntry ? _cloneJsonSafe(catEntry) : { id: pid, name: pid });
+    basePart.id = pid;
+    if (!basePart.glbUrl) {
+      basePart.glbUrl = `${IDB_GLB_PREFIX}${pid}`;
+    }
+    if (!basePart.size && (basePart.l || basePart.w || basePart.h)) {
+      basePart.size = {
+        l: Number(basePart.l) || 1000,
+        w: Number(basePart.w) || 1000,
+        h: Number(basePart.h) || 1000
+      };
+    }
+    const thumb = loadedRec?.thumbDataUrl ?? basePart.thumbDataUrl ?? basePart.thumbUrl ?? basePart.thumb ?? null;
+    if (thumb) {
+      if (!basePart.thumbUrl) basePart.thumbUrl = thumb;
+      if (!basePart.thumbDataUrl) basePart.thumbDataUrl = thumb;
+    }
+    customParts.push(basePart);
+
+    if (cleanBytes) {
+      glbs.push({ id: pid, bytes: cleanBytes });
+    }
+  }
+
+  return { customParts, glbs };
 }

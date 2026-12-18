@@ -73,6 +73,9 @@ export const ICONS = {
   chevronRight: S('<polyline points="9 18 15 12 9 6"/>'),
   chevronLeft: S('<polyline points="15 18 9 12 15 6"/>'),
   cpu: S('<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="0.8"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>'),
+  share: S('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>'),
+  lock: S('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  globe: S('<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18"/>'),
   partBatchOp: S('<circle cx="6.5" cy="7.5" r="2.2"/><path d="M2.5 19v-2a3 3 0 0 1 3-3h2"/><circle cx="17.5" cy="7.5" r="2.2"/><path d="M21.5 19v-2a3 3 0 0 0-3-3h-2"/><circle cx="12" cy="6.2" r="2.6"/><path d="M7.8 20v-2.4a3.4 3.4 0 0 1 3.4-3.4h1.6a3.4 3.4 0 0 1 3.4 3.4V20"/>'),
 
   // Technical 2D icons for factory & building items

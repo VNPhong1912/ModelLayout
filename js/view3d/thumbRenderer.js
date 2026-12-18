@@ -125,6 +125,24 @@ export class StudioThumbRenderer {
     return this._cache.get(key) || null;
   }
 
+  evictPartIds(partIds = []) {
+    if (!partIds) return 0;
+    let removed = 0;
+    for (const raw of partIds) {
+      let pid = String(raw || '').trim();
+      if (!pid) continue;
+      if (pid.startsWith('idb://glb/')) pid = pid.slice(10).trim();
+      if (pid.startsWith('lib:')) pid = pid.slice(4).trim();
+      if (!pid) continue;
+      for (const key of [pid, `lib:${pid}`]) {
+        if (this._cache.delete(key)) removed += 1;
+        this._pendingTargets.delete(key);
+        this._queuedKeys.delete(key);
+      }
+    }
+    return removed;
+  }
+
   /**
    * Đăng ký 1 thẻ <img> trong danh mục để nhận ảnh 3D studio bất đồng bộ (mượt 60fps).
    */

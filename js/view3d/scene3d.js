@@ -6261,7 +6261,8 @@ export class FactoryScene3D {
       });
     });
 
-    // 2. Nút nhanh đồng trục "+ Thêm tầng (+m)" trên đỉnh chồng tầng khi đang mở bảng Tách tầng 3D (1 chạm tạo ngay, không vẽ cọc gióng dọc rối mắt)
+    // 2. Nút nhanh đồng trục "+ Thêm tầng (+m)" trên đỉnh chồng tầng khi đang mở bảng Tách tầng 3D (ẩn khi khóa Chỉ xem)
+    if (this.store.isViewOnlyShareLocked?.()) return;
     const topLv = levels[levels.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
     const stepMm = this.store.computeLevelWallTopStepMm
       ? this.store.computeLevelWallTopStepMm(topLv.id)

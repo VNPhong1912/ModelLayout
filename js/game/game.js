@@ -90,7 +90,28 @@ import { studioThumbRenderer, compactCatalogTitle, BATCH_OP_ASSET_ID } from '../
 import { ViewCube3D } from '../ui/viewCube.js';
 import { FactorySimEngine } from '../sim/simEngine.js';
 import { exportAutoCadDxf, exportProjectJson, parseAndValidateProjectJson } from '../io/projectStore.js';
-import { saveCustomPartIdb } from '../io/idbAssetStore.js';
+import {
+  saveCustomPartIdb,
+  collectReferencedCustomAssets,
+  registerEphemeralSharedAssets,
+  clearEphemeralSharedAssets,
+  getEphemeralSharedPartIds,
+  persistEphemeralSharedAssetsToIdb
+} from '../io/idbAssetStore.js';
+import {
+  normalizeShareCode,
+  isValidShareCode,
+  generateRandomShareCode,
+  getSavedShareRecord,
+  listSavedShareRecords,
+  packShareBundle,
+  unpackShareBundle,
+  publishShareBundle,
+  fetchShareBundle,
+  deleteShareCode,
+  buildShareUrl,
+  downloadFcadBundle
+} from '../io/cloudShare.js';
 import { CinemaRecorder } from '../io/cinemaRecorder.js';
 import { PartImportController } from '../import/importPart.js';
 import { computeSmartAlignment } from './smartAlign.js';
@@ -1838,7 +1859,48 @@ function syncBuildBarVisibility() {
   }
 }
 
+function guardNotViewOnlyShare(silent = false) {
+  if (store.isViewOnlyShareLocked()) {
+    if (!silent) toast(t('share_locked_toast'), true);
+    return false;
+  }
+  return true;
+}
+
+function syncShareSessionUI() {
+  const sess = store.ephemeralShareSession;
+  const locked = store.isViewOnlyShareLocked();
+  document.body.classList.toggle('share-view-locked', locked);
+  const bar = document.getElementById('shareSessionBar');
+  if (!bar) return;
+  if (!sess) {
+    bar.classList.add('hidden');
+    bar.classList.remove('allow-clone', 'has-simbar');
+    return;
+  }
+  const allowClone = sess.mode === 'allow_clone';
+  bar.classList.remove('hidden');
+  bar.classList.toggle('allow-clone', allowClone);
+  bar.classList.toggle('has-simbar', workspaceMode === 'sim');
+  const badgeEl = document.getElementById('lblShareBannerBadge');
+  if (badgeEl) {
+    badgeEl.textContent = t(
+      allowClone ? 'share_banner_clone_badge' : 'share_banner_view_badge',
+      { code: sess.code }
+    );
+  }
+  const titleEl = document.getElementById('lblShareBannerTitle');
+  if (titleEl) {
+    titleEl.textContent = sess.title || store.factory?.meta?.name || '—';
+  }
+  document.getElementById('btnShareCloneLocal')?.classList.toggle('hidden', !allowClone);
+}
+
 function setWorkspaceMode(ws) {
+  if (store.isViewOnlyShareLocked() && ws !== 'sim' && ws !== 'present') {
+    toast(t('share_locked_toast'), true);
+    ws = workspaceMode === 'sim' ? 'sim' : 'present';
+  }
   const wantBuild = ws === 'build';
   const normalized = ws === 'sim' ? 'sim' : (ws === 'present' ? 'present' : 'furnish');
   const prevMode = workspaceMode;
@@ -1860,6 +1922,7 @@ function setWorkspaceMode(ws) {
   });
   requestAnimationFrame(updateModeSliderThumb);
   document.getElementById('simBar').classList.toggle('hidden', normalized !== 'sim');
+  syncShareSessionUI();
   if (normalized === 'sim' || normalized === 'present') {
     document.getElementById('tray').classList.add('hidden');
   } else {
@@ -4565,6 +4628,7 @@ function renderLevelsBar() {
       upWsBtn.textContent = '↑';
       upWsBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (!guardNotViewOnlyShare()) return;
         const res = store.addUpperWorkshopFromWorkshop(ws.id);
         if (!res) return;
         syncGroundPlaneToActiveLevel();
@@ -4583,6 +4647,7 @@ function renderLevelsBar() {
       editBtn.innerHTML = '✎';
       editBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (!guardNotViewOnlyShare()) return;
         editingWorkshopId = editingWorkshopId === ws.id ? null : ws.id;
         renderLevelInlineEditor();
       });
@@ -4604,6 +4669,7 @@ function renderLevelsBar() {
         chip.textContent = tag;
         chip.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          if (!guardNotViewOnlyShare()) return;
           closeFloorStackPicker3D(lv.id);
           setWorkspaceMode('furnish');
           layoutCfg.drawFloor = true;
@@ -4621,6 +4687,7 @@ function renderLevelsBar() {
       addTopChip.textContent = `+${formatLevelShortTag(levelsAsc.length + 1)}`;
       addTopChip.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (!guardNotViewOnlyShare()) return;
         const newLv = store.addEmptyUpperLevel();
         closeFloorStackPicker3D(newLv.id);
         setWorkspaceMode('furnish');
@@ -4718,6 +4785,7 @@ function renderLevelsBar() {
     editBtn.innerHTML = '✎';
     editBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
+      if (!guardNotViewOnlyShare()) return;
       editingLevelId = editingLevelId === lv.id ? null : lv.id;
       renderLevelInlineEditor();
     });
@@ -4750,6 +4818,7 @@ document.getElementById('levelScopeSwitch')?.addEventListener('click', (e) => {
 
 document.getElementById('btnAddLevel')?.addEventListener('click', (e) => {
   e.stopPropagation();
+  if (!guardNotViewOnlyShare()) return;
   if (store.spatialScopeMode === 'workshop') {
     closeFloorStackPicker3D(store.activeLevelId);
     setWorkspaceMode('furnish');
@@ -5458,11 +5527,13 @@ let dragDepth = 0;
 
 window.addEventListener('dragenter', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
+  if (store.isViewOnlyShareLocked()) return;
   e.preventDefault();
   dragDepth++;
   dropOverlay.classList.remove('hidden');
 });
 window.addEventListener('dragover', (e) => {
+  if (store.isViewOnlyShareLocked()) return;
   if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
 });
 window.addEventListener('dragleave', (e) => {
@@ -5475,7 +5546,12 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   dropOverlay.classList.add('hidden');
+  if (!guardNotViewOnlyShare()) return;
   const file = e.dataTransfer.files[0];
+  if (file && /\.fcad$/i.test(file.name)) {
+    void openFcadFile(file);
+    return;
+  }
   if (file && /\.(factory\.)?json$/i.test(file.name)) {
     openProjectJsonFile(file);
     return;
@@ -5637,6 +5713,11 @@ stage.addEventListener('pointerdown', (e) => {
     if (e.button === 0) {
       floorPickerClickStart = { x: e.clientX, y: e.clientY };
     }
+    return;
+  }
+
+  // Phiên chia sẻ Chỉ Xem (view_only) khi đang ở tab Mô phỏng: cho phép OrbitControls xoay/zoom 3D tự do, khóa chọn/kéo/mở khay
+  if (store.isViewOnlyShareLocked()) {
     return;
   }
 
@@ -6497,6 +6578,7 @@ window.addEventListener('pointerup', (e) => {
     if (fpStart && e.button === 0 && e.target === canvas && Math.hypot(e.clientX - fpStart.x, e.clientY - fpStart.y) <= 6) {
       const fpHit = scene3d.floorPickerAtPointer?.(e.clientX, e.clientY);
       if (fpHit?.kind === 'add_level') {
+        if (!guardNotViewOnlyShare()) return;
         const lv = store.addCoaxialLevel({ activateNow: false });
         renderLevelsBar();
         scene3d.flyToFloorStackOverview?.(520);
@@ -6767,7 +6849,7 @@ function openArchEditAtPointer(clientX, clientY) {
 
 canvas.addEventListener('dblclick', (e) => {
   if (!ready) return;
-  if (workspaceMode === 'present') {
+  if (workspaceMode === 'present' || store.isViewOnlyShareLocked()) {
     const part = partAtPointer(e.clientX, e.clientY);
     if (part) {
       const span = Math.max(2400, (part.l || 1000) * 2.2, (part.w || 1000) * 2.2);
@@ -6846,6 +6928,14 @@ window.addEventListener('keydown', (e) => {
         document.getElementById('presentInspectCard').classList.add('hidden');
         return;
       }
+      if (store.isViewOnlyShareLocked()) {
+        if (presState.camMode === 'walk') {
+          setPresentationCamMode('free');
+        } else {
+          setWorkspaceMode('sim');
+        }
+        return;
+      }
       setWorkspaceMode('furnish');
       return;
     }
@@ -6911,6 +7001,33 @@ window.addEventListener('keydown', (e) => {
       finishWallDraft();
       return;
     }
+  }
+
+  if (store.isViewOnlyShareLocked()) {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const viewKeyMap = { '1': 'front', '3': 'right', '7': 'top', '9': 'bottom', '0': 'iso' };
+      if (viewKeyMap[k]) {
+        e.preventDefault();
+        flyViewCubeStandard(viewKeyMap[k]);
+        return;
+      }
+      if (k === 'z') {
+        enterCadZoomMode();
+        return;
+      }
+      if (st.mode === 'zoomWin' && (k === 'e' || k === 'a')) {
+        stopPlacing();
+        scene3d.frameVisibleOrSelected(false, false);
+        return;
+      }
+      if (k === 'escape') {
+        if (store.floorPickerOpen) { closeFloorStackPicker3D(null); return; }
+        if (!levelBarPop.classList.contains('hidden')) { closeAllMenus(); return; }
+        if (popups.closeTopmost()) return;
+        if (st.mode === 'zoomWin') { zoomMarquee.classList.add('hidden'); stopPlacing(); return; }
+      }
+    }
+    return;
   }
 
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); store.undo(); return; }
@@ -7951,6 +8068,7 @@ function renderLineResourceBoard(simMetrics = null, isLiveTick = false) {
 function toggleLineResourceBoard(forceOpen = null, scopeKey = null) {
   if (!lineResBoardEl) return;
   const willOpen = forceOpen !== null ? forceOpen : lineResBoardEl.classList.contains('hidden');
+  if (willOpen && !guardNotViewOnlyShare()) return;
   if (scopeKey) activeLineResourceScope = scopeKey;
   else if (willOpen && simEngine?.activeLineKeys instanceof Set && simEngine.activeLineKeys.size === 1) {
     activeLineResourceScope = Array.from(simEngine.activeLineKeys)[0];
@@ -8265,6 +8383,30 @@ function renderViewChips() {
   }
 }
 
+const _activeEphemeralCustomIds = new Set();
+
+function evictCustomPartGpuCaches(partIds) {
+  if (!partIds) return;
+  const list = Array.from(partIds).filter(Boolean);
+  if (!list.length) return;
+  scene3d?.modelCache?.evictPartIds?.(list);
+  studioThumbRenderer?.evictPartIds?.(list);
+}
+
+function clearActiveShareSessionForNewLocalProject() {
+  if (!store.ephemeralShareSession) return;
+  const evictedIds = new Set([..._activeEphemeralCustomIds, ...getEphemeralSharedPartIds()]);
+  _activeEphemeralCustomIds.clear();
+  clearEphemeralSharedAssets();
+  evictCustomPartGpuCaches(evictedIds);
+  store.ephemeralShareSession = null;
+  store._preShareLocalProjectBackup = null;
+  store._preShareHadSavedLocal = false;
+  syncShareSessionUI();
+  stripShareQueryFromUrl();
+  void loadLibrary(store);
+}
+
 // Hộp thoại Dự án mới / Tự xây mặt bằng từ số 0
 const modalNewProj = document.getElementById('modalNewProject');
 function initNewProjectModal() {
@@ -8285,6 +8427,8 @@ function initNewProjectModal() {
       <div class="tpl-desc">${_escRes(loc.desc)}</div>
     `;
     btn.addEventListener('click', () => {
+      if (!guardNotViewOnlyShare()) return;
+      clearActiveShareSessionForNewLocalProject();
       store.newProjectFromTemplate(tpl.id);
       simEngine.setActiveLines('ALL');
       simEngine.reset();
@@ -8306,11 +8450,14 @@ function initNewProjectModal() {
 initNewProjectModal();
 
 document.getElementById('btnNewProject').addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   modalNewProj.classList.remove('hidden');
 });
 document.getElementById('btnLoadSmartFactory')?.addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
+  clearActiveShareSessionForNewLocalProject();
   store.newProjectFromTemplate('ems-3floor-megafactory');
   simEngine.setActiveLines('ALL');
   simEngine.reset();
@@ -8323,6 +8470,7 @@ document.getElementById('btnCloseNewProj').addEventListener('click', () => modal
 
 const btnNameEditEl = document.getElementById('btnNameEdit');
 btnNameEditEl.addEventListener('click', async () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   const name = await popups.prompt({
     title: t('prompt_project_name_title'),
@@ -8334,7 +8482,11 @@ btnNameEditEl.addEventListener('click', async () => {
   if (name && name.trim()) { store.factory.meta.name = name.trim(); store.emit('change'); }
 });
 function openProjectJsonFile(file) {
-  if (!file) return;
+  if (!file || !guardNotViewOnlyShare()) return;
+  if (/\.fcad$/i.test(file.name || '')) {
+    void openFcadFile(file);
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
     const parsed = parseAndValidateProjectJson(String(reader.result || ''));
@@ -8342,6 +8494,7 @@ function openProjectJsonFile(file) {
       toast(parsed.error || t('proj_invalid_json'), true, true);
       return;
     }
+    clearActiveShareSessionForNewLocalProject();
     store.loadProject(parsed.project);
     simEngine.setActiveLines('ALL');
     simEngine.reset();
@@ -8354,11 +8507,13 @@ function openProjectJsonFile(file) {
 }
 
 document.getElementById('btnSaveProjectJson')?.addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   exportProjectJson(store);
   toast(t('proj_save_json'));
 });
 document.getElementById('btnOpenProjectJson')?.addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   document.getElementById('inpProjectJsonFile')?.click();
 });
@@ -8397,6 +8552,7 @@ document.getElementById('btnRailRecord')?.addEventListener('click', (e) => {
 });
 
 document.getElementById('btnExport').addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   exportAutoCadDxf(store, 'all');
   toast('Đã tải bản vẽ AutoCAD .DXF (1:1 mm)');
@@ -8528,6 +8684,7 @@ function renderRoutingBoard() {
 
 function toggleRoutingBoard(forceOpen = null, flowMode = null, lineKey = null) {
   const willOpen = forceOpen !== null ? forceOpen : routingBoardEl.classList.contains('hidden');
+  if (willOpen && !guardNotViewOnlyShare()) return;
   routingBoardEl.classList.toggle('hidden', !willOpen);
   document.getElementById('btnSimRouting').classList.toggle('active', willOpen);
   updateSelToolbar();
@@ -8782,6 +8939,7 @@ const importer = new PartImportController(store, () => THREE, {
 });
 
 document.getElementById('btnOpenImport').addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
   closeAllMenus();
   importer.openPicker();
 });
@@ -12367,7 +12525,516 @@ window.addEventListener('keydown', (e) => {
   }
 });
 document.getElementById('btnPresExit')?.addEventListener('click', () => {
+  setWorkspaceMode(store.isViewOnlyShareLocked() ? 'sim' : 'furnish');
+});
+
+// ==================== WAVE 35: HỆ THỐNG CHIA SẺ ĐA THIẾT BỊ QUA MÃ CHỮ-SỐ & GÓI .FCAD ====================
+const modalShareEl = document.getElementById('modalShareProject');
+const inpSharePublishCodeEl = document.getElementById('inpSharePublishCode');
+const inpShareJoinCodeEl = document.getElementById('inpShareJoinCode');
+const shareModalStatusEl = document.getElementById('shareModalStatus');
+const shareResultBoxEl = document.getElementById('shareResultBox');
+let _selectedSharePerm = 'view_only';
+let _shareBusy = false;
+
+if (modalShareEl) {
+  popups.register('shareModal', modalShareEl, {
+    isModalBackdrop: true,
+    dragTargetEl: modalShareEl.querySelector('.gmodal') || modalShareEl,
+    ignoreOutsideSelectors: ['#btnIslandShare', '#btnMenuShare']
+  });
+}
+
+function stripShareQueryFromUrl() {
+  try {
+    const u = new URL(window.location.href);
+    if (u.searchParams.has('share')) {
+      u.searchParams.delete('share');
+      window.history.replaceState(null, '', `${u.pathname}${u.search}${u.hash}`);
+    }
+  } catch (_) {}
+}
+
+function setShareQueryInUrl(code) {
+  try {
+    const u = new URL(window.location.href);
+    u.searchParams.delete('showcase');
+    u.searchParams.set('share', code);
+    window.history.replaceState(null, '', `${u.pathname}${u.search}`);
+  } catch (_) {}
+}
+
+function setShareModalStatus(msg, kind = 'info') {
+  if (!shareModalStatusEl) return;
+  if (!msg) {
+    shareModalStatusEl.textContent = '';
+    shareModalStatusEl.classList.add('hidden');
+    shareModalStatusEl.classList.remove('err', 'ok');
+    return;
+  }
+  shareModalStatusEl.textContent = msg;
+  shareModalStatusEl.classList.remove('hidden', 'err', 'ok');
+  if (kind === 'err') shareModalStatusEl.classList.add('err');
+  else if (kind === 'ok') shareModalStatusEl.classList.add('ok');
+}
+
+function selectSharePermission(mode) {
+  _selectedSharePerm = mode === 'allow_clone' ? 'allow_clone' : 'view_only';
+  document.querySelectorAll('#sharePermGrid [data-share-perm]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.sharePerm === _selectedSharePerm);
+  });
+}
+
+function syncSharePublishCodeState() {
+  if (!inpSharePublishCodeEl) return;
+  const code = normalizeShareCode(inpSharePublishCodeEl.value);
+  const rec = code ? getSavedShareRecord(code) : null;
+  const ctaLbl = document.getElementById('lblSharePublishCta');
+  if (ctaLbl) {
+    ctaLbl.textContent = rec ? t('share_update_cta') : t('share_publish_cta');
+  }
+  if (rec && shareResultBoxEl) {
+    shareResultBoxEl.classList.remove('hidden');
+    const bigEl = document.getElementById('lblShareActiveCode');
+    const urlEl = document.getElementById('inpShareDirectUrl');
+    if (bigEl) bigEl.textContent = rec.code;
+    if (urlEl) urlEl.value = buildShareUrl(rec.code);
+  } else if (shareResultBoxEl) {
+    shareResultBoxEl.classList.add('hidden');
+  }
+}
+
+function renderOwnedShareChips() {
+  const wrap = document.getElementById('shareOwnedWrap');
+  const box = document.getElementById('shareOwnedChips');
+  if (!wrap || !box) return;
+  const list = listSavedShareRecords();
+  box.innerHTML = '';
+  if (!list.length) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  for (const rec of list.slice(0, 8)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'share-owned-chip';
+    btn.textContent = rec.code;
+    btn.title = `${rec.title || rec.code} (${rec.mode === 'allow_clone' ? t('share_perm_clone') : t('share_perm_view')})`;
+    btn.addEventListener('click', () => {
+      if (inpSharePublishCodeEl) inpSharePublishCodeEl.value = rec.code;
+      selectSharePermission(rec.mode);
+      setShareModalStatus('');
+      syncSharePublishCodeState();
+    });
+    box.appendChild(btn);
+  }
+}
+
+function switchShareModalTab(tab) {
+  const forceJoin = store.isViewOnlyShareLocked();
+  const activeTabName = (forceJoin || tab === 'join') ? 'join' : 'publish';
+  document.getElementById('btnShareTabPublish')?.classList.toggle('active', activeTabName === 'publish');
+  document.getElementById('btnShareTabJoin')?.classList.toggle('active', activeTabName === 'join');
+  document.getElementById('paneSharePublish')?.classList.toggle('hidden', activeTabName !== 'publish');
+  document.getElementById('paneShareJoin')?.classList.toggle('hidden', activeTabName !== 'join');
+  setShareModalStatus('');
+  if (activeTabName === 'join') {
+    requestAnimationFrame(() => inpShareJoinCodeEl?.focus());
+  } else {
+    renderOwnedShareChips();
+    syncSharePublishCodeState();
+    requestAnimationFrame(() => inpSharePublishCodeEl?.focus());
+  }
+}
+
+function openShareModal(preferredTab = 'publish') {
+  closeAllMenus();
+  if (!modalShareEl) return;
+  if (inpSharePublishCodeEl && !normalizeShareCode(inpSharePublishCodeEl.value)) {
+    const owned = listSavedShareRecords();
+    inpSharePublishCodeEl.value = owned[0]?.code || generateRandomShareCode();
+    if (owned[0]?.mode) selectSharePermission(owned[0].mode);
+  }
+  modalShareEl.classList.remove('hidden');
+  switchShareModalTab(preferredTab);
+}
+
+async function copyTextSafe(txt) {
+  const val = String(txt || '');
+  if (!val) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function handlePublishShareCode() {
+  if (_shareBusy || !guardNotViewOnlyShare()) return;
+  const rawCode = inpSharePublishCodeEl?.value || '';
+  const code = normalizeShareCode(rawCode);
+  if (!code || !isValidShareCode(code)) {
+    setShareModalStatus(t('share_err_invalid_code'), 'err');
+    inpSharePublishCodeEl?.focus();
+    return;
+  }
+  if (inpSharePublishCodeEl) inpSharePublishCodeEl.value = code;
+
+  _shareBusy = true;
+  setShareModalStatus(t('share_publishing'), 'info');
+  try {
+    const customAssets = await collectReferencedCustomAssets(store.factory);
+    const packed = await packShareBundle(store.factory, customAssets, { compress: true });
+    if (!packed.ok || !packed.bytes) {
+      setShareModalStatus(packed.error || t('proj_invalid_json'), 'err');
+      return;
+    }
+    const pub = await publishShareBundle({
+      code,
+      mode: _selectedSharePerm,
+      title: store.factory?.meta?.name || 'Factory Layout',
+      bundleBytes: packed.bytes
+    });
+    if (!pub.ok) {
+      if (pub.error === 'CODE_TAKEN' || pub.status === 409) {
+        setShareModalStatus(t('share_err_code_taken', { code }), 'err');
+      } else if (pub.error === 'PAYLOAD_TOO_LARGE' || pub.status === 413) {
+        setShareModalStatus(t('share_err_too_large'), 'err');
+      } else if (pub.error === 'INVALID_CODE') {
+        setShareModalStatus(t('share_err_invalid_code'), 'err');
+      } else {
+        setShareModalStatus(t('share_err_network'), 'err');
+      }
+      return;
+    }
+
+    renderOwnedShareChips();
+    syncSharePublishCodeState();
+    const okMsg = pub.updated
+      ? t('share_updated_ok', { code: pub.code })
+      : t('share_published_ok', { code: pub.code });
+    setShareModalStatus(okMsg, 'ok');
+    toast(okMsg);
+  } finally {
+    _shareBusy = false;
+  }
+}
+
+async function openSharedCodeSession(rawCode, { fromUrl = false } = {}) {
+  const code = normalizeShareCode(rawCode);
+  if (!code) {
+    setShareModalStatus(t('share_err_invalid_code'), 'err');
+    if (fromUrl) toast(t('share_err_invalid_code'), true);
+    return false;
+  }
+  if (_shareBusy) return false;
+  _shareBusy = true;
+  setShareModalStatus(t('share_loading_code', { code }), 'info');
+  if (fromUrl) toast(t('share_loading_code', { code }));
+
+  try {
+    await store.capturePreShareBackup();
+    const res = await fetchShareBundle(code);
+    if (!res.ok || !res.project) {
+      const errMsg = (res.error === 'NOT_FOUND' || res.status === 404)
+        ? t('share_err_not_found', { code })
+        : t('share_err_network');
+      setShareModalStatus(errMsg, 'err');
+      toast(errMsg, true, true);
+      if (fromUrl) stripShareQueryFromUrl();
+      return false;
+    }
+
+    if (simEngine.running) simEngine.pause();
+    const nextEphIds = new Set([
+      ...(res.customParts || []).map(cp => String(cp?.part?.id || cp?.id || '').trim()).filter(Boolean),
+      ...(res.glbs || []).map(g => String(g?.id || '').trim()).filter(Boolean)
+    ]);
+    evictCustomPartGpuCaches([..._activeEphemeralCustomIds, ...getEphemeralSharedPartIds(), ...nextEphIds]);
+    _activeEphemeralCustomIds.clear();
+    for (const id of nextEphIds) _activeEphemeralCustomIds.add(id);
+    registerEphemeralSharedAssets(res.customParts || [], res.glbs || []);
+    await loadLibrary(store);
+
+    store.enterEphemeralShareSession(res.project, {
+      code: res.code || code,
+      mode: res.mode,
+      title: res.title || res.project.meta?.name || code,
+      updatedAt: res.updatedAt
+    });
+    setShareQueryInUrl(res.code || code);
+
+    simEngine.setActiveLines('ALL');
+    simEngine.reset();
+    refreshSimLineOptions();
+    syncGroundPlaneToActiveLevel();
+    setWorkspaceMode(res.mode === 'view_only' ? 'present' : 'sim');
+    scene3d.frameVisibleOrSelected(false, false);
+
+    modalShareEl?.classList.add('hidden');
+    setShareModalStatus('');
+    toast(
+      t(res.mode === 'allow_clone' ? 'share_opened_clone' : 'share_opened_view', {
+        code: res.code || code
+      })
+    );
+    return true;
+  } finally {
+    _shareBusy = false;
+  }
+}
+
+function confirmStudioNonBlocking({ title, okText, cancelText, anchorEl }) {
+  return new Promise((resolve) => {
+    document.getElementById('studioShareConfirm')?.remove();
+    const box = document.createElement('div');
+    box.id = 'studioShareConfirm';
+    box.className = 'studio-inline-prompt';
+    box.innerHTML = `
+      <div class="sip-head"><span class="sip-title"></span><button type="button" class="sip-close" aria-label="Close">×</button></div>
+      <div class="sip-actions">
+        <button type="button" class="sip-btn sip-cancel"></button>
+        <button type="button" class="sip-btn primary sip-ok"></button>
+      </div>
+    `;
+    box.querySelector('.sip-title').textContent = String(title || '');
+    box.querySelector('.sip-cancel').textContent = String(cancelText || 'Cancel');
+    box.querySelector('.sip-ok').textContent = String(okText || 'OK');
+    document.body.appendChild(box);
+
+    const r = anchorEl?.getBoundingClientRect?.();
+    const left = r ? Math.max(16, Math.min(window.innerWidth - 356, Math.round(r.left))) : Math.round((window.innerWidth - 340) * 0.5);
+    const top = r ? Math.max(16, Math.round(r.bottom + 8)) : 110;
+    box.style.left = `${left}px`;
+    box.style.top = `${top}px`;
+
+    let done = false;
+    const finish = (ans) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('keydown', onKey, true);
+      box.remove();
+      resolve(ans);
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    box.querySelector('.sip-close').addEventListener('click', () => finish(false));
+    box.querySelector('.sip-cancel').addEventListener('click', () => finish(false));
+    box.querySelector('.sip-ok').addEventListener('click', () => finish(true));
+  });
+}
+
+async function handleCloneSharedToLocal() {
+  const sess = store.ephemeralShareSession;
+  if (!sess || sess.mode !== 'allow_clone') {
+    toast(t('share_locked_toast'), true);
+    return;
+  }
+  if (store._preShareHadSavedLocal) {
+    const ok = await confirmStudioNonBlocking({
+      title: t('share_clone_confirm', { code: sess.code }),
+      okText: t('btn_confirm_ok'),
+      cancelText: t('btn_cancel'),
+      anchorEl: document.getElementById('btnShareCloneLocal')
+    });
+    if (!ok) return;
+  }
+  await persistEphemeralSharedAssetsToIdb();
+  _activeEphemeralCustomIds.clear();
+  await loadLibrary(store);
+  store.commitEphemeralShareToLocal();
+  stripShareQueryFromUrl();
+  syncShareSessionUI();
   setWorkspaceMode('furnish');
+  toast(t('share_cloned_ok'));
+}
+
+async function handleExitSharedSession() {
+  if (!store.ephemeralShareSession) return;
+  if (simEngine.running) simEngine.pause();
+  const evictedIds = new Set([..._activeEphemeralCustomIds, ...getEphemeralSharedPartIds()]);
+  _activeEphemeralCustomIds.clear();
+  clearEphemeralSharedAssets();
+  evictCustomPartGpuCaches(evictedIds);
+  await loadLibrary(store);
+  store.exitEphemeralShareSession();
+  stripShareQueryFromUrl();
+  syncShareSessionUI();
+  simEngine.setActiveLines('ALL');
+  simEngine.reset();
+  refreshSimLineOptions();
+  syncGroundPlaneToActiveLevel();
+  setWorkspaceMode('furnish');
+  scene3d.frameVisibleOrSelected(false, false);
+  toast(t('share_exited_ok'));
+}
+
+async function handleExportFcad() {
+  if (!guardNotViewOnlyShare()) return;
+  const customAssets = await collectReferencedCustomAssets(store.factory);
+  const packed = await packShareBundle(store.factory, customAssets, { compress: true });
+  if (!packed.ok || !packed.bytes) {
+    toast(packed.error || t('proj_invalid_json'), true);
+    return;
+  }
+  downloadFcadBundle(packed.bytes, store.factory?.meta?.name || 'factory_layout');
+  toast(t('share_fcad_saved'));
+}
+
+async function openFcadFile(file) {
+  if (!file || !guardNotViewOnlyShare()) return;
+  const unpacked = await unpackShareBundle(file);
+  if (!unpacked.ok || !unpacked.project) {
+    toast(t('proj_invalid_json'), true, true);
+    return;
+  }
+  if (simEngine.running) simEngine.pause();
+  const wasEphemeral = Boolean(store.ephemeralShareSession);
+  const incomingIds = (unpacked.customParts || []).map(cp => String(cp?.id || '').trim()).filter(Boolean);
+  const evictedIds = new Set([..._activeEphemeralCustomIds, ...getEphemeralSharedPartIds(), ...incomingIds]);
+  if (wasEphemeral) {
+    _activeEphemeralCustomIds.clear();
+    clearEphemeralSharedAssets();
+    store.ephemeralShareSession = null;
+    store._preShareLocalProjectBackup = null;
+    store._preShareHadSavedLocal = false;
+    stripShareQueryFromUrl();
+  }
+  evictCustomPartGpuCaches(evictedIds);
+  const glbMap = new Map((unpacked.glbs || []).map(g => [String(g.id), g.bytes]));
+  for (const cp of (unpacked.customParts || [])) {
+    if (!cp || !cp.id) continue;
+    await saveCustomPartIdb(cp, glbMap.get(String(cp.id)) || null, cp.thumbDataUrl || cp.thumbUrl || cp.thumb || null);
+  }
+  if (wasEphemeral || (unpacked.customParts || []).length > 0) {
+    await loadLibrary(store);
+  }
+  store.loadProject(unpacked.project);
+  syncShareSessionUI();
+  simEngine.setActiveLines('ALL');
+  simEngine.reset();
+  refreshSimLineOptions();
+  syncGroundPlaneToActiveLevel();
+  scene3d.frameVisibleOrSelected(false, false);
+  modalShareEl?.classList.add('hidden');
+  toast(`${t('share_fcad_loaded')}: "${unpacked.project.meta?.name || file.name}"`);
+}
+
+store.subscribe((topic) => {
+  if (topic === 'shareSession') syncShareSessionUI();
+});
+
+document.getElementById('btnIslandShare')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openShareModal(store.isViewOnlyShareLocked() ? 'join' : 'publish');
+});
+document.getElementById('btnMenuShare')?.addEventListener('click', () => {
+  openShareModal(store.isViewOnlyShareLocked() ? 'join' : 'publish');
+});
+document.getElementById('btnCloseShareModal')?.addEventListener('click', () => {
+  modalShareEl?.classList.add('hidden');
+});
+document.getElementById('btnShareTabPublish')?.addEventListener('click', () => switchShareModalTab('publish'));
+document.getElementById('btnShareTabJoin')?.addEventListener('click', () => switchShareModalTab('join'));
+document.getElementById('btnShareRandomCode')?.addEventListener('click', () => {
+  if (inpSharePublishCodeEl) {
+    inpSharePublishCodeEl.value = generateRandomShareCode();
+    setShareModalStatus('');
+    syncSharePublishCodeState();
+    inpSharePublishCodeEl.focus();
+  }
+});
+inpSharePublishCodeEl?.addEventListener('input', () => {
+  setShareModalStatus('');
+  syncSharePublishCodeState();
+});
+inpSharePublishCodeEl?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    void handlePublishShareCode();
+  }
+});
+document.querySelectorAll('#sharePermGrid [data-share-perm]').forEach(btn => {
+  btn.addEventListener('click', () => selectSharePermission(btn.dataset.sharePerm));
+});
+document.getElementById('btnSharePublishNow')?.addEventListener('click', () => {
+  void handlePublishShareCode();
+});
+document.getElementById('btnShareCopyCode')?.addEventListener('click', async () => {
+  const code = normalizeShareCode(document.getElementById('lblShareActiveCode')?.textContent || inpSharePublishCodeEl?.value || '');
+  if (!code) return;
+  await copyTextSafe(code);
+  toast(t('share_copied_code', { code }));
+});
+document.getElementById('btnShareCopyLink')?.addEventListener('click', async () => {
+  const code = normalizeShareCode(document.getElementById('lblShareActiveCode')?.textContent || inpSharePublishCodeEl?.value || '');
+  if (!code) return;
+  const link = buildShareUrl(code);
+  await copyTextSafe(link);
+  toast(t('share_copied_link'));
+});
+document.getElementById('btnShareRevokeCode')?.addEventListener('click', async () => {
+  const code = normalizeShareCode(document.getElementById('lblShareActiveCode')?.textContent || inpSharePublishCodeEl?.value || '');
+  if (!code || _shareBusy) return;
+  _shareBusy = true;
+  try {
+    const del = await deleteShareCode(code);
+    if (del.ok) {
+      renderOwnedShareChips();
+      syncSharePublishCodeState();
+      setShareModalStatus(t('share_revoked_ok', { code }), 'ok');
+      toast(t('share_revoked_ok', { code }));
+    } else {
+      setShareModalStatus(t('share_err_network'), 'err');
+    }
+  } finally {
+    _shareBusy = false;
+  }
+});
+document.getElementById('btnShareJoinNow')?.addEventListener('click', () => {
+  void openSharedCodeSession(inpShareJoinCodeEl?.value || '');
+});
+inpShareJoinCodeEl?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    void openSharedCodeSession(inpShareJoinCodeEl.value || '');
+  }
+});
+document.getElementById('btnShareExportFcad')?.addEventListener('click', () => {
+  void handleExportFcad();
+});
+document.getElementById('btnShareImportFcad')?.addEventListener('click', () => {
+  if (!guardNotViewOnlyShare()) return;
+  document.getElementById('inpFcadFile')?.click();
+});
+document.getElementById('inpFcadFile')?.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) void openFcadFile(file);
+  e.target.value = '';
+});
+document.getElementById('btnShareCloneLocal')?.addEventListener('click', () => {
+  void handleCloneSharedToLocal();
+});
+document.getElementById('btnShareExitSession')?.addEventListener('click', () => {
+  void handleExitSharedSession();
 });
 
 onLangChange(() => {
@@ -12375,6 +13042,9 @@ onLangChange(() => {
   syncGraphicsQualityUI();
   syncProductVisualStyleUI();
   syncSelExpandBtnText();
+  syncShareSessionUI();
+  syncSharePublishCodeState();
+  renderOwnedShareChips();
   initNewProjectModal();
   renderStats();
   renderLevelsBar();
@@ -12421,10 +13091,21 @@ loadLibrary(store);
 const _wantShowcase = (() => {
   try { return new URLSearchParams(window.location.search).get('showcase') === '1'; } catch (_) { return false; }
 })();
+const _initialShareCode = (() => {
+  try { return normalizeShareCode(new URLSearchParams(window.location.search).get('share') || ''); } catch (_) { return ''; }
+})();
 Promise.all([
   loadAssetContracts(store),
-  !_wantShowcase ? store.restoreAutosaveFromIdb() : Promise.resolve(false)
-]).then(([assets, restoredIdb]) => {
+  (!_wantShowcase && !_initialShareCode) ? store.restoreAutosaveFromIdb() : Promise.resolve(false)
+]).then(async ([assets, initialRestoredIdb]) => {
+  let restoredIdb = initialRestoredIdb;
+  if (_initialShareCode) {
+    const opened = await openSharedCodeSession(_initialShareCode, { fromUrl: true });
+    if (opened) return;
+    if (!_wantShowcase) {
+      restoredIdb = await store.restoreAutosaveFromIdb();
+    }
+  }
   const hasSavedProject = store.hasLocalStorageProject() || Boolean(restoredIdb);
   if ((_wantShowcase || !hasSavedProject) && assets && assets.length) {
     store.newProjectFromTemplate('ems-3floor-megafactory');
