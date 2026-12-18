@@ -3672,6 +3672,16 @@ export class FactorySimEngine {
     }
 
     for (const agv of this.agvs) {
+      const agvLvId = agv.currentLevelId || agv.part.levelId || 'lv-1';
+      if (agv.curPosM) {
+        this.scene3d?.reparentPartGroupToLevel?.(agv.part.id, agvLvId, agv.curPosM.x * 1000, agv.curPosM.z * 1000);
+        if (agv.requiresOperator && agv.pusherOpId) {
+          const pushOp = this.operators.find(o => o.part.id === agv.pusherOpId);
+          const pxMm = pushOp?.curPos ? pushOp.curPos.x * 1000 : agv.curPosM.x * 1000;
+          const pyMm = pushOp?.curPos ? pushOp.curPos.z * 1000 : agv.curPosM.z * 1000;
+          this.scene3d?.reparentPartGroupToLevel?.(agv.pusherOpId, agvLvId, pxMm, pyMm);
+        }
+      }
       const entry = pGroups.get(agv.part.id);
       if (entry?.group && agv.curPosM) {
         entry.group.position.set(agv.curPosM.x, agv.curPosM.y, agv.curPosM.z);
@@ -3679,6 +3689,10 @@ export class FactorySimEngine {
       }
     }
     for (const op of this.operators) {
+      const opLvId = op.part.levelId || 'lv-1';
+      if (op.curPos && !this.agvs.some(a => a.requiresOperator && a.pusherOpId === op.part.id)) {
+        this.scene3d?.reparentPartGroupToLevel?.(op.part.id, opLvId, op.curPos.x * 1000, op.curPos.z * 1000);
+      }
       const entry = pGroups.get(op.part.id);
       if (entry?.group && op.curPos) {
         entry.group.position.set(op.curPos.x, op.curPos.y, op.curPos.z);
@@ -9303,7 +9317,7 @@ export class FactorySimEngine {
         const ptMode = this.store.getSpatialPointDisplayMode
           ? this.store.getSpatialPointDisplayMode(agvLvId, agvXMm, agvYMm)
           : (this._isLevelShownInView(agvLvId) ? 'full' : 'hidden');
-        if (ptMode !== 'hidden') {
+        if (ptMode === 'full') {
           const lvElev = this.store.getLevelElevationMm ? this.store.getLevelElevationMm(agvLvId) : 0;
           dynRoutes.push({
             levelId: agvLvId,
@@ -9379,7 +9393,7 @@ export class FactorySimEngine {
             const ptMode = this.store.getSpatialPointDisplayMode
               ? this.store.getSpatialPointDisplayMode(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
               : (this._isLevelShownInView(cloneLvId) ? 'full' : 'hidden');
-            const cloneVis = ptMode !== 'hidden';
+            const cloneVis = this.store?.floorPickerOpen ? (ptMode !== 'hidden') : (ptMode === 'full');
 
             const cluster = new THREE.Group();
             cluster.userData = {
@@ -10070,10 +10084,11 @@ export class FactorySimEngine {
       }
     };
 
+    const useInstSimBatch = Boolean(this.scene3d?.mode === 'three' && THREE.InstancedMesh);
     for (let ii = 0; ii < this.items.length; ii++) {
       const it = this.items[ii];
       curVisLvId = this._resolveItemLevelId(it);
-      if (!this._isLevelShownInView(curVisLvId)) continue;
+      if (!useInstSimBatch && !this._isLevelShownInView(curVisLvId)) continue;
       let px = 0, py = 0, pz = 0, rotY = 0;
       if (it.location !== 'flow' && it.worldOverride) {
         px = it.worldOverride.x;
@@ -10104,7 +10119,7 @@ export class FactorySimEngine {
     for (const cnt of this.containers.values()) {
       if (cnt.movedAway) hasRealMovedCargo = true;
       curVisLvId = cnt.currentLevelId || cnt.part.levelId || 'lv-1';
-      if (!this._isLevelShownInView(curVisLvId)) continue;
+      if (!useInstSimBatch && !this._isLevelShownInView(curVisLvId)) continue;
       const cntLm = Math.max(0.25, (cnt.part.l || 600) * 0.001);
       const cntWm = Math.max(0.25, (cnt.part.w || 400) * 0.001);
       if (cnt.role === 'jig') {
@@ -10140,7 +10155,7 @@ export class FactorySimEngine {
     for (const agv of this.agvs) {
       if (!agv.carryingCargo || agv.carryingCargo.isPhysicalPallet) continue;
       curVisLvId = agv.currentLevelId || agv.part.levelId || 'lv-1';
-      if (!this._isLevelShownInView(curVisLvId)) continue;
+      if (!useInstSimBatch && !this._isLevelShownInView(curVisLvId)) continue;
       const fwdX = Math.sin(agv.yawRad);
       const fwdZ = Math.cos(agv.yawRad);
       const aid = String(agv.part.assetId || '');
@@ -10169,7 +10184,7 @@ export class FactorySimEngine {
     if (!hasRealMovedCargo && !this.deliveredGroup?.children?.length) {
       for (const fm of this.store.factory.floorMarkings || []) {
         curVisLvId = fm.levelId || 'lv-1';
-        if (!this._isLevelShownInView(curVisLvId)) continue;
+        if (!useInstSimBatch && !this._isLevelShownInView(curVisLvId)) continue;
         const delivered = this.vehicleFlow.zoneDeliveredCounts.get(fm.id) || 0;
         if (delivered <= 0) continue;
         const lvY = this._getRealLevelElevMm(curVisLvId) * 0.001;
@@ -10189,7 +10204,7 @@ export class FactorySimEngine {
       }
     }
 
-    if (this.scene3d?.mode === 'three' && THREE.InstancedMesh) {
+    if (useInstSimBatch) {
       // Gom nhóm toàn bộ sản phẩm / Jig / linh kiện SMD theo (levelId, workshopId, geo, mat) bằng THREE.InstancedMesh:
       // Cắt giảm từ hàng nghìn Mesh lẻ xuống ~10-20 draw calls và 0 cấp phát bộ nhớ trên mỗi khung hình,
       // đồng thời giữ nguyên tương thích 60 FPS với hiệu ứng Tách tầng / Tách xưởng 3D (syncSimChild trượt nhóm con theo userData).
@@ -10205,6 +10220,7 @@ export class FactorySimEngine {
 
       for (const spRec of this._instSimGroups.values()) {
         spRec.activeEntries = 0;
+        spRec.ptMode = 'hidden';
         for (const b of spRec.batches.values()) {
           b.count = 0;
         }
@@ -10218,7 +10234,6 @@ export class FactorySimEngine {
         const ptMode = this.store?.getSpatialPointDisplayMode
           ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
           : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
-        if (ptMode === 'hidden') continue;
 
         const spOff = this.store?.getSpatialPointExplodeOffsetMm
           ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
@@ -10230,6 +10245,7 @@ export class FactorySimEngine {
           const grp = new THREE.Group();
           grp.userData = {
             _isInstSimSpatialGroup: true,
+            _hasActiveSimEntries: false,
             levelId: lvId,
             workshopId: wsId || null,
             baseRealX: 0,
@@ -10237,13 +10253,18 @@ export class FactorySimEngine {
             baseRealZ: 0
           };
           simGroup.add(grp);
-          spRec = { group: grp, batches: new Map(), activeEntries: 0 };
+          spRec = { group: grp, batches: new Map(), activeEntries: 0, ptMode };
           this._instSimGroups.set(spKey, spRec);
         } else if (spRec.group.parent !== simGroup) {
           simGroup.add(spRec.group);
         }
         if (spRec.activeEntries === 0) {
           spRec.group.position.set(spOff.dx * 0.001, spOff.dy * 0.001, spOff.dz * 0.001);
+          spRec.ptMode = ptMode;
+        } else if (ptMode === 'full') {
+          spRec.ptMode = 'full';
+        } else if (ptMode === 'ghost' && spRec.ptMode === 'hidden') {
+          spRec.ptMode = 'ghost';
         }
         spRec.activeEntries += 1;
 
@@ -10257,12 +10278,15 @@ export class FactorySimEngine {
       }
 
       const allowShadows = !this.store.ecoMode;
+      const pickerOpen = Boolean(this.store?.floorPickerOpen);
       for (const spRec of this._instSimGroups.values()) {
         if (spRec.activeEntries === 0) {
+          spRec.group.userData._hasActiveSimEntries = false;
           spRec.group.visible = false;
           continue;
         }
-        spRec.group.visible = true;
+        spRec.group.userData._hasActiveSimEntries = true;
+        spRec.group.visible = pickerOpen ? (spRec.ptMode !== 'hidden') : (spRec.ptMode === 'full');
         for (const batch of spRec.batches.values()) {
           const n = batch.count;
           if (n === 0) {
@@ -10370,7 +10394,7 @@ export class FactorySimEngine {
         const ptMode = this.store?.getSpatialPointDisplayMode
           ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
           : (this._isLevelShownInView(lvId) ? 'full' : 'hidden');
-        ch.visible = ptMode !== 'hidden';
+        ch.visible = this.store?.floorPickerOpen ? (ptMode !== 'hidden') : (ptMode === 'full');
       }
     }
   }

@@ -1585,6 +1585,10 @@ function beginMove(part, startClientX = null, startClientY = null) {
 
   buildGhost(part);
   const hideIds = new Set([part.id, ...st.stackedFollowers.map(f => f.id)]);
+  for (const hid of hideIds) {
+    const pEnt = scene3d.partGroups?.get(hid);
+    if (pEnt?.group) pEnt.group.visible = false;
+  }
   for (const grp of scene3d.rootGroup.children) {
     if (hideIds.has(grp.userData.partId)) grp.visible = false;
   }
@@ -1682,6 +1686,7 @@ function endMove(commit) {
     store.emit('geometry');
   } else {
     if (commit && st.blockedBy) toast(`Không dời được: vướng "${st.blockedBy.name}"`, true);
+    scene3d.syncPartGroupsSpatialVisibility?.();
     store.emit('visibility');
   }
   st.mode = 'idle';
@@ -1872,6 +1877,7 @@ function setWorkspaceMode(ws) {
 
   if (normalized === 'present') {
     if (buildTool) setBuildTool(null);
+    scene3d.setArchDrawActive?.(false);
     syncBuildBarVisibility();
     enterPresentationMode();
     return;
@@ -1879,6 +1885,7 @@ function setWorkspaceMode(ws) {
 
   if (normalized === 'sim') {
     if (buildTool) setBuildTool(null);
+    scene3d.setArchDrawActive?.(false);
     syncBuildBarVisibility();
     refreshSimLineOptions();
     simEngine.rebuildNetwork();
@@ -1889,6 +1896,7 @@ function setWorkspaceMode(ws) {
     renderTray();
     setBuildTool(buildTool || 'slab');
   } else {
+    scene3d.setArchDrawActive?.(['slab', 'room', 'wall', 'edit_slab'].includes(buildTool));
     syncBuildBarVisibility();
     hint(null);
   }
@@ -1899,6 +1907,7 @@ function setBuildTool(tool) {
   if (tool && tool !== 'select') collapseTrayForDrawing();
   if (!tool || tool === 'select') {
     buildTool = null;
+    scene3d.setArchDrawActive?.(false);
     if (store.selectedSlabId || store.selectedMarkingId || store.selectedPathId) {
       store.selectedSlabId = null;
       store.selectedMarkingId = null;
@@ -1914,6 +1923,7 @@ function setBuildTool(tool) {
   stopPlacing();
   store.selectedIds.clear();
   buildTool = tool;
+  scene3d.setArchDrawActive?.(['slab', 'room', 'wall', 'edit_slab'].includes(buildTool));
   syncBuildBarVisibility();
   store.emit('selection');
   updateSelToolbar();
@@ -6782,6 +6792,11 @@ window.addEventListener('keydown', (e) => {
       setWorkspaceMode('furnish');
       return;
     }
+    if (presState.camMode === 'walk' && ['w', 'a', 's', 'd', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      e.preventDefault();
+      presState.walkKeys.add(k);
+      return;
+    }
     if (e.key === 'ArrowRight' || e.key === 'PageDown') {
       e.preventDefault();
       stepPresentationTrack(1);
@@ -6790,10 +6805,6 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       e.preventDefault();
       stepPresentationTrack(-1);
-      return;
-    }
-    if (presState.camMode === 'walk' && ['w', 'a', 's', 'd', 'shift'].includes(k)) {
-      presState.walkKeys.add(k);
       return;
     }
     // Cho phép dùng phím tắt ViewCube (1/3/7/9/0) trong Trình chiếu nhưng khóa toàn bộ phím sửa thiết kế (Ctrl+Z/R/Delete/Z/I)!
@@ -8391,12 +8402,20 @@ function updateSimBarUI(m, force = false) {
 const simEngine = new FactorySimEngine(store, scene3d, updateSimBarUI);
 scene3d.setSceneRebuiltCallback((reason = 'rebuild') => {
   if (reason === 'spatial') {
-    simEngine._animateMovableNodes?.(0);
+    if (simEngine.running || simEngine.simTime > 0) {
+      simEngine.syncLivePosesTo3D?.();
+      simEngine._syncVehicleVisuals?.();
+      simEngine._animateMovableNodes?.(0);
+      simEngine.crowdFlow?._sync3DVisuals?.();
+    }
     simEngine._syncVisuals?.();
   } else {
     simEngine.syncLivePosesTo3D?.();
     if (simEngine.running || simEngine.simTime > 0) {
+      simEngine._syncVehicleVisuals?.();
       simEngine._animateMovableNodes?.(0);
+      simEngine.crowdFlow?._sync3DVisuals?.();
+      simEngine._syncVisuals?.();
     }
   }
 });
@@ -10756,7 +10775,7 @@ store.subscribe((topic) => {
       buildPresentationPlaylist();
       updatePresentationCardStatic();
       if (presState.camMode === 'walk') {
-        presState.walkColliders = scene3d.getWalkColliders(0.38);
+        presState.walkColliders = scene3d.getWalkColliders(0.28);
       }
     }
   }
@@ -11244,30 +11263,159 @@ function isWalkPointBlocked(wxM, wzM, colliders) {
   return false;
 }
 
-function findClearWalkSpawn(prof, colliders) {
-  const L = Math.max(5000, prof.lineLen || 8000);
-  const D = Math.max(2600, prof.lineDepth || 3400);
-  for (let step = 0; step < 12; step++) {
-    const dist = D * 0.65 + 1500 + step * 600;
-    const cx = prof.cx - prof.axisU.x * (L * 0.42) + prof.frontV.x * dist;
-    const cy = prof.cy - prof.axisU.y * (L * 0.42) + prof.frontV.y * dist;
-    if (!isWalkPointBlocked(cx * MM, cy * MM, colliders)) {
-      // Mục tiêu nhìn chỉ cách 1.3m phía trước mắt để kéo chuột xoay đầu tự nhiên như người đi bộ thật!
-      const lookDx = prof.cx - cx;
-      const lookDy = prof.cy - cy;
-      const ld = Math.hypot(lookDx, lookDy) || 1;
-      return {
-        camPos: { x: cx, y: cy, z: 1620 },
-        camTgt: { x: cx + (lookDx / ld) * 1300, y: cy + (lookDy / ld) * 1300, z: 1500 }
-      };
+function isWalkPointOnLevelSlab(wxM, wzM, levelId, marginM = 0.45) {
+  const lvId = levelId || store.activeLevelId || 'lv-1';
+  const slabs = (store.factory?.slabs || []).filter(s => s && (s.levelId || 'lv-1') === lvId);
+  if (!slabs.length) return true;
+  for (let i = 0; i < slabs.length; i++) {
+    const s = slabs[i];
+    const x0 = s.x * MM;
+    const z0 = s.y * MM;
+    const wM = (s.w || 0) * MM;
+    const dM = (s.d || 0) * MM;
+    const mx = Math.min(marginM, wM * 0.35);
+    const mz = Math.min(marginM, dM * 0.35);
+    if (wxM >= x0 + mx && wxM <= x0 + wM - mx && wzM >= z0 + mz && wzM <= z0 + dM - mz) {
+      return true;
     }
   }
-  const fx = prof.cx + prof.frontV.x * (D + 2600);
-  const fy = prof.cy + prof.frontV.y * (D + 2600);
-  return {
-    camPos: { x: fx, y: fy, z: 1620 },
-    camTgt: { x: fx - prof.frontV.x * 1300, y: fy - prof.frontV.y * 1300, z: 1500 }
+  return false;
+}
+
+function findClearWalkSpawn(prof, colliders) {
+  const lvId = store.activeLevelId || prof?.levelId || 'lv-1';
+  const slabsOnLv = (store.factory?.slabs || []).filter(s => s && (s.levelId || 'lv-1') === lvId);
+  const L = Math.max(4000, Number(prof?.lineLen) || 8000);
+  const axisUx = Number(prof?.axisU?.x ?? 1);
+  const axisUy = Number(prof?.axisU?.y ?? 0);
+  const frontVx = Number(prof?.frontV?.x ?? 0);
+  const frontVy = Number(prof?.frontV?.y ?? 1);
+  const focusCxMm = Number.isFinite(prof?.cx)
+    ? prof.cx
+    : (slabsOnLv[0] ? (slabsOnLv[0].x + slabsOnLv[0].w * 0.5) : 12000);
+  const focusCyMm = Number.isFinite(prof?.cy)
+    ? prof.cy
+    : (slabsOnLv[0] ? (slabsOnLv[0].y + slabsOnLv[0].d * 0.5) : 8000);
+
+  const isClearInterior = (wxM, wzM, marginM = 0.52) =>
+    isWalkPointOnLevelSlab(wxM, wzM, lvId, marginM) && !isWalkPointBlocked(wxM, wzM, colliders);
+
+  const buildPoseMm = (cxMm, cyMm, lookXMm = focusCxMm, lookYMm = focusCyMm) => {
+    let lookDx = lookXMm - cxMm;
+    let lookDy = lookYMm - cyMm;
+    let ld = Math.hypot(lookDx, lookDy);
+    if (ld < 50) {
+      lookDx = -frontVx || axisUx || 0;
+      lookDy = -frontVy || axisUy || -1;
+      ld = Math.hypot(lookDx, lookDy) || 1;
+    }
+    return {
+      camPos: { x: cxMm, y: cyMm, z: 1620 },
+      camTgt: { x: cxMm + (lookDx / ld) * 1300, y: cyMm + (lookDy / ld) * 1300, z: 1500 }
+    };
   };
+
+  // 1. Ưu tiên đứng ngay tại hành lang trên mặt sàn gần tâm nhìn hiện tại của camera (nếu tâm nhìn đang nằm trong sàn tầng này)
+  if (scene3d?.controls?.target && scene3d?.camera) {
+    const tXm = scene3d.controls.target.x;
+    const tZm = scene3d.controls.target.z;
+    if (isWalkPointOnLevelSlab(tXm, tZm, lvId, 0.25)) {
+      const camDx = tXm - scene3d.camera.position.x;
+      const camDz = tZm - scene3d.camera.position.z;
+      const baseAng = Math.atan2(camDz, camDx);
+      const lookFarXMm = (tXm + (Math.cos(baseAng) * 2.5)) / MM;
+      const lookFarYMm = (tZm + (Math.sin(baseAng) * 2.5)) / MM;
+      if (isClearInterior(tXm, tZm, 0.50)) {
+        return buildPoseMm(tXm / MM, tZm / MM, lookFarXMm, lookFarYMm);
+      }
+      const radiiM = [0.9, 1.8, 2.7, 3.6, 4.8];
+      const angSteps = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6];
+      for (const rM of radiiM) {
+        for (const aStep of angSteps) {
+          const ang = baseAng + Math.PI + aStep * (Math.PI / 6);
+          const wxM = tXm + Math.cos(ang) * rM;
+          const wzM = tZm + Math.sin(ang) * rM;
+          if (isClearInterior(wxM, wzM, 0.50)) {
+            return buildPoseMm(wxM / MM, wzM / MM, tXm / MM, tZm / MM);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Quét hành lang nội bộ sát trước/sau chuyền đang chọn (1.3m .. 6.2m, bắt buộc nằm gọn trong mặt sàn tầng!)
+  const distsMm = [1350, 1950, 2600, 3300, 4100, 5000, 6200];
+  const alongFracs = [-0.34, -0.16, 0, 0.16, 0.34];
+  for (const dist of distsMm) {
+    for (const side of [1, -1]) {
+      for (const af of alongFracs) {
+        const cx = focusCxMm + axisUx * (af * L) + frontVx * (dist * side);
+        const cy = focusCyMm + axisUy * (af * L) + frontVy * (dist * side);
+        if (isClearInterior(cx * MM, cy * MM, 0.52)) {
+          return buildPoseMm(cx, cy, focusCxMm + axisUx * (af * L), focusCyMm + axisUy * (af * L));
+        }
+      }
+    }
+  }
+
+  // 3. Quét dọc lối đi chính 5S / hành lang đi bộ (aisle_5s, walkway, green_walkway, yellow_aisle) trên tầng hiện tại
+  for (const path of store.factory?.paths || []) {
+    if (!path || (path.levelId || 'lv-1') !== lvId) continue;
+    if (path.kind !== 'aisle_5s' && path.kind !== 'walkway') continue;
+    const pts = path.points || [];
+    for (let i = 0; i < pts.length; i++) {
+      const pxMm = pts[i].x;
+      const pyMm = pts[i].y;
+      if (isClearInterior(pxMm * MM, pyMm * MM, 0.45)) {
+        const nxt = pts[i + 1] || pts[i - 1] || { x: focusCxMm, y: focusCyMm };
+        return buildPoseMm(pxMm, pyMm, nxt.x, nxt.y);
+      }
+      if (i + 1 < pts.length) {
+        const mxMm = (pxMm + pts[i + 1].x) * 0.5;
+        const myMm = (pyMm + pts[i + 1].y) * 0.5;
+        if (isClearInterior(mxMm * MM, myMm * MM, 0.45)) {
+          return buildPoseMm(mxMm, myMm, pts[i + 1].x, pts[i + 1].y);
+        }
+      }
+    }
+  }
+  for (const fm of store.factory?.floorMarkings || []) {
+    if (!fm || (fm.levelId || 'lv-1') !== lvId) continue;
+    if (fm.markingType !== 'green_walkway' && fm.markingType !== 'yellow_aisle') continue;
+    const fxMm = fm.x + (fm.w || 1500) * 0.5;
+    const fyMm = fm.y + (fm.d || 1500) * 0.5;
+    if (isClearInterior(fxMm * MM, fyMm * MM, 0.45)) {
+      return buildPoseMm(fxMm, fyMm, focusCxMm, focusCyMm);
+    }
+  }
+
+  // 4. Quét lưới xoắn ốc chắc chắn 100% bên trong lòng tấm sàn của tầng (tuyệt đối KHÔNG BAO GIỜ đẩy ra ngoài tường bao!)
+  const sortedSlabs = [...slabsOnLv].sort((a, b) => (b.w * b.d) - (a.w * a.d));
+  for (const s of sortedSlabs) {
+    const scxM = (s.x + s.w * 0.5) * MM;
+    const sczM = (s.y + s.d * 0.5) * MM;
+    const maxRx = Math.max(1.0, (s.w * MM) * 0.5 - 0.55);
+    const maxRz = Math.max(1.0, (s.d * MM) * 0.5 - 0.55);
+    const maxSteps = Math.ceil(Math.max(maxRx, maxRz) / 1.4);
+    for (let r = 0; r <= maxSteps; r++) {
+      for (let ix = -r; ix <= r; ix++) {
+        for (let iz = -r; iz <= r; iz++) {
+          if (r > 0 && Math.abs(ix) !== r && Math.abs(iz) !== r) continue;
+          const wxM = scxM + ix * 1.4;
+          const wzM = sczM + iz * 1.4;
+          if (isClearInterior(wxM, wzM, 0.45)) {
+            return buildPoseMm(wxM / MM, wzM / MM, focusCxMm, focusCyMm);
+          }
+        }
+      }
+    }
+  }
+
+  if (sortedSlabs.length) {
+    const s0 = sortedSlabs[0];
+    return buildPoseMm(s0.x + s0.w * 0.5, s0.y + s0.d * 0.5, focusCxMm, focusCyMm);
+  }
+  return buildPoseMm(focusCxMm, focusCyMm, focusCxMm + axisUx * 1300, focusCyMm + axisUy * 1300);
 }
 
 function restoreOrbitControlLimits() {
@@ -11314,7 +11462,7 @@ function applyFpsCameraPose() {
 
 function enterFpsWalkMode(prof) {
   scene3d.cancelCameraFly();
-  presState.walkColliders = scene3d.getWalkColliders(0.38);
+  presState.walkColliders = scene3d.getWalkColliders(0.28);
   const sp = findClearWalkSpawn(prof, presState.walkColliders);
   presState.walkPosM = { x: sp.camPos.x * MM, z: sp.camPos.y * MM };
   const dx = (sp.camTgt.x - sp.camPos.x) * MM;
@@ -11598,36 +11746,66 @@ function tickPresentationCamera(rawDt, now) {
     const fwdZ = -Math.cos(presState.walkYaw);
     const rightX = Math.cos(presState.walkYaw);
     const rightZ = -Math.sin(presState.walkYaw);
-    if (presState.walkKeys.has('w')) { moveX += fwdX; moveZ += fwdZ; }
-    if (presState.walkKeys.has('s')) { moveX -= fwdX; moveZ -= fwdZ; }
-    if (presState.walkKeys.has('d')) { moveX += rightX; moveZ += rightZ; }
-    if (presState.walkKeys.has('a')) { moveX -= rightX; moveZ -= rightZ; }
+    if (presState.walkKeys.has('w') || presState.walkKeys.has('arrowup')) { moveX += fwdX; moveZ += fwdZ; }
+    if (presState.walkKeys.has('s') || presState.walkKeys.has('arrowdown')) { moveX -= fwdX; moveZ -= fwdZ; }
+    if (presState.walkKeys.has('d') || presState.walkKeys.has('arrowright')) { moveX += rightX; moveZ += rightZ; }
+    if (presState.walkKeys.has('a') || presState.walkKeys.has('arrowleft')) { moveX -= rightX; moveZ -= rightZ; }
 
     const mLen = Math.hypot(moveX, moveZ);
     let moved = false;
     if (mLen > 1e-4) {
-      const pace = presState.walkKeys.has('shift') ? 2.30 : 1.55;
-      const stepX = (moveX / mLen) * pace * dt;
-      const stepZ = (moveZ / mLen) * pace * dt;
-      const col = presState.walkColliders || scene3d.getWalkColliders(0.38);
-      const cx = presState.walkPosM.x;
-      const cz = presState.walkPosM.z;
-      if (!isWalkPointBlocked(cx + stepX, cz + stepZ, col)) {
-        presState.walkPosM.x = cx + stepX;
-        presState.walkPosM.z = cz + stepZ;
-        moved = true;
-      } else if (!isWalkPointBlocked(cx + stepX, cz, col)) {
-        presState.walkPosM.x = cx + stepX;
-        moved = true;
-      } else if (!isWalkPointBlocked(cx, cz + stepZ, col)) {
-        presState.walkPosM.z = cz + stepZ;
-        moved = true;
+      const sprinting = presState.walkKeys.has('shift');
+      const pace = sprinting ? 7.80 : 4.20;
+      const totalDist = pace * dt;
+      const nSub = Math.max(1, Math.ceil(totalDist / 0.18));
+      const subDist = totalDist / nSub;
+      const dirX = moveX / mLen;
+      const dirZ = moveZ / mLen;
+      const col = presState.walkColliders || scene3d.getWalkColliders(0.28);
+      const walkLvId = store.activeLevelId || 'lv-1';
+      const canStepTo = (nx, nz) =>
+        isWalkPointOnLevelSlab(nx, nz, walkLvId, 0.22) && !isWalkPointBlocked(nx, nz, col);
+
+      for (let si = 0; si < nSub; si++) {
+        const cx = presState.walkPosM.x;
+        const cz = presState.walkPosM.z;
+        const stepX = dirX * subDist;
+        const stepZ = dirZ * subDist;
+        if (canStepTo(cx + stepX, cz + stepZ)) {
+          presState.walkPosM.x = cx + stepX;
+          presState.walkPosM.z = cz + stepZ;
+          moved = true;
+        } else if (Math.abs(stepX) > 1e-5 && canStepTo(cx + stepX, cz)) {
+          presState.walkPosM.x = cx + stepX;
+          moved = true;
+        } else if (Math.abs(stepZ) > 1e-5 && canStepTo(cx, cz + stepZ)) {
+          presState.walkPosM.z = cz + stepZ;
+          moved = true;
+        } else {
+          // Trượt mượt theo góc lệch ±45 độ dọc vách tường hoặc mép máy xiên
+          const c45 = 0.70710678;
+          const d1x = (dirX * c45 - dirZ * c45) * subDist * 0.75;
+          const d1z = (dirX * c45 + dirZ * c45) * subDist * 0.75;
+          const d2x = (dirX * c45 + dirZ * c45) * subDist * 0.75;
+          const d2z = (-dirX * c45 + dirZ * c45) * subDist * 0.75;
+          if (canStepTo(cx + d1x, cz + d1z)) {
+            presState.walkPosM.x = cx + d1x;
+            presState.walkPosM.z = cz + d1z;
+            moved = true;
+          } else if (canStepTo(cx + d2x, cz + d2z)) {
+            presState.walkPosM.x = cx + d2x;
+            presState.walkPosM.z = cz + d2z;
+            moved = true;
+          } else {
+            break;
+          }
+        }
       }
     }
     const targetMf = moved ? 1 : 0;
-    presState.walkMoveFactor += (targetMf - presState.walkMoveFactor) * Math.min(1, dt * 6.5);
+    presState.walkMoveFactor += (targetMf - presState.walkMoveFactor) * Math.min(1, dt * 7.5);
     if (moved) {
-      presState.walkBobPhase += dt * (presState.walkKeys.has('shift') ? 7.2 : 5.4);
+      presState.walkBobPhase += dt * (presState.walkKeys.has('shift') ? 8.4 : 6.2);
     }
     applyFpsCameraPose();
     return;

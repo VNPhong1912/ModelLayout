@@ -461,7 +461,7 @@ export class FactoryStore {
   getLevelDisplayMode(levelId) {
     const lv = this.getLevelById(levelId);
     if (!lv) return 'hidden';
-    if (this.floorPickerOpen || this._explodedLevels || (this.explodeProgress || 0) > 0.01) {
+    if (this.floorPickerOpen || this._explodedLevels) {
       if (this.levelViewMode === 'custom') {
         if (lv.visible === false) return 'hidden';
         if (lv.ghost === true) return 'ghost';
@@ -1838,7 +1838,7 @@ export class FactoryStore {
   getWorkshopDisplayMode(workshopId) {
     const ws = this.getWorkshopById(workshopId);
     if (!ws) return 'full';
-    if (this.floorPickerOpen || this._explodedLevels || (this.explodeProgress || 0) > 0.01) {
+    if (this.floorPickerOpen || this._explodedLevels) {
       if (this.workshopCustomFlags) {
         if (!ws.visible) return 'hidden';
         if (ws.ghost) return 'ghost';

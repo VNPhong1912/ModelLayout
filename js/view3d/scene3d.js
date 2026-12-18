@@ -5316,6 +5316,20 @@ export class FactoryScene3D {
     }
   }
 
+  setArchDrawActive(active = false) {
+    const next = Boolean(active);
+    if (Boolean(this._archDrawActive) === next) return;
+    this._archDrawActive = next;
+    if (this.mode === 'three') {
+      this._syncActiveFloorGuides();
+      this.requestRender();
+    }
+  }
+
+  setCrowdSimActive(active = false) {
+    this._crowdSimActive = Boolean(active);
+  }
+
   _syncActiveFloorGuides() {
     const THREE = this.THREE;
     if (!THREE || !this.rootGroup || !this.store) return;
@@ -5331,6 +5345,7 @@ export class FactoryScene3D {
     }
     if (this.upperAnchorGroup) {
       this._disposeOverlayGroup(this.upperAnchorGroup);
+      this.upperAnchorGroup.visible = false;
     }
 
     if (this.store.floorPickerOpen) {
@@ -5374,7 +5389,9 @@ export class FactoryScene3D {
     const expMm = this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(activeLvId) : 0;
     this.activeFloorGuideGroup.position.y = expMm * MM_TO_M;
 
-    if (activeRealElevMm > 50 && !this._presentationActive) {
+    const hasSlabsOnActiveLv = Array.isArray(fac.slabs) && fac.slabs.some(s => s && (s.levelId || 'lv-1') === activeLvId);
+    if (activeRealElevMm > 50 && !this._presentationActive && (this._archDrawActive || !hasSlabsOnActiveLv)) {
+      if (this.upperAnchorGroup) this.upperAnchorGroup.visible = true;
       this._rebuildUpperFloorAnchorGuides(activeLvId, activeRealElevMm * MM_TO_M);
     }
   }
@@ -5837,137 +5854,6 @@ export class FactoryScene3D {
       });
     });
 
-    // 2. Khung mờ đồng trục "+ Thêm tầng (+m)" trên đỉnh chồng tầng (tự khớp đúng đỉnh tường tầng dưới, 1 click tạo ngay!)
-    const topLv = levels[levels.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
-    const stepMm = this.store.computeLevelWallTopStepMm
-      ? this.store.computeLevelWallTopStepMm(topLv.id)
-      : Math.max(2400, Math.round(Number(topLv.height || 3600)));
-    const nextElevMm = Number(topLv.elevation || 0) + stepMm;
-    const topSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === topLv.id);
-    const ghostRects = topSlabs.length
-      ? topSlabs.map(s => ({ x: s.x, y: s.y, w: s.w, d: s.d }))
-      : [{ x: bf.minX, y: bf.minY, w: bf.w, d: bf.d }];
-
-    const addGrp = new THREE.Group();
-    const prog = Math.max(0, Math.min(1, Number(this.store.explodeProgress || 0)));
-    const addRealY = nextElevMm * MM_TO_M;
-    const addExpY = levels.length * 4.8 * prog;
-    addGrp.position.y = addRealY + addExpY;
-
-    const addFillMat = new THREE.MeshBasicMaterial({
-      color: 0x06b6d4,
-      transparent: true,
-      opacity: 0.09,
-      depthWrite: false,
-      side: THREE.DoubleSide
-    });
-    for (const r of ghostRects) {
-      const wM = Math.max(1.0, r.w * MM_TO_M);
-      const dM = Math.max(1.0, r.d * MM_TO_M);
-      const cx = (r.x + r.w * 0.5) * MM_TO_M;
-      const cz = (r.y + r.d * 0.5) * MM_TO_M;
-
-      const fill = new THREE.Mesh(this.unitPlane, addFillMat);
-      fill.scale.set(wM, 1, dM);
-      fill.position.set(cx, 0.01, cz);
-      fill.renderOrder = 15;
-      addGrp.add(fill);
-
-      const hit = new THREE.Mesh(this.unitBox, hitMat);
-      hit.scale.set(wM + 0.45, 0.36, dM + 0.45);
-      hit.position.set(cx, 0.02, cz);
-      hit.userData.floorPickerHit = { kind: 'add_level', nextElevMm, stepMm };
-      this.floorPickerPickables.push(hit);
-      addGrp.add(hit);
-
-      // Khung dây đứt nét xanh ngọc bao quanh mặt sàn dự kiến của tầng mới
-      const x0 = r.x * MM_TO_M, z0 = r.y * MM_TO_M;
-      const x1 = x0 + wM, z1 = z0 + dM;
-      const dashGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(x0, 0.025, z0), new THREE.Vector3(x1, 0.025, z0),
-        new THREE.Vector3(x1, 0.025, z0), new THREE.Vector3(x1, 0.025, z1),
-        new THREE.Vector3(x1, 0.025, z1), new THREE.Vector3(x0, 0.025, z1),
-        new THREE.Vector3(x0, 0.025, z1), new THREE.Vector3(x0, 0.025, z0)
-      ]);
-      const dashMat = new THREE.LineDashedMaterial({
-        color: 0x22d3ee,
-        dashSize: 0.55,
-        gapSize: 0.32,
-        transparent: true,
-        opacity: 0.88
-      });
-      const dashLine = new THREE.LineSegments(dashGeo, dashMat);
-      dashLine.computeLineDistances();
-      addGrp.add(dashLine);
-    }
-
-    const addHoverRim = this._buildHoverSpotlightPlatform3D(ghostRects);
-    addHoverRim.visible = false;
-    addGrp.add(addHoverRim);
-
-    const plusLabelTxt = `+ ${t('add_level')} (+${(nextElevMm * 0.001).toFixed(1).replace(/\.0$/, '')}m)`;
-    const mainGhost = ghostRects[0];
-    const addStencil = this._createFloorStencilMesh(THREE, plusLabelTxt, {
-      accent: '#06b6d4',
-      textColor: '#ecfeff',
-      bgFill: 'rgba(8, 25, 38, 0.88)',
-      maxW: Math.min(Math.max(2.6, mainGhost.w * MM_TO_M * 0.42), 6.2),
-      maxD: Math.min(Math.max(0.9, mainGhost.d * MM_TO_M * 0.18), 1.45),
-      rotDeg: 0
-    });
-    if (addStencil) {
-      addStencil.position.set(
-        (mainGhost.x + mainGhost.w * 0.5) * MM_TO_M,
-        0.032,
-        (mainGhost.y + mainGhost.d * 0.5) * MM_TO_M
-      );
-      addGrp.add(addStencil);
-    }
-
-    this.floorPickerGroup.add(addGrp);
-    this._floorPickerMeta.set('__add_level__', {
-      kind: 'add_level',
-      nextElevMm,
-      stepMm,
-      levelCount: levels.length,
-      realY: addRealY,
-      plateGrp: addGrp,
-      hoverRim: addHoverRim,
-      addFillMat,
-      hoverWeight: 0,
-      targetWeight: 0,
-      boundsMm: {
-        minX: bf.minX, minY: bf.minY, maxX: bf.maxX, maxY: bf.maxY,
-        cx: bf.cx, cy: bf.cy
-      }
-    });
-
-    // 3. Bốn đường gióng trục đứng đứt nét ở 4 góc tòa nhà nối từ T1 lên tới đỉnh khung "+ Thêm tầng"
-    const guideTopY = Math.max(4.0, addRealY + addExpY);
-    const corners = [
-      [bf.minX * MM_TO_M, bf.minY * MM_TO_M],
-      [bf.maxX * MM_TO_M, bf.minY * MM_TO_M],
-      [bf.maxX * MM_TO_M, bf.maxY * MM_TO_M],
-      [bf.minX * MM_TO_M, bf.maxY * MM_TO_M]
-    ];
-    const railPts = [];
-    for (const [cxM, czM] of corners) {
-      railPts.push(new THREE.Vector3(cxM, 0, czM), new THREE.Vector3(cxM, 1, czM));
-    }
-    const railGeo = new THREE.BufferGeometry().setFromPoints(railPts);
-    const railMat = new THREE.LineDashedMaterial({
-      color: 0x38bdf8,
-      dashSize: 0.42,
-      gapSize: 0.28,
-      transparent: true,
-      opacity: 0.52
-    });
-    const railLines = new THREE.LineSegments(railGeo, railMat);
-    railLines.scale.y = guideTopY;
-    railLines.computeLineDistances();
-    this.floorPickerGroup.add(railLines);
-    this._floorPickerMeta.set('__corner_rails__', { railLines });
-
     if (this._floorPickerHovered) {
       this._floorPickerHoverKey = '__force__';
       this.setFloorPickerHover(this._floorPickerHovered);
@@ -6210,6 +6096,11 @@ export class FactoryScene3D {
       this._spatialProg = this._targetSpatialProg;
       this._spatialProgVel = 0;
       this.store.explodeProgress = this._spatialProg;
+      if (!this.store?.floorPickerOpen && this.floorPickerGroup?.children?.length) {
+        this._disposeOverlayGroup(this.floorPickerGroup);
+        this._floorPickerMeta?.clear?.();
+        this.floorPickerGroup.visible = false;
+      }
       this._applySpatialStateToScene();
       this._flushSpatialDoneCbs();
       return;
@@ -6327,13 +6218,78 @@ export class FactoryScene3D {
       } else {
         if (!this.store?.floorPickerOpen && this.floorPickerGroup?.children?.length) {
           this._disposeOverlayGroup(this.floorPickerGroup);
+          this._floorPickerMeta?.clear?.();
           this.floorPickerGroup.visible = false;
         }
         this._syncMultiFloorShadowCasters();
+        this._onSceneRebuilt?.('spatial');
         this._flushSpatialDoneCbs();
       }
     };
     this._spatialRaf = requestAnimationFrame(tick);
+  }
+
+  syncPartGroupsSpatialVisibility() {
+    if (!this.partGroups?.size || !this.store) return;
+    if (this._spotlightLineKey && this._spotlightSolo) return;
+    const isWsMode = this.store.spatialScopeMode === 'workshop';
+    const hasIsolate = Boolean(this.store.isolateTarget);
+    const lvVisMap = new Map();
+    const wsVisMap = isWsMode ? new Map() : null;
+
+    const isLevelVisNow = (lvId) => {
+      if (lvVisMap.has(lvId)) return lvVisMap.get(lvId);
+      const lst = this._spatialLvState?.get(lvId);
+      let v;
+      if (lst) {
+        v = lst.curOp > 0.006 || lst.targetOp > 0.006;
+      } else {
+        const m = this.store.getLevelDisplayMode
+          ? this.store.getLevelDisplayMode(lvId)
+          : (this.store.isLevelShown?.(lvId) ? 'full' : 'hidden');
+        v = m !== 'hidden';
+      }
+      lvVisMap.set(lvId, v);
+      return v;
+    };
+
+    const isWorkshopVisNow = (wsId, fallbackLvId) => {
+      if (!wsId || !wsVisMap) return isLevelVisNow(fallbackLvId);
+      if (wsVisMap.has(wsId)) return wsVisMap.get(wsId);
+      const wst = this._spatialWsState?.get(wsId);
+      let v;
+      if (wst) {
+        v = wst.curOp > 0.006 || wst.targetOp > 0.006;
+      } else {
+        const m = this.store.getWorkshopDisplayMode
+          ? this.store.getWorkshopDisplayMode(wsId)
+          : 'full';
+        v = m !== 'hidden';
+      }
+      wsVisMap.set(wsId, v);
+      return v;
+    };
+
+    const crowdReplaced = Boolean(this._crowdSimActive || this.crowdSimGroup?.children?.length);
+    for (const entry of this.partGroups.values()) {
+      const grp = entry?.group;
+      const p = entry?.part;
+      if (!grp || !p) continue;
+      if (crowdReplaced && isCrowdGroupPart(p)) {
+        if (grp.visible) grp.visible = false;
+        entry._lastVisible = false;
+        continue;
+      }
+      const parentUd = grp.parent?.userData;
+      const lvId = entry._lastLevelId || parentUd?.levelId || p.levelId || 'lv-1';
+      const wsId = isWsMode ? (entry._lastWorkshopId || parentUd?.workshopId || null) : null;
+      let nextVis = isWsMode ? isWorkshopVisNow(wsId, lvId) : isLevelVisNow(lvId);
+      if (nextVis && hasIsolate && this.store.getPartDisplayState?.(p) === 'hidden') {
+        nextVis = false;
+      }
+      if (grp.visible !== nextVis) grp.visible = nextVis;
+      entry._lastVisible = nextVis;
+    }
   }
 
   _applySpatialStateToScene() {
@@ -6372,6 +6328,8 @@ export class FactoryScene3D {
       }
     }
 
+    this.syncPartGroupsSpatialVisibility();
+
     // Lưới tọa độ tầng đang chọn bám đúng theo cao độ lò xo của tầng đó
     if (this.activeFloorGuideGroup && this.activeFloorGuideGroup.visible) {
       const actLvId = this.store.activeLevelId || 'lv-1';
@@ -6379,13 +6337,19 @@ export class FactoryScene3D {
       this.activeFloorGuideGroup.position.y = st ? st.curY : 0;
     }
 
-    const syncSimChild = (m, hideIfHidden = false) => {
+    const isWsScope = this.store.spatialScopeMode === 'workshop';
+    const minSimVisOp = this.store.floorPickerOpen ? 0.02 : 0.24;
+    const syncSimChild = (m, hideIfHidden = true) => {
       if (!m.userData?.levelId || !Number.isFinite(m.userData.baseRealY)) return;
+      if (m.userData._isInstSimSpatialGroup && m.userData._hasActiveSimEntries === false) {
+        m.visible = false;
+        return;
+      }
       const lvId = m.userData.levelId;
       const lst = this._spatialLvState?.get(lvId);
       const expM = lst ? lst.curY : ((this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0) * MM_TO_M);
       const lLift = lst ? lst.curLift : 0;
-      const wsId = m.userData.workshopId || null;
+      const wsId = (isWsScope ? m.userData.workshopId : null) || null;
       const wst = wsId ? this._spatialWsState?.get(wsId) : null;
       let wx = 0, wz = 0, wLift = 0;
       if (wst) {
@@ -6398,20 +6362,32 @@ export class FactoryScene3D {
       m.position.y = m.userData.baseRealY + expM + lLift * 0.34 + wLift * 0.32;
       if (Number.isFinite(m.userData.baseRealZ)) m.position.z = m.userData.baseRealZ + wz + lLift * 0.26 + wLift * 0.22;
       if (hideIfHidden) {
-        const effOp = wst ? wst.curOp : (lst ? lst.curOp : 1.0);
-        m.visible = effOp > 0.02;
+        let effOp;
+        if (wst) {
+          effOp = wst.curOp;
+        } else if (lst) {
+          effOp = lst.curOp;
+        } else {
+          const dm = (isWsScope && wsId && this.store.getWorkshopDisplayMode)
+            ? this.store.getWorkshopDisplayMode(wsId)
+            : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : (this.store.isLevelShown?.(lvId) ? 'full' : 'hidden'));
+          effOp = dm === 'hidden' ? 0.0 : (dm === 'ghost' ? 0.21 : 1.0);
+        }
+        m.visible = effOp > minSimVisOp;
       }
     };
     if (this.simGroup?.children?.length) {
       for (const m of this.simGroup.children) {
-        if (!m.visible) continue;
-        syncSimChild(m, false);
+        if (m.userData?._isInstSimSpatialGroup) {
+          syncSimChild(m, true);
+        } else if (m.visible) {
+          syncSimChild(m, true);
+        }
       }
     }
     if (this.crowdSimGroup?.children?.length) {
       for (const m of this.crowdSimGroup.children) {
-        if (!m.visible) continue;
-        syncSimChild(m, false);
+        syncSimChild(m, true);
       }
     }
     const simDeliv = this.scene?.getObjectByName?.('simDeliveredPallets');
@@ -6516,13 +6492,9 @@ export class FactoryScene3D {
     const stepMm = this.store.computeLevelWallTopStepMm
       ? this.store.computeLevelWallTopStepMm(topLv.id)
       : Math.max(2400, Math.round(Number(topLv.height || 3600)));
-    const topAddStackMm = Number(topLv.elevation || 0) + stepMm + levels.length * 4800;
-
     const isWsMode = this.store.spatialScopeMode === 'workshop';
     const wsPadM = (isWsMode && (this.store.getWorkshops?.()?.length || 0) > 1) ? 4.2 : 0.8;
-    const topBoundMm = isWsMode
-      ? (Number(topLv.elevation || 0) + stepMm + Math.max(0, levels.length - 1) * 4800)
-      : topAddStackMm;
+    const topBoundMm = Number(topLv.elevation || 0) + stepMm + Math.max(0, levels.length - 1) * 4800;
     const x0 = bf.minX * MM_TO_M - wsPadM;
     const x1 = bf.maxX * MM_TO_M + wsPadM;
     const z0 = bf.minY * MM_TO_M - wsPadM;
