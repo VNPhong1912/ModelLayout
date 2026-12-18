@@ -101,7 +101,14 @@ export class PopupManager {
     this.windows = new Map(); // id -> entry
     this.zCounter = 46;
     this._outsideTrack = null;
+    this._activePrompt = null;
     this._bindGlobalListeners();
+  }
+
+  _getViewportSize() {
+    const w = (typeof window !== 'undefined' && Number(window.innerWidth) > 0) ? window.innerWidth : 1280;
+    const h = (typeof window !== 'undefined' && Number(window.innerHeight) > 0) ? window.innerHeight : 800;
+    return { width: w, height: h };
   }
 
   _getSafeInsets() {
@@ -109,7 +116,7 @@ export class PopupManager {
   }
 
   _measure(el, fallbackW = 340, fallbackH = 260) {
-    const r = el.getBoundingClientRect();
+    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : { width: 0, height: 0 };
     return {
       width: Math.round(r.width || el.offsetWidth || fallbackW),
       height: Math.round(r.height || el.offsetHeight || fallbackH)
@@ -119,8 +126,9 @@ export class PopupManager {
   _applyAbsPos(el, left, top, opts = {}) {
     const { safeTop, safeLeft, safeRight, safeBottom } = { ...this._getSafeInsets(), ...opts };
     const { width, height } = this._measure(el, opts.fallbackW, opts.fallbackH);
-    const maxL = Math.max(safeLeft, window.innerWidth - width - safeRight);
-    const maxT = Math.max(safeTop, window.innerHeight - height - safeBottom);
+    const vp = this._getViewportSize();
+    const maxL = Math.max(safeLeft, vp.width - width - safeRight);
+    const maxT = Math.max(safeTop, vp.height - height - safeBottom);
     const cl = Math.max(safeLeft, Math.min(maxL, Math.round(left)));
     const ct = Math.max(safeTop, Math.min(maxT, Math.round(top)));
     el.style.left = `${cl}px`;
@@ -293,11 +301,19 @@ export class PopupManager {
     const safeRight = opts.safeRight ?? 16;
     const safeBottom = opts.safeBottom ?? 18;
     const { width, height } = this._measure(el, opts.fallbackW || 920, opts.fallbackH || 560);
-    const availW = Math.max(300, window.innerWidth - safeLeft - safeRight);
-    const availH = Math.max(240, window.innerHeight - safeTop - safeBottom);
+    const vp = this._getViewportSize();
+    const availW = Math.max(300, vp.width - safeLeft - safeRight);
+    const availH = Math.max(240, vp.height - safeTop - safeBottom);
     const left = safeLeft + Math.max(0, (availW - width) * 0.5);
     const top = safeTop + Math.max(0, (availH - height) * 0.5);
-    return this._applyAbsPos(el, left, top, { safeTop, safeLeft, safeRight, safeBottom });
+    return this._applyAbsPos(el, left, top, {
+      safeTop,
+      safeLeft,
+      safeRight,
+      safeBottom,
+      fallbackW: opts.fallbackW,
+      fallbackH: opts.fallbackH
+    });
   }
 
   /**
@@ -311,12 +327,13 @@ export class PopupManager {
       ...this.getVisibleRects(excludeIds)
     ];
     const { width, height } = this._measure(el, opts.fallbackW || 340, opts.fallbackH || 240);
+    const vp = this._getViewportSize();
     const pos = computeNonOverlappingPos(
       clientX,
       clientY,
       width,
       height,
-      { width: window.innerWidth, height: window.innerHeight },
+      vp,
       avoidRects,
       {
         safeTop: opts.safeTop ?? 74,
@@ -398,12 +415,399 @@ export class PopupManager {
         }
       }
     }
+    if (this._activePrompt?.box) {
+      const pBox = this._activePrompt.box;
+      if (pBox.style.left && pBox.style.top) {
+        const pl = parseFloat(pBox.style.left);
+        const pt = parseFloat(pBox.style.top);
+        if (Number.isFinite(pl) && Number.isFinite(pt)) {
+          this._applyAbsPos(pBox, pl, pt, { safeTop: 16, safeLeft: 16, fallbackW: 340, fallbackH: 156 });
+        }
+      }
+    }
+  }
+
+  /**
+   * Return true if an inline Studio prompt is currently active.
+   */
+  isPromptOpen() {
+    return Boolean(this._activePrompt);
+  }
+
+  /**
+   * Open a non-blocking, XSS-safe, draggable inline Studio prompt returning Promise<string | null>.
+   */
+  prompt({
+    title = '',
+    hint = '',
+    defaultValue = '',
+    placeholder = '',
+    okText = 'OK',
+    cancelText = 'Cancel',
+    anchorEl = null,
+    clientX = null,
+    clientY = null
+  } = {}) {
+    if (typeof document === 'undefined' || !document.body) {
+      return Promise.resolve(null);
+    }
+    if (this._activePrompt) {
+      this._activePrompt.cancel();
+    }
+
+    return new Promise((resolve) => {
+      const box = document.createElement('div');
+      box.id = 'studioInlinePrompt';
+      box.className = 'studio-inline-prompt floating-panel';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      Object.assign(box.style, {
+        position: 'fixed',
+        zIndex: '260',
+        background: 'var(--bg-panel, rgba(18, 25, 38, 0.96))',
+        color: 'var(--txt, #f8fafc)',
+        border: '1px solid var(--line-strong, rgba(148, 163, 184, 0.32))',
+        borderRadius: '14px',
+        padding: '12px 14px',
+        width: '340px',
+        maxWidth: 'calc(100vw - 32px)',
+        boxShadow: '0 18px 44px rgba(2, 6, 23, 0.42)',
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px'
+      });
+
+      const head = document.createElement('div');
+      head.className = 'sip-head';
+      head.setAttribute('data-drag-handle', '');
+      Object.assign(head.style, {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        cursor: 'move',
+        userSelect: 'none'
+      });
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'sip-title';
+      titleEl.textContent = String(title ?? '');
+      Object.assign(titleEl.style, {
+        fontSize: '13px',
+        fontWeight: '600',
+        lineHeight: '1.35',
+        flex: '1'
+      });
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'sip-close';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', String(cancelText || 'Cancel'));
+      Object.assign(closeBtn.style, {
+        background: 'transparent',
+        border: 'none',
+        color: 'inherit',
+        fontSize: '18px',
+        lineHeight: '1',
+        padding: '2px 6px',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        opacity: '0.8'
+      });
+
+      head.appendChild(titleEl);
+      head.appendChild(closeBtn);
+      box.appendChild(head);
+
+      const hintText = String(hint ?? '').trim();
+      if (hintText) {
+        const hintEl = document.createElement('div');
+        hintEl.className = 'sip-hint';
+        hintEl.textContent = String(hint);
+        Object.assign(hintEl.style, {
+          fontSize: '11.5px',
+          lineHeight: '1.35',
+          color: 'var(--txt-muted, rgba(148, 163, 184, 0.92))'
+        });
+        box.appendChild(hintEl);
+      }
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'sip-input';
+      input.value = String(defaultValue ?? '');
+      input.placeholder = String(placeholder ?? '');
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      Object.assign(input.style, {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '7px 10px',
+        borderRadius: '8px',
+        border: '1px solid var(--line-strong, rgba(148, 163, 184, 0.36))',
+        background: 'var(--bg-input, rgba(15, 23, 42, 0.55))',
+        color: 'inherit',
+        fontSize: '13px',
+        outline: 'none'
+      });
+      box.appendChild(input);
+
+      const actions = document.createElement('div');
+      actions.className = 'sip-actions';
+      Object.assign(actions.style, {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: '8px',
+        marginTop: '2px'
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'sip-btn ghost';
+      cancelBtn.textContent = String(cancelText || 'Cancel');
+      Object.assign(cancelBtn.style, {
+        padding: '6px 12px',
+        borderRadius: '8px',
+        border: '1px solid var(--line, rgba(148, 163, 184, 0.28))',
+        background: 'transparent',
+        color: 'inherit',
+        fontSize: '12.5px',
+        fontWeight: '500',
+        cursor: 'pointer'
+      });
+
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'sip-btn primary';
+      okBtn.textContent = String(okText || 'OK');
+      Object.assign(okBtn.style, {
+        padding: '6px 14px',
+        borderRadius: '8px',
+        border: '1px solid transparent',
+        background: 'var(--accent, #0ea5e9)',
+        color: '#ffffff',
+        fontSize: '12.5px',
+        fontWeight: '600',
+        cursor: 'pointer'
+      });
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(okBtn);
+      box.appendChild(actions);
+
+      document.body.appendChild(box);
+
+      if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+        this.placeNearCursor(box, clientX, clientY, { fallbackW: 340, fallbackH: 156 });
+      } else if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+        const r = anchorEl.getBoundingClientRect();
+        if (r && r.width > 0) {
+          this.placeNearCursor(box, r.left + r.width * 0.5, r.bottom + 8, { fallbackW: 340, fallbackH: 156 });
+        } else {
+          this.placeCentered(box, { fallbackW: 340, fallbackH: 156 });
+        }
+      } else {
+        this.placeCentered(box, { fallbackW: 340, fallbackH: 156 });
+      }
+
+      let settled = false;
+      let armed = false;
+      const openedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      let outsideDown = null;
+      let dragState = null;
+
+      const isInsideBox = (ev) => {
+        const t = ev?.target;
+        if (t && typeof box.contains === 'function' && box.contains(t)) return true;
+        if (typeof ev?.composedPath === 'function' && ev.composedPath().includes(box)) return true;
+        return false;
+      };
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(armTimer);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('pointermove', onHeadPointerMove);
+          window.removeEventListener('pointerup', onHeadPointerUp);
+          window.removeEventListener('pointercancel', onHeadPointerUp);
+          window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+          window.removeEventListener('pointerup', onOutsidePointerUp, true);
+          window.removeEventListener('keydown', onWindowEscape, true);
+        }
+        if (this._activePrompt && this._activePrompt.box === box) {
+          this._activePrompt = null;
+        }
+        try {
+          box.remove();
+        } catch (_) {
+          if (box.parentNode) box.parentNode.removeChild(box);
+        }
+        resolve(result === null || result === undefined ? null : String(result));
+      };
+
+      // Header drag with pointer capture clamped inside viewport
+      const onHeadPointerDown = (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, input, select, textarea, a')) return;
+        const rect = typeof box.getBoundingClientRect === 'function' ? box.getBoundingClientRect() : { left: 0, top: 0 };
+        dragState = {
+          pointerId: e.pointerId,
+          startX: Number(e.clientX) || 0,
+          startY: Number(e.clientY) || 0,
+          origLeft: Number.isFinite(rect.left) && rect.left > 0 ? rect.left : (parseFloat(box.style.left) || 0),
+          origTop: Number.isFinite(rect.top) && rect.top > 0 ? rect.top : (parseFloat(box.style.top) || 0)
+        };
+        box.classList.add('is-dragging');
+        if (e.pointerId !== undefined && typeof head.setPointerCapture === 'function') {
+          try { head.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        e.preventDefault?.();
+      };
+
+      const onHeadPointerMove = (e) => {
+        if (!dragState) return;
+        if (dragState.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) return;
+        const dx = (Number(e.clientX) || 0) - dragState.startX;
+        const dy = (Number(e.clientY) || 0) - dragState.startY;
+        this._applyAbsPos(box, dragState.origLeft + dx, dragState.origTop + dy, {
+          safeTop: 16,
+          safeLeft: 16,
+          fallbackW: 340,
+          fallbackH: 156
+        });
+      };
+
+      const onHeadPointerUp = (e) => {
+        if (!dragState) return;
+        if (dragState.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) return;
+        const pid = dragState.pointerId;
+        dragState = null;
+        box.classList.remove('is-dragging');
+        if (pid !== undefined && typeof head.releasePointerCapture === 'function') {
+          try { head.releasePointerCapture(pid); } catch (_) {}
+        }
+      };
+
+      head.addEventListener('pointerdown', onHeadPointerDown);
+      head.addEventListener('pointermove', onHeadPointerMove);
+      head.addEventListener('pointerup', onHeadPointerUp);
+      head.addEventListener('pointercancel', onHeadPointerUp);
+
+      // Keyboard isolation: prevent Delete / Backspace / WASD / R / Space from leaking into 3D viewport shortcuts
+      box.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault?.();
+          finish(input.value);
+        } else if (e.key === 'Escape') {
+          e.preventDefault?.();
+          finish(null);
+        }
+      });
+      box.addEventListener('keyup', (e) => e.stopPropagation());
+      box.addEventListener('keypress', (e) => e.stopPropagation());
+
+      closeBtn.addEventListener('click', (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        finish(null);
+      });
+      cancelBtn.addEventListener('click', (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        finish(null);
+      });
+      okBtn.addEventListener('click', (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        finish(input.value);
+      });
+
+      const onOutsidePointerDown = (e) => {
+        if (!armed) return;
+        if (Number.isFinite(e?.timeStamp) && e.timeStamp > 0 && e.timeStamp < openedAt - 1) return;
+        if (e.button !== undefined && e.button !== 0) {
+          outsideDown = null;
+          return;
+        }
+        if (isInsideBox(e)) {
+          outsideDown = null;
+          return;
+        }
+        outsideDown = { x: Number(e.clientX) || 0, y: Number(e.clientY) || 0 };
+      };
+
+      const onOutsidePointerUp = (e) => {
+        const down = outsideDown;
+        outsideDown = null;
+        if (!armed || !down) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        if (isInsideBox(e)) return;
+        const ux = Number(e.clientX) || 0;
+        const uy = Number(e.clientY) || 0;
+        if (Math.hypot(ux - down.x, uy - down.y) < 5) {
+          finish(null);
+        }
+      };
+
+      const onWindowEscape = (e) => {
+        if (!isInsideBox(e) && e.key === 'Escape') {
+          e.preventDefault?.();
+          e.stopPropagation?.();
+          finish(null);
+        }
+      };
+
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pointermove', onHeadPointerMove);
+        window.addEventListener('pointerup', onHeadPointerUp);
+        window.addEventListener('pointercancel', onHeadPointerUp);
+        window.addEventListener('pointerdown', onOutsidePointerDown, true);
+        window.addEventListener('pointerup', onOutsidePointerUp, true);
+        window.addEventListener('keydown', onWindowEscape, true);
+      }
+
+      const armTimer = setTimeout(() => {
+        armed = true;
+      }, 0);
+
+      this._activePrompt = {
+        box,
+        input,
+        openedAt,
+        cancel: () => finish(null),
+        submit: () => finish(input.value)
+      };
+
+      const focusInput = () => {
+        if (settled) return;
+        try {
+          input.focus?.();
+          input.select?.();
+        } catch (_) {}
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(focusInput);
+      } else {
+        setTimeout(focusInput, 0);
+      }
+    });
   }
 
   /**
    * Đóng cửa sổ nổi trên cùng khi nhấn Escape. Trả về true nếu đã đóng ít nhất 1 cửa sổ.
    */
   closeTopmost() {
+    if (this._activePrompt) {
+      this._activePrompt.cancel();
+      return true;
+    }
     const openEntries = [...this.windows.values()].filter(w => w.isOpen() && w.closeOnOutside);
     if (!openEntries.length) return false;
     openEntries.sort((a, b) => {
@@ -416,6 +820,7 @@ export class PopupManager {
   }
 
   _bindGlobalListeners() {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     window.addEventListener('resize', () => this.clampAll());
 
     // Chạm ra vùng trống / ngoài popup để tự đóng (phân biệt rõ click ngắn < 5px vs kéo xoay 3D!)
@@ -425,6 +830,10 @@ export class PopupManager {
       if (e.button !== 0) { this._outsideTrack = null; return; }
       const tgt = e.target;
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const inActivePrompt = Boolean(
+        (this._activePrompt?.box && (this._activePrompt.box.contains(tgt) || path.includes(this._activePrompt.box))) ||
+        (tgt && typeof tgt.closest === 'function' && tgt.closest('#studioInlinePrompt, .studio-inline-prompt'))
+      );
       const insideIds = new Set();
       const ignoredIds = new Set();
       const backdropHitIds = new Set();
@@ -449,7 +858,7 @@ export class PopupManager {
           }
         }
       }
-      this._outsideTrack = { x: e.clientX, y: e.clientY, target: tgt, insideIds, ignoredIds, backdropHitIds };
+      this._outsideTrack = { x: e.clientX, y: e.clientY, target: tgt, insideIds, ignoredIds, backdropHitIds, inActivePrompt };
     }, true);
 
     window.addEventListener('pointerup', (e) => {
@@ -457,9 +866,11 @@ export class PopupManager {
       this._outsideTrack = null;
       if (!tr || e.button !== 0) return;
       if (Math.hypot(e.clientX - tr.x, e.clientY - tr.y) > 5) return; // Đang kéo xoay/pan 3D -> không đóng!
+      if (tr.inActivePrompt) return;
 
       const tgt = tr.target;
       if (!tgt || !tgt.closest) return;
+      if (tgt.closest('#studioInlinePrompt, .studio-inline-prompt')) return;
 
       for (const entry of this.windows.values()) {
         if (!entry.closeOnOutside || !entry.isOpen()) continue;

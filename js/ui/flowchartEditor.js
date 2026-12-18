@@ -25,8 +25,30 @@ import { iconSvg } from './icons.js';
 
 const SWATCHES = ['#06b6d4', '#22c55e', '#38bdf8', '#a855f7', '#f59e0b', '#10b981', '#f43f5e', '#eab308'];
 
+const ESC_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+};
+
 function esc(s) {
-  return String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  return String(s ?? '').replace(/[&<>"']/g, c => ESC_MAP[c]);
+}
+
+function numOr(v, fallback = 0) {
+  if (v === null || v === undefined || v === '') return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function safeColor(raw, fallback = '#22c55e') {
+  const s = String(raw ?? '').trim();
+  if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return s;
+  if (/^(?:rgb|rgba|hsl|hsla)\([0-9.,%\s+-]+\)$/.test(s)) return s;
+  if (/^[a-zA-Z]{3,24}$/.test(s)) return s;
+  return fallback;
 }
 
 function nodeDimensions(nd) {
@@ -43,10 +65,12 @@ function nodeDimensions(nd) {
 
 function getPortXY(nd, port = 'right') {
   const { w, h } = nodeDimensions(nd);
-  if (port === 'top') return { x: nd.x + w * 0.5, y: nd.y, dirX: 0, dirY: -1 };
-  if (port === 'bottom') return { x: nd.x + w * 0.5, y: nd.y + h, dirX: 0, dirY: 1 };
-  if (port === 'left') return { x: nd.x, y: nd.y + h * 0.5, dirX: -1, dirY: 0 };
-  return { x: nd.x + w, y: nd.y + h * 0.5, dirX: 1, dirY: 0 };
+  const nx = numOr(nd.x, 0);
+  const ny = numOr(nd.y, 0);
+  if (port === 'top') return { x: nx + w * 0.5, y: ny, dirX: 0, dirY: -1 };
+  if (port === 'bottom') return { x: nx + w * 0.5, y: ny + h, dirX: 0, dirY: 1 };
+  if (port === 'left') return { x: nx, y: ny + h * 0.5, dirX: -1, dirY: 0 };
+  return { x: nx + w, y: ny + h * 0.5, dirX: 1, dirY: 0 };
 }
 
 function nearestPort(nd, px, py) {
@@ -625,8 +649,8 @@ export class FlowchartRoutingEditor {
       this._drag = {
         kind: 'node',
         nodeId: nd.id,
-        offX: pt.x - nd.x,
-        offY: pt.y - nd.y,
+        offX: pt.x - numOr(nd.x, 0),
+        offY: pt.y - numOr(nd.y, 0),
         moved: false,
         snapSaved: false
       };
@@ -658,7 +682,7 @@ export class FlowchartRoutingEditor {
         if (!this._drag.moved && Math.hypot(e.clientX - this._drag.startX, e.clientY - this._drag.startY) > 6) {
           this._drag.moved = true;
           dragGhost.textContent = this._drag.label;
-          dragGhost.className = `fc-drag-ghost type-${this._drag.nodeType}`;
+          dragGhost.className = `fc-drag-ghost type-${String(this._drag.nodeType ?? '').replace(/[^a-zA-Z0-9_-]/g, '')}`;
         }
         if (this._drag.moved) {
           dragGhost.style.left = `${e.clientX}px`;
@@ -682,7 +706,8 @@ export class FlowchartRoutingEditor {
         this._markManualEdit(rt);
         this._drag.moved = true;
         this._renderEdgesOnly(rt);
-        const el = document.querySelector(`.fc-node[data-node-id="${nd.id}"]`);
+        const targetIdStr = String(nd.id ?? '');
+        const el = Array.from(nodesLayer.children).find(c => c.dataset?.nodeId === targetIdStr);
         if (el) {
           el.style.left = `${nd.x}px`;
           el.style.top = `${nd.y}px`;
@@ -752,7 +777,9 @@ export class FlowchartRoutingEditor {
           for (const cand of rt.nodes) {
             if (cand.id === d.fromId) continue;
             const dim = nodeDimensions(cand);
-            if (pt.x >= cand.x - 16 && pt.x <= cand.x + dim.w + 16 && pt.y >= cand.y - 16 && pt.y <= cand.y + dim.h + 16) {
+            const cx0 = numOr(cand.x, 0);
+            const cy0 = numOr(cand.y, 0);
+            if (pt.x >= cx0 - 16 && pt.x <= cx0 + dim.w + 16 && pt.y >= cy0 - 16 && pt.y <= cy0 + dim.h + 16) {
               targetId = cand.id;
               targetPort = nearestPort(cand, pt.x, pt.y);
               break;
@@ -1145,15 +1172,17 @@ export class FlowchartRoutingEditor {
       const marker = isNg ? 'url(#fcArrowNg)' : isDec ? 'url(#fcArrowPass)' : 'url(#fcArrowOk)';
       const selCls = this.selectedEdgeId === e.id ? ' selected' : '';
       const brCls = isNg ? ' ng' : isDec ? ' ok' : '';
+      const eidEsc = esc(e.id);
+      const dEsc = esc(bz.d);
 
-      svgHtml += `<path class="fc-edge-hit" data-edge-id="${e.id}" d="${bz.d}"><title>${esc(t('fc_dblclick_del_tip'))}</title></path>`;
-      svgHtml += `<path class="fc-edge-line${brCls}${selCls}" data-edge-id="${e.id}" d="${bz.d}" marker-end="${marker}"></path>`;
+      svgHtml += `<path class="fc-edge-hit" data-edge-id="${eidEsc}" d="${dEsc}"><title>${esc(t('fc_dblclick_del_tip'))}</title></path>`;
+      svgHtml += `<path class="fc-edge-line${brCls}${selCls}" data-edge-id="${eidEsc}" d="${dEsc}" marker-end="${marker}"></path>`;
 
       const showActions = this.selectedEdgeId === e.id || isDec;
       if (showActions) {
         const badgeLabel = isDec ? (isNg ? t('fc_edge_ng') : t('fc_edge_ok')) : t('fc_edge_link');
         pillHtml += `
-          <div class="fc-edge-pill${brCls}${selCls}" data-edge-id="${e.id}" title="${esc(t('fc_dblclick_del_tip'))}" style="left:${bz.midX}px; top:${bz.midY}px;">
+          <div class="fc-edge-pill${brCls}${selCls}" data-edge-id="${eidEsc}" title="${esc(t('fc_dblclick_del_tip'))}" style="left:${numOr(bz.midX, 0)}px; top:${numOr(bz.midY, 0)}px;">
             ${this.selectedEdgeId === e.id
               ? `${this.flowMode === 'op' ? `<button type="button" data-edge-act="branch" title="${esc(t('fc_edge_flip_tip'))}">${isNg ? 'NG ⇄ OK' : 'OK ⇄ NG'}</button>` : ''}
                  <button type="button" data-edge-act="del" class="del" title="${esc(t('fc_edge_del_tip'))}">✕</button>`
@@ -1175,34 +1204,34 @@ export class FlowchartRoutingEditor {
     layer.innerHTML = rt.nodes.map(nd => {
       const dim = nodeDimensions(nd);
       const isSel = this.selectedNodeId === nd.id;
-      const cls = ['fc-node', `type-${nd.type}`, isSel ? 'selected' : ''].filter(Boolean).join(' ');
+      const cls = ['fc-node', `type-${esc(nd.type)}`, isSel ? 'selected' : ''].filter(Boolean).join(' ');
       const floorTags = this._resolveNodeFloorTags(nd, floorCtx);
       const floorBadgeHtml = this._formatFloorBadgeHtml(floorTags);
 
       let bodyHtml = '';
       if (nd.type === 'crowd_actor') {
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#0284c7')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#0284c7'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_pal_crowd'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
-            <div class="fc-node-title">👥 ${esc(nd.crowdCode || 'G1')} (${nd.crowdCount || 8})</div>
-            <div class="fc-node-sub">${(nd.speedM_s ?? 1.15).toFixed(2)} m/s · Δ${nd.gapSec ?? 0.85}s${nd.loop ? ' · ↻' : ''}</div>
+            <div class="fc-node-title">👥 ${esc(nd.crowdCode || 'G1')} (${numOr(nd.crowdCount, 8)})</div>
+            <div class="fc-node-sub">${numOr(nd.speedM_s, 1.15).toFixed(2)} m/s · Δ${numOr(nd.gapSec, 0.85)}s${nd.loop ? ' · ↻' : ''}</div>
           </div>`;
       } else if (nd.type === 'crowd_pin') {
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#ef4444')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#ef4444'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_pal_pin'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
             <div class="fc-node-title">📍 ${esc(nd.pinCode || 'M1')}</div>
-            <div class="fc-node-sub">R = ${(nd.radiusM ?? 1.5).toFixed(1)}m · ${nd.dwellSec ?? 2.5}s</div>
+            <div class="fc-node-sub">R = ${numOr(nd.radiusM, 1.5).toFixed(1)}m · ${numOr(nd.dwellSec, 2.5)}s</div>
           </div>`;
       } else if (nd.type === 'crowd_return') {
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#38bdf8')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#38bdf8'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_pal_pin_home'))}</div>
             <div class="fc-node-title">HOME</div>
-            <div class="fc-node-sub">${nd.dwellSec ?? 1.0}s</div>
+            <div class="fc-node-sub">${numOr(nd.dwellSec, 1.0)}s</div>
           </div>`;
       } else if (nd.type === 'veh_actor') {
         const linkedPart = nd.partId ? (this.store.factory?.parts || []).find(pt => pt.id === nd.partId) : null;
@@ -1210,7 +1239,7 @@ export class FlowchartRoutingEditor {
           ? (getLocalizedAssetName(linkedPart, true) || localizeFlowTitle(nd.title))
           : (nd.title ? localizeFlowTitle(nd.title) : t('fc_veh_connect_hint'));
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#06b6d4')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#06b6d4'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_type_veh_actor'))}${nd.partId ? ' · 3D' : ''}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.vehLabels || 'VX')}</div>
@@ -1220,10 +1249,10 @@ export class FlowchartRoutingEditor {
         const condTxt = nd.condition === 'empty'
           ? t('fc_cond_empty')
           : nd.condition === 'threshold'
-            ? t('fc_cond_threshold', { n: nd.thresholdCount || 1 })
+            ? t('fc_cond_threshold', { n: numOr(nd.thresholdCount, 1) })
             : t('fc_cond_full');
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#eab308')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#eab308'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_type_veh_trigger', { veh: nd.vehLabels || 'VX' }))}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.targetPattern || 'PX')}</div>
@@ -1241,14 +1270,14 @@ export class FlowchartRoutingEditor {
           const explicitLv = (this.store.factory?.levels || []).find(l => l.id === nd.targetLevelId);
           if (explicitLv) lvTxt = `→ ${localizeLevelName(explicitLv.name)}`;
         } else if (evInfo?.fromIndex && evInfo?.toIndex) {
-          lvTxt = `T${evInfo.fromIndex} ⇅ T${evInfo.toIndex}`;
+          lvTxt = `T${numOr(evInfo.fromIndex, 1)} ⇅ T${numOr(evInfo.toIndex, 2)}`;
         }
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#8b5cf6')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#8b5cf6'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_type_veh_elevator'))}${elevPart ? ' · 3D' : ''}</div>
             <div class="fc-node-title">🛗 ${esc(pat)}</div>
-            <div class="fc-node-sub">${esc(lvTxt)} (${nd.dwellSec ?? 1.0}s)</div>
+            <div class="fc-node-sub">${esc(lvTxt)} (${numOr(nd.dwellSec, 1.0)}s)</div>
           </div>`;
       } else if (nd.type === 'veh_dropoff') {
         const actTxt = nd.action === 'refill'
@@ -1259,36 +1288,37 @@ export class FlowchartRoutingEditor {
               ? t('fc_act_unload_reset')
               : t('fc_act_move');
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#22c55e')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#22c55e'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_type_veh_dropoff'))}${floorBadgeHtml}</div>
             <div class="fc-node-title">${esc(nd.targetPattern || 'C')}</div>
-            <div class="fc-node-sub">${esc(actTxt)} (${nd.dwellSec ?? 2.5}s)</div>
+            <div class="fc-node-sub">${esc(actTxt)} (${numOr(nd.dwellSec, 2.5)}s)</div>
           </div>`;
       } else if (nd.type === 'veh_return') {
         bodyHtml = `
-          <div class="fc-node-bar" style="background:${esc(nd.color || '#38bdf8')}"></div>
+          <div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#38bdf8'))}"></div>
           <div class="fc-node-inner">
             <div class="fc-node-type">${esc(t('fc_type_veh_return'))}</div>
             <div class="fc-node-title">${esc(nd.targetPattern || 'HOME')}</div>
             <div class="fc-node-sub">${esc(t('fc_wait_new_cmd'))}</div>
           </div>`;
       } else if (nd.type === 'decision') {
+        const decColor = esc(safeColor(nd.color, '#f59e0b'));
         const shapeSvg = nd.shape === 'triangle'
           ? `<svg class="fc-shape-bg" viewBox="0 0 146 112" preserveAspectRatio="none">
-               <polygon points="73,4 142,107 4,107" fill="rgba(17,25,40,0.94)" stroke="${esc(nd.color)}" stroke-width="2.2"/>
+               <polygon points="73,4 142,107 4,107" fill="rgba(17,25,40,0.94)" stroke="${decColor}" stroke-width="2.2"/>
              </svg>`
           : `<svg class="fc-shape-bg" viewBox="0 0 148 98" preserveAspectRatio="none">
-               <polygon points="74,3 144,49 74,95 4,49" fill="rgba(17,25,40,0.94)" stroke="${esc(nd.color)}" stroke-width="2.2"/>
+               <polygon points="74,3 144,49 74,95 4,49" fill="rgba(17,25,40,0.94)" stroke="${decColor}" stroke-width="2.2"/>
              </svg>`;
         bodyHtml = `${shapeSvg}
            <div class="fc-node-inner decision ${nd.shape === 'triangle' ? 'tri' : 'dia'}">
              <div class="fc-node-title">${esc(nd.opLabels || 'Test')}${floorBadgeHtml}</div>
-             <div class="fc-node-sub">${esc(t('fc_pass_pct', { pct: nd.passRatePct ?? 100 }))}</div>
+             <div class="fc-node-sub">${esc(t('fc_pass_pct', { pct: numOr(nd.passRatePct, 100) }))}</div>
              <div class="fc-dec-tags"><span class="ok">${esc(nd.outputLabel || 'OK')}</span><span class="ng">${esc(nd.ngOutputLabel || 'NG')}</span></div>
            </div>`;
       } else {
-        bodyHtml = `<div class="fc-node-bar" style="background:${esc(nd.color || '#22c55e')}"></div>
+        bodyHtml = `<div class="fc-node-bar" style="background:${esc(safeColor(nd.color, '#22c55e'))}"></div>
            <div class="fc-node-inner">
              <div class="fc-node-type">${nd.type === 'input' ? 'INPUT' : nd.type === 'output' ? 'OUTPUT' : esc(t('fc_type_process').toUpperCase())}${floorBadgeHtml}</div>
              <div class="fc-node-title">${esc(nd.type === 'input' ? (nd.outputLabel || 'A0') : (nd.opLabels || '-'))}</div>
@@ -1297,7 +1327,7 @@ export class FlowchartRoutingEditor {
       }
 
       return `
-        <div class="${cls}" data-node-id="${nd.id}" style="left:${nd.x}px; top:${nd.y}px; width:${dim.w}px; height:${dim.h}px;">
+        <div class="${cls}" data-node-id="${esc(nd.id)}" style="left:${numOr(nd.x, 0)}px; top:${numOr(nd.y, 0)}px; width:${numOr(dim.w, 150)}px; height:${numOr(dim.h, 72)}px;">
           ${bodyHtml}
           <span class="fc-port top" data-port="top" title="${esc(t('fc_port_top'))}"></span>
           <span class="fc-port right" data-port="right" title="${esc(t('fc_port_right'))}"></span>
@@ -1315,7 +1345,7 @@ export class FlowchartRoutingEditor {
     this.selectedNodeId = nd.id;
 
     const swatchesHtml = SWATCHES.map(col =>
-      `<button type="button" class="fc-swatch${nd.color === col ? ' active' : ''}" data-fc-color="${col}" style="background:${col}"></button>`
+      `<button type="button" class="fc-swatch${nd.color === col ? ' active' : ''}" data-fc-color="${esc(col)}" style="background:${esc(col)}"></button>`
     ).join('');
 
     if (this.flowMode === 'crowd') {
@@ -1328,15 +1358,15 @@ export class FlowchartRoutingEditor {
           </label>
           <label class="fc-insp-field">
             <span>${esc(t('crowd_count'))}:</span>
-            <input type="number" data-fc-field="crowdCount" min="1" max="120" step="1" value="${nd.crowdCount || 8}" style="width:68px" />
+            <input type="number" data-fc-field="crowdCount" min="1" max="120" step="1" value="${numOr(nd.crowdCount, 8)}" style="width:68px" />
           </label>
           <label class="fc-insp-field">
             <span>${esc(t('crowd_speed'))} (m/s):</span>
-            <input type="number" data-fc-field="speedM_s" min="0.3" max="3.5" step="0.05" value="${nd.speedM_s ?? 1.15}" style="width:70px" />
+            <input type="number" data-fc-field="speedM_s" min="0.3" max="3.5" step="0.05" value="${numOr(nd.speedM_s, 1.15)}" style="width:70px" />
           </label>
           <label class="fc-insp-field">
             <span>${esc(t('crowd_gap'))} (s):</span>
-            <input type="number" data-fc-field="gapSec" min="0.15" max="15" step="0.1" value="${nd.gapSec ?? 0.85}" style="width:68px" />
+            <input type="number" data-fc-field="gapSec" min="0.15" max="15" step="0.1" value="${numOr(nd.gapSec, 0.85)}" style="width:68px" />
           </label>
           <label class="fc-insp-field">
             <span>${esc(t('crowd_loop'))}:</span>
@@ -1356,12 +1386,12 @@ export class FlowchartRoutingEditor {
             </label>
             <label class="fc-insp-field">
               <span>${esc(t('pin_radius'))} (m):</span>
-              <input type="number" data-fc-field="radiusM" min="0.4" max="15" step="0.1" value="${nd.radiusM ?? 1.5}" style="width:70px" />
+              <input type="number" data-fc-field="radiusM" min="0.4" max="15" step="0.1" value="${numOr(nd.radiusM, 1.5)}" style="width:70px" />
             </label>
           ` : ''}
           <label class="fc-insp-field">
             <span>${esc(t('pin_dwell'))} (s):</span>
-            <input type="number" data-fc-field="dwellSec" min="0.2" max="300" step="0.5" value="${nd.dwellSec ?? 2.5}" style="width:70px" />
+            <input type="number" data-fc-field="dwellSec" min="0.2" max="300" step="0.5" value="${numOr(nd.dwellSec, 2.5)}" style="width:70px" />
           </label>
           <div class="fc-swatches">${swatchesHtml}</div>
           <button type="button" id="btnFcDeleteNode" class="fc-del-btn" ${rt.nodes.length <= 1 ? 'disabled' : ''}>${iconSvg('trash')} ${esc(t('fc_delete_block'))}</button>
@@ -1407,7 +1437,7 @@ export class FlowchartRoutingEditor {
           ${nd.condition === 'threshold' ? `
             <label class="fc-insp-field">
               <span>${esc(t('fc_insp_thresh_pcs'))}</span>
-              <input type="number" data-fc-field="thresholdCount" min="1" max="9999" value="${nd.thresholdCount || 1}" style="width:70px" />
+              <input type="number" data-fc-field="thresholdCount" min="1" max="9999" value="${numOr(nd.thresholdCount, 1)}" style="width:70px" />
             </label>
           ` : ''}
           <label class="fc-insp-field">
@@ -1421,7 +1451,7 @@ export class FlowchartRoutingEditor {
         const sortedLevels = [...(this.store.factory?.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
         const lvOpts = `<option value="" ${!nd.targetLevelId ? 'selected' : ''}>${esc(t('fc_elev_auto_lv'))}</option>` +
           sortedLevels.map((lv, idx) =>
-            `<option value="${esc(lv.id)}" ${nd.targetLevelId === lv.id ? 'selected' : ''}>T${idx + 1} · ${esc(localizeLevelName(lv.name))}</option>`
+            `<option value="${esc(lv.id)}" ${nd.targetLevelId === lv.id ? 'selected' : ''}>T${numOr(idx + 1, 1)} · ${esc(localizeLevelName(lv.name))}</option>`
           ).join('');
         box.innerHTML = `
           <span class="fc-insp-badge">${esc(t('fc_insp_elevator_badge'))}${nd.partId ? esc(t('fc_insp_sync_3d')) : ''}</span>
@@ -1435,7 +1465,7 @@ export class FlowchartRoutingEditor {
           </label>
           <label class="fc-insp-field">
             <span>${esc(t('fc_insp_door_sec'))}</span>
-            <input type="number" data-fc-field="dwellSec" min="0.2" max="30" step="0.1" value="${nd.dwellSec ?? 1.0}" style="width:68px" />
+            <input type="number" data-fc-field="dwellSec" min="0.2" max="30" step="0.1" value="${numOr(nd.dwellSec, 1.0)}" style="width:68px" />
           </label>
           <div class="fc-swatches">${swatchesHtml}</div>
           <button type="button" id="btnFcDeleteNode" class="fc-del-btn" ${rt.nodes.length <= 1 ? 'disabled' : ''}>${iconSvg('trash')} ${esc(t('fc_delete_block'))}</button>
@@ -1459,7 +1489,7 @@ export class FlowchartRoutingEditor {
             </label>
             <label class="fc-insp-field">
               <span>${esc(t('fc_insp_dwell'))}</span>
-              <input type="number" data-fc-field="dwellSec" min="0.2" max="120" step="0.5" value="${nd.dwellSec ?? 2.5}" style="width:68px" />
+              <input type="number" data-fc-field="dwellSec" min="0.2" max="120" step="0.5" value="${numOr(nd.dwellSec, 2.5)}" style="width:68px" />
             </label>
           ` : ''}
           <div class="fc-swatches">${swatchesHtml}</div>
@@ -1470,6 +1500,7 @@ export class FlowchartRoutingEditor {
     }
 
     const typeName = nd.type === 'input' ? t('fc_type_input_blk') : nd.type === 'decision' ? t('fc_type_test_blk') : nd.type === 'output' ? t('fc_type_output_blk') : t('fc_type_process');
+    const passPctVal = numOr(nd.passRatePct, 100);
     box.innerHTML = `
       <span class="fc-insp-badge">${esc(typeName)}</span>
       <label class="fc-insp-field">
@@ -1487,8 +1518,8 @@ export class FlowchartRoutingEditor {
         </label>
         <label class="fc-insp-field">
           <span>${esc(t('fc_insp_pass_rate'))}</span>
-          <input type="range" data-fc-field="passRatePct" min="0" max="100" step="5" value="${nd.passRatePct ?? 100}" />
-          <b id="lblFcPassVal">${nd.passRatePct ?? 100}%</b>
+          <input type="range" data-fc-field="passRatePct" min="0" max="100" step="5" value="${passPctVal}" />
+          <b id="lblFcPassVal">${passPctVal}%</b>
         </label>
         <div class="fc-shape-tog">
           <button type="button" class="${nd.shape !== 'triangle' ? 'active' : ''}" data-fc-shape="diamond">${iconSvg('diamond')} ${esc(t('fc_shape_diamond'))}</button>
@@ -1594,7 +1625,7 @@ export class FlowchartRoutingEditor {
     this._renderInspector(rt);
     if (!this._userZoomed) {
       const vp = document.getElementById('fcViewport');
-      const maxX = Math.max(400, ...rt.nodes.map(n => (n.x || 0) + nodeDimensions(n).w + 48));
+      const maxX = Math.max(400, ...rt.nodes.map(n => numOr(n.x, 0) + nodeDimensions(n).w + 48));
       const vpW = vp?.clientWidth || 0;
       if (vpW > 200 && maxX > vpW) {
         this.zoom = Math.max(0.58, Math.min(1, Math.floor((vpW / maxX) * 95) / 100));

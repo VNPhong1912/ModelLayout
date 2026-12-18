@@ -10651,16 +10651,51 @@ export class FactorySimEngine {
       }
     }
     const lines = [...lineMetaMap.values()];
+    const stationsByLine = new Map();
+    for (let i = 0; i < stations.length; i++) {
+      const s = stations[i];
+      const lk = s.simLineKey;
+      if (!lk) continue;
+      let bucket = stationsByLine.get(lk);
+      if (!bucket) {
+        bucket = [];
+        stationsByLine.set(lk, bucket);
+      }
+      bucket.push(s);
+    }
+    const containersByLine = new Map();
+    for (let i = 0; i < containers.length; i++) {
+      const c = containers[i];
+      const lk = c.simLineKey;
+      if (!lk) continue;
+      let bucket = containersByLine.get(lk);
+      if (!bucket) {
+        bucket = [];
+        containersByLine.set(lk, bucket);
+      }
+      bucket.push(c);
+    }
+    const opCountByLine = new Map();
+    for (let i = 0; i < this.operators.length; i++) {
+      const lk = this.operators[i].simLineKey;
+      if (lk) opCountByLine.set(lk, (opCountByLine.get(lk) || 0) + 1);
+    }
+    const wipByLine = new Map();
+    for (let i = 0; i < this.items.length; i++) {
+      const lk = this.items[i].simLineKey || '';
+      wipByLine.set(lk, (wipByLine.get(lk) || 0) + 1);
+    }
+
     const byLine = {};
     for (const ln of lines) {
       const rec = this._lineStats.get(ln.key) || { inputTotal: 0, testTotal: 0, ngTotal: 0, outputTotal: 0, jigsReleased: 0 };
       const lSnap = snap?.lineSnap?.get(ln.key) || { inputTotal: 0, testTotal: 0, ngTotal: 0, outputTotal: 0, jigsReleased: 0 };
       const lOut = Math.max(0, (rec.outputTotal || 0) - (lSnap.outputTotal || 0));
       const lNg = Math.max(0, (rec.ngTotal || 0) - (lSnap.ngTotal || 0));
-      const lnStations = stations.filter(s => s.simLineKey === ln.key);
-      const lnContainers = containers.filter(c => c.simLineKey === ln.key);
-      const lnOps = this.operators.filter(o => o.simLineKey === ln.key).length;
-      const lnWip = this.items.filter(it => (it.simLineKey || '') === ln.key).length;
+      const lnStations = stationsByLine.get(ln.key) || [];
+      const lnContainers = containersByLine.get(ln.key) || [];
+      const lnOps = opCountByLine.get(ln.key) || 0;
+      const lnWip = wipByLine.get(ln.key) || 0;
       const lnTph = measTime < 0.5
         ? 0
         : (measHrs > 0.002 ? Math.round(lOut / measHrs) : Math.round((lOut / Math.max(1, measTime)) * 3600));
@@ -10685,11 +10720,16 @@ export class FactorySimEngine {
 
     const fleet = this.vehicleFlow.getFleetReport(this.simTime, this.agvs, this.containers);
     if (useWarmup && measTime >= 1 && fleet?.vehicles) {
+      const agvById = new Map();
+      for (let i = 0; i < this.agvs.length; i++) {
+        const a = this.agvs[i];
+        if (a?.part?.id) agvById.set(a.part.id, a);
+      }
       let totBusyPost = 0;
       let totTripsPost = 0;
       for (const v of fleet.vehicles) {
         const as = snap.agvSnap?.get(v.id);
-        const liveA = this.agvs.find(a => a.part.id === v.id);
+        const liveA = agvById.get(v.id);
         if (as && liveA) {
           const dTrips = Math.max(0, (liveA.trips || 0) - as.trips);
           const dDist = Math.max(0, (liveA.distanceM || 0) - as.distanceM);

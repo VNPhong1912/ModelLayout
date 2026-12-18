@@ -883,7 +883,25 @@ const DICT = {
     ws_draw_on_level_tip: 'Vẽ xưởng lẻ mới tại {lv}',
     ws_draw_new_top_tip: 'Tạo tầng mới phía trên và vẽ xưởng lẻ',
     rec_quick_tip: 'Ghi hình 60 FPS (Alt+R)',
-    rec_kpi_short: 'Kèm KPI'
+    rec_kpi_short: 'Kèm KPI',
+    // Wave 33: OP flowPill Localization & Non-Blocking Studio Inline Prompt
+    flow_pack_pallet: 'Xếp thùng → Pallet & Bù Pallet',
+    flow_recv_lbl: 'Nhận "{lbl}"',
+    flow_feed_lbl: 'Cấp "{lbl}"',
+    flow_unlinked_code: '"{code}" chưa nối',
+    flow_sfx_drop_jig: ' · Thả Jig',
+    flow_sfx_transfer: ' · Chuyển',
+    btn_confirm_ok: 'Xác nhận',
+    btn_cancel: 'Hủy',
+    prompt_resize_title: 'Kích thước mới (Dài hoặc Dài × Rộng × Cao, m)',
+    prompt_resize_hint: 'VD: 3.5 (mét) / 3500 (mm) hoặc 3.5 x 0.6 x 0.8',
+    prompt_base_elev_title: 'Cao độ đáy tính từ sàn tầng hiện tại (m)',
+    prompt_rename_part_title: 'Tên thiết bị mới',
+    prompt_slab_size_title: 'Kích thước sàn W × D (m)',
+    prompt_5s_size_title: 'Kích thước ô 5S W × D (m)',
+    prompt_project_name_title: 'Tên dự án',
+    prompt_conv_preset_title: 'Tên mẫu băng tải ghép phụ kiện',
+    prompt_conv_preset_default: 'Băng tải ghép {m}m'
   },
 
   zh: {
@@ -1749,7 +1767,25 @@ const DICT = {
     ws_draw_on_level_tip: '在 {lv} 绘制新独立车间',
     ws_draw_new_top_tip: '新建上层并绘制独立车间',
     rec_quick_tip: '60 FPS 录制 (Alt+R)',
-    rec_kpi_short: '含 KPI'
+    rec_kpi_short: '含 KPI',
+    // Wave 33: OP flowPill Localization & Non-Blocking Studio Inline Prompt
+    flow_pack_pallet: '装箱 → 托盘与补盘',
+    flow_recv_lbl: '接收 "{lbl}"',
+    flow_feed_lbl: '上料 "{lbl}"',
+    flow_unlinked_code: '"{code}" 未连接',
+    flow_sfx_drop_jig: ' · 卸下治具',
+    flow_sfx_transfer: ' · 转运',
+    btn_confirm_ok: '确认',
+    btn_cancel: '取消',
+    prompt_resize_title: '新尺寸（长 或 长 × 宽 × 高，米）',
+    prompt_resize_hint: '例：3.5（米）/ 3500（毫米）或 3.5 x 0.6 x 0.8',
+    prompt_base_elev_title: '距当前楼层地面底标高（米）',
+    prompt_rename_part_title: '新设备名称',
+    prompt_slab_size_title: '楼板尺寸 W × D（米）',
+    prompt_5s_size_title: '5S 区域尺寸 W × D（米）',
+    prompt_project_name_title: '项目名称',
+    prompt_conv_preset_title: '带配件输送线预设名称',
+    prompt_conv_preset_default: '组合输送线 {m}m'
   },
 
   en: {
@@ -2615,7 +2651,25 @@ const DICT = {
     ws_draw_on_level_tip: 'Draw new standalone workshop on {lv}',
     ws_draw_new_top_tip: 'Create new upper floor and draw standalone workshop',
     rec_quick_tip: '60 FPS Screen Record (Alt+R)',
-    rec_kpi_short: 'KPI HUD'
+    rec_kpi_short: 'KPI HUD',
+    // Wave 33: OP flowPill Localization & Non-Blocking Studio Inline Prompt
+    flow_pack_pallet: 'Pack Boxes → Pallet & Refill',
+    flow_recv_lbl: 'Receive "{lbl}"',
+    flow_feed_lbl: 'Feed "{lbl}"',
+    flow_unlinked_code: '"{code}" unlinked',
+    flow_sfx_drop_jig: ' · Release Jig',
+    flow_sfx_transfer: ' · Transfer',
+    btn_confirm_ok: 'OK',
+    btn_cancel: 'Cancel',
+    prompt_resize_title: 'New Dimensions (L or L × W × H, m)',
+    prompt_resize_hint: 'e.g. 3.5 (m) / 3500 (mm) or 3.5 x 0.6 x 0.8',
+    prompt_base_elev_title: 'Base Elevation from Current Floor (m)',
+    prompt_rename_part_title: 'New Equipment Name',
+    prompt_slab_size_title: 'Floor Slab Size W × D (m)',
+    prompt_5s_size_title: '5S Zone Size W × D (m)',
+    prompt_project_name_title: 'Project Name',
+    prompt_conv_preset_title: 'Configured Conveyor Preset Name',
+    prompt_conv_preset_default: 'Configured Conveyor {m}m'
   }
 };
 

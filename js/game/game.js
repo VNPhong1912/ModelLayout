@@ -3037,13 +3037,13 @@ function updateSelToolbar() {
           : t('sel_jig_separate', { m: simNodeClr.jigLateralOffsetM }))
       : null;
     const partsTxt = [
-      `<b>${eff.asset_id}</b>`,
-      portN ? t('sel_ports_n', { n: portN }) : null,
-      slotN ? `${slotN} slot` : null,
-      eff.traits?.processor ? `${eff.traits.processor.cycle_time_s}s` : null,
-      sensorOn ? t('sel_end_sensor') : null,
-      jigStreamTxt,
-      isVeh ? (p.waypoints?.length >= 2 ? t('sel_route_pts', { n: p.waypoints.length }) : t('sel_no_route')) : null
+      `<b>${_escRes(eff.asset_id)}</b>`,
+      portN ? _escRes(t('sel_ports_n', { n: portN })) : null,
+      slotN ? `${Number(slotN) || 0} slot` : null,
+      eff.traits?.processor ? `${_escRes(eff.traits.processor.cycle_time_s)}s` : null,
+      sensorOn ? _escRes(t('sel_end_sensor')) : null,
+      jigStreamTxt ? _escRes(jigStreamTxt) : null,
+      isVeh ? _escRes(p.waypoints?.length >= 2 ? t('sel_route_pts', { n: p.waypoints.length }) : t('sel_no_route')) : null
     ].filter(Boolean);
     cInfo.innerHTML = partsTxt.join(' · ');
     cInfo.classList.remove('hidden');
@@ -3151,7 +3151,7 @@ function updateSelToolbar() {
         const optsHtml = `<option value="">${_escRes(isOpDolly ? t('sel_pick_op_push') : t('sel_pick_op_run'))}</option>` +
           allOps.map(op => {
             const roleTag = op.opRole === 'input' ? 'IN' : op.opRole === 'output' ? 'OUT' : op.opRole === 'packing' ? 'PACK' : (op.stationCode || 'OP');
-            return `<option value="${op.id}" ${op.id === curLinked ? 'selected' : ''}>${op.name} (${roleTag})</option>`;
+            return `<option value="${_escRes(op.id)}" ${op.id === curLinked ? 'selected' : ''}>${_escRes(op.name)} (${_escRes(roleTag)})</option>`;
           }).join('');
         if (selOp.innerHTML !== optsHtml) selOp.innerHTML = optsHtml;
         selOp.value = curLinked;
@@ -3247,36 +3247,45 @@ function updateSelToolbar() {
     const simOp = simEngine.operators.find(o => o.part.id === p.id);
     flowPill.classList.remove('output', 'input', 'test');
     if (role === 'packing') {
-      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Xếp thùng → Pallet &amp; Bù Pallet`;
+      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}${_escRes(t('flow_pack_pallet'))}`;
       flowPill.classList.add('output');
     } else if (role === 'output') {
-      const escFinalLbl = _escRes(getFinalRoutingLabel(routing, opStreamKey));
-      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}Nhận "${escFinalLbl}"`;
+      const finalLbl = getFinalRoutingLabel(routing, opStreamKey);
+      flowPill.innerHTML = `${iconSvg('box', 'ico sm')} ${lineTagHtml}${_escRes(t('flow_recv_lbl', { lbl: finalLbl }))}`;
       flowPill.classList.add('output');
     } else if (role === 'input') {
       const initLbl = String(routing.initialLabel || 'A0').trim() || 'A0';
       const escInitLbl = _escRes(initLbl);
-      flowPill.innerHTML = p.useJig ? `${iconSvg('download', 'ico sm')} ${lineTagHtml}"${escInitLbl}" + Jig` : `${iconSvg('download', 'ico sm')} ${lineTagHtml}Cấp "${escInitLbl}"`;
+      flowPill.innerHTML = p.useJig
+        ? `${iconSvg('download', 'ico sm')} ${lineTagHtml}"${escInitLbl}" + Jig`
+        : `${iconSvg('download', 'ico sm')} ${lineTagHtml}${_escRes(t('flow_feed_lbl', { lbl: initLbl }))}`;
       flowPill.classList.add('input');
     } else if (role === 'test') {
       const tCode = String(p.stationCode || 'T1').trim() || 'T1';
       const escTCode = _escRes(tCode);
       if (document.activeElement !== inpSt) inpSt.value = tCode;
       const rule = resolveOpRoutingRule(routing, tCode, opStreamKey);
-      const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
+      const xfer = p.releaseJig
+        ? _escRes(t('flow_sfx_drop_jig'))
+        : simOp?.isAutoLifterUnloader
+          ? _escRes(t('flow_sfx_transfer'))
+          : '';
       flowPill.innerHTML = rule.matched
         ? `${iconSvg('flask', 'ico sm')} ${lineTagHtml}${_escRes(rule.inputStage)} → ${_escRes(rule.outputStage)}${rule.ngOutputStage ? ` / ${_escRes(rule.ngOutputStage)}` : ''} (${escTCode})${xfer}`
-        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${escTCode}" chưa nối`;
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}${_escRes(t('flow_unlinked_code', { code: tCode }))}`;
       flowPill.classList.add('test');
     } else {
       const sCode = String(p.stationCode || 'A1').trim() || 'A1';
-      const escSCode = _escRes(sCode);
       if (document.activeElement !== inpSt) inpSt.value = sCode;
       const rule = resolveOpRoutingRule(routing, sCode, opStreamKey);
-      const xfer = p.releaseJig ? ' · Thả Jig' : simOp?.isAutoLifterUnloader ? ' · Chuyển' : '';
+      const xfer = p.releaseJig
+        ? _escRes(t('flow_sfx_drop_jig'))
+        : simOp?.isAutoLifterUnloader
+          ? _escRes(t('flow_sfx_transfer'))
+          : '';
       flowPill.innerHTML = rule.matched
         ? `${lineTagHtml}${_escRes(rule.inputStage)} → ${_escRes(rule.outputStage)}${xfer}`
-        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}"${escSCode}" chưa nối`;
+        : `${iconSvg('alert', 'ico sm')} ${lineTagHtml}${_escRes(t('flow_unlinked_code', { code: sCode }))}`;
     }
     if (document.activeElement !== inpCt) inpCt.value = ct.toFixed(1).replace(/\.0$/, '');
     const inpEff = document.getElementById('inpOpEff');
@@ -3504,7 +3513,7 @@ function updateSelToolbar() {
 
   const zNote = p.z ? ` · +${fmtM(p.z)}m` : '';
   document.getElementById('selTitle').innerHTML =
-    `<b>${p.name}</b> · ${fmtM(p.l)}×${fmtM(p.w)}×${fmtM(p.h)} m${zNote}`;
+    `<b>${_escRes(p.name)}</b> · ${fmtM(p.l)}×${fmtM(p.w)}×${fmtM(p.h)} m${zNote}`;
   selToolbar.classList.remove('hidden');
   positionSelToolbarNearAnchor(sx, sy);
 }
@@ -3683,45 +3692,69 @@ function stretchPartLengthMm(part, newLenMm) {
   toast('Không kéo dài được: phía trước đang vướng thiết bị khác!', true);
 }
 
-function resizeSelected() {
+async function resizeSelected() {
   const sel = store.getSelectedParts();
   if (sel.length !== 1) return;
   const p = sel[0];
-  const ans = prompt(
-    'Nhập Chiều dài mới (VD: 3.5 mét hoặc 3500 mm)\nHoặc nhập đủ Dài × Rộng × Cao (mét), VD: 3.5 x 0.6 x 0.8',
-    `${fmtM(p.l)} x ${fmtM(p.w)} x ${fmtM(p.h)}`
-  );
+  const ans = await popups.prompt({
+    title: t('prompt_resize_title'),
+    hint: t('prompt_resize_hint'),
+    defaultValue: `${fmtM(p.l)} x ${fmtM(p.w)} x ${fmtM(p.h)}`,
+    okText: t('btn_confirm_ok'),
+    cancelText: t('btn_cancel'),
+    anchorEl: selToolbar
+  });
   if (!ans) return;
+  const livePart = store.getPart(p.id);
+  if (!livePart) return;
   const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n > 0);
   if (!nums.length) return;
   const toMm = (v) => (v >= 150 ? Math.round(v) : Math.round(v * 1000));
 
   if (nums.length === 1) {
-    stretchPartLengthMm(p, toMm(nums[0]));
+    stretchPartLengthMm(livePart, toMm(nums[0]));
     return;
   }
   const patch = { l: Math.max(300, toMm(nums[0])), w: Math.max(200, toMm(nums[1])) };
   if (nums[2]) patch.h = Math.max(200, toMm(nums[2]));
-  store.updatePart(p.id, patch, true);
+  store.updatePart(livePart.id, patch, true);
 }
 
-function changeElevationSelected() {
+async function changeElevationSelected() {
   const sel = store.getSelectedParts();
   if (sel.length !== 1) return;
   const p = sel[0];
-  const ans = prompt('Cao độ đáy tính từ sàn tầng hiện tại (mét):', fmtM(p.z || 0));
+  const ans = await popups.prompt({
+    title: t('prompt_base_elev_title'),
+    defaultValue: fmtM(p.z || 0),
+    okText: t('btn_confirm_ok'),
+    cancelText: t('btn_cancel'),
+    anchorEl: selToolbar
+  });
   if (ans === null) return;
+  const livePart = store.getPart(p.id);
+  if (!livePart) return;
   const valM = parseFloat(ans.replace(',', '.'));
   if (!Number.isNaN(valM)) {
-    store.updatePart(p.id, { z: Math.max(0, Math.round(valM * 1000)) }, true);
+    store.updatePart(livePart.id, { z: Math.max(0, Math.round(valM * 1000)) }, true);
   }
 }
 
-function renameSelected() {
+async function renameSelected() {
   const sel = store.getSelectedParts();
   if (sel.length !== 1) return;
-  const name = prompt('Tên mới:', sel[0].name);
-  if (name && name.trim()) store.updatePart(sel[0].id, { name: name.trim() }, true);
+  const p = sel[0];
+  const name = await popups.prompt({
+    title: t('prompt_rename_part_title'),
+    defaultValue: p.name,
+    okText: t('btn_confirm_ok'),
+    cancelText: t('btn_cancel'),
+    anchorEl: selToolbar
+  });
+  if (name && name.trim()) {
+    const livePart = store.getPart(p.id);
+    if (livePart) store.updatePart(livePart.id, { name: name.trim() }, true);
+  }
 }
 
 function deleteSelected() {
@@ -4347,10 +4380,10 @@ function renderLevelInlineEditor() {
     box.classList.remove('hidden');
     box.innerHTML = `
       <div class="lie-row">
-        <input type="text" id="inpWsEditName" value="${String(curVal).replace(/"/g, '&quot;')}" placeholder="${t('rename')}" />
+        <input type="text" id="inpWsEditName" value="${_escRes(curVal)}" placeholder="${_escRes(t('rename'))}" />
       </div>
       <div class="lie-actions">
-        <button type="button" class="lie-btn" id="btnWsEditCancel">${t('ie_ff_cancel')}</button>
+        <button type="button" class="lie-btn" id="btnWsEditCancel">${_escRes(t('ie_ff_cancel'))}</button>
         <button type="button" class="lie-btn ok" id="btnWsEditSave">OK</button>
       </div>
     `;
@@ -4385,12 +4418,12 @@ function renderLevelInlineEditor() {
   box.classList.remove('hidden');
   box.innerHTML = `
     <div class="lie-row">
-      <input type="text" id="inpLvEditName" value="${String(lv.name || '').replace(/"/g, '&quot;')}" placeholder="${t('rename')}" />
-      <input type="number" id="inpLvEditHeight" class="lie-h" step="0.1" min="2.4" max="15" value="${hM}" title="${t('lv_story_height')}" />
+      <input type="text" id="inpLvEditName" value="${_escRes(lv.name || '')}" placeholder="${_escRes(t('rename'))}" />
+      <input type="number" id="inpLvEditHeight" class="lie-h" step="0.1" min="2.4" max="15" value="${hM}" title="${_escRes(t('lv_story_height'))}" />
     </div>
     <div class="lie-actions">
       ${canDelete ? `<button type="button" class="lie-btn del" id="btnLvEditDel">✕</button>` : ''}
-      <button type="button" class="lie-btn" id="btnLvEditCancel">${t('ie_ff_cancel')}</button>
+      <button type="button" class="lie-btn" id="btnLvEditCancel">${_escRes(t('ie_ff_cancel'))}</button>
       <button type="button" class="lie-btn ok" id="btnLvEditSave">OK</button>
     </div>
   `;
@@ -4871,8 +4904,16 @@ function initBuildToolbar() {
   sync5sSwatchesActive(sel5sType?.value || 'yellow_zone', 'fiveSSwatches');
 
   // Nút nhập kích thước trực tiếp (Sàn / Ô 5S)
-  document.getElementById('btnTypeSlabSize')?.addEventListener('click', () => {
-    const ans = prompt('W × D (m), e.g. 18 x 12', '18 x 12');
+  const btnTypeSlabEl = document.getElementById('btnTypeSlabSize');
+  btnTypeSlabEl?.addEventListener('click', async () => {
+    const ans = await popups.prompt({
+      title: t('prompt_slab_size_title'),
+      defaultValue: '18 x 12',
+      placeholder: '18 x 12',
+      okText: t('btn_confirm_ok'),
+      cancelText: t('btn_cancel'),
+      anchorEl: btnTypeSlabEl
+    });
     if (!ans) return;
     const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n >= 0.5);
     if (nums.length < 2) { toast('18 x 12', true); return; }
@@ -4884,8 +4925,16 @@ function initBuildToolbar() {
     scene3d.frameVisibleOrSelected(false, false);
   });
 
-  document.getElementById('btnType5sSize')?.addEventListener('click', () => {
-    const ans = prompt('W × D (m), e.g. 4 x 2.4', '4 x 2.4');
+  const btnType5sEl = document.getElementById('btnType5sSize');
+  btnType5sEl?.addEventListener('click', async () => {
+    const ans = await popups.prompt({
+      title: t('prompt_5s_size_title'),
+      defaultValue: '4 x 2.4',
+      placeholder: '4 x 2.4',
+      okText: t('btn_confirm_ok'),
+      cancelText: t('btn_cancel'),
+      anchorEl: btnType5sEl
+    });
     if (!ans) return;
     const nums = ans.replace(/,/g, '.').split(/[x×*\s]+/).map(Number).filter(n => n >= 0.25);
     if (nums.length < 2) { toast('4 x 2.4', true); return; }
@@ -5246,8 +5295,9 @@ function renderTray() {
       : `${fullName} (${fmtM(tpl.l)}×${fmtM(tpl.w)}×${fmtM(tpl.h)} m)${tpl.stackable ? ` • ${t('toast_stackable_hint')}` : ''}`;
 
     const cachedThumb = studioThumbRenderer.getCached(tpl);
+    const safeColor = _escRes(tpl.color || '#38bdf8');
     const delBtn = tpl.libId
-      ? `<button class="item-del" data-del-lib="${tpl.libId}" title="Xóa khỏi thư viện">✕</button>`
+      ? `<button class="item-del" data-del-lib="${_escRes(tpl.libId)}" title="Xóa khỏi thư viện">✕</button>`
       : '';
     const batchTag = isBatch ? `<span class="part-batch-tag">×N</span>` : '';
 
@@ -5255,8 +5305,8 @@ function renderTray() {
       ${delBtn}
       <div class="part-thumb-box">
         ${batchTag}
-        <img class="part-thumb-img" alt="" draggable="false" style="display:${cachedThumb ? 'block' : 'none'}" ${cachedThumb ? `src="${cachedThumb}"` : ''} />
-        <div class="item-icon part-thumb-fallback" style="background:${tpl.color || '#38bdf8'}26; color:${tpl.color || '#38bdf8'}; display:${cachedThumb ? 'none' : 'flex'}">${iconSvg(partIconKey(tpl), 'ico ico-2d')}</div>
+        <img class="part-thumb-img" alt="" draggable="false" style="display:${cachedThumb ? 'block' : 'none'}" ${cachedThumb ? `src="${_escRes(cachedThumb)}"` : ''} />
+        <div class="item-icon part-thumb-fallback" style="background:${safeColor}26; color:${safeColor}; display:${cachedThumb ? 'none' : 'flex'}">${iconSvg(partIconKey(tpl), 'ico ico-2d')}</div>
       </div>
       <div class="part-short-name">${_escRes(shortTitle)}</div>
     `;
@@ -6765,6 +6815,13 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ==================== PHÍM TẮT (BAO GỒM PHÍM Z ZOOM CAD & GÕ SỐ ĐO TƯỜNG) ====================
 window.addEventListener('keydown', (e) => {
+  if (popups.isPromptOpen?.()) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      popups.closeTopmost();
+    }
+    return;
+  }
   if (e.target.matches('input, textarea, select, [contenteditable]')) return;
   const k = e.key.toLowerCase();
 
@@ -7273,7 +7330,13 @@ let cpRailCollapsed = (() => {
 let _lastCpLiveRenderTs = 0;
 
 function _escRes(s) {
-  return String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  return String(s ?? '').replace(/[<>&"']/g, c => ({
+    '<': '&lt;',
+    '>': '&gt;',
+    '&': '&amp;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
 }
 
 function syncCpRailState() {
@@ -8179,7 +8242,7 @@ function renderViewChips() {
     const active = target ? (iso && iso.kind === target.kind && iso.id === target.id) : !iso;
     const b = document.createElement('button');
     b.className = `chip ${active ? 'active' : ''}`;
-    b.innerHTML = `${color ? `<span class="dot" style="background:${color}"></span>` : iconSvg('eye', 'ico sm')} ${label}`;
+    b.innerHTML = `${color ? `<span class="dot" style="background:${_escRes(color)}"></span>` : iconSvg('eye', 'ico sm')} ${_escRes(label)}`;
     b.addEventListener('click', () => {
       store.isolateTarget = target;
       store.selectedIds.clear();
@@ -8258,9 +8321,16 @@ document.getElementById('btnLoadSmartFactory')?.addEventListener('click', () => 
 });
 document.getElementById('btnCloseNewProj').addEventListener('click', () => modalNewProj.classList.add('hidden'));
 
-document.getElementById('btnNameEdit').addEventListener('click', () => {
+const btnNameEditEl = document.getElementById('btnNameEdit');
+btnNameEditEl.addEventListener('click', async () => {
   closeAllMenus();
-  const name = prompt('Tên dự án:', store.factory.meta.name);
+  const name = await popups.prompt({
+    title: t('prompt_project_name_title'),
+    defaultValue: store.factory.meta.name,
+    okText: t('btn_confirm_ok'),
+    cancelText: t('btn_cancel'),
+    anchorEl: btnNameEditEl
+  });
   if (name && name.trim()) { store.factory.meta.name = name.trim(); store.emit('change'); }
 });
 function openProjectJsonFile(file) {
@@ -10643,13 +10713,21 @@ document.getElementById('accQuickPresets').addEventListener('click', (e) => {
   renderAccPanel(store.factory.parts.find(x => x.id === p.id) || p);
 });
 
-document.getElementById('btnSaveAccPreset').addEventListener('click', async () => {
+const btnSaveAccPresetEl = document.getElementById('btnSaveAccPreset');
+btnSaveAccPresetEl.addEventListener('click', async () => {
   const sel = store.getSelectedParts();
   if (sel.length !== 1 || !isConfigurableConveyor(sel[0])) return;
-  const p = sel[0];
-  const defaultName = `Băng tải ghép ${fmtM(p.l)}m`;
-  const name = prompt('Đặt tên cho Mẫu Băng tải đã ghép phụ kiện này:', defaultName);
+  const p0 = sel[0];
+  const defaultName = t('prompt_conv_preset_default', { m: fmtM(p0.l) });
+  const name = await popups.prompt({
+    title: t('prompt_conv_preset_title'),
+    defaultValue: defaultName,
+    okText: t('btn_confirm_ok'),
+    cancelText: t('btn_cancel'),
+    anchorEl: btnSaveAccPresetEl
+  });
   if (!name || !name.trim()) return;
+  const p = store.getPart(p0.id) || p0;
 
   const acc = normalizeAccessories(p.accessories);
   let thumbBase64 = null;
@@ -11979,11 +12057,14 @@ function openPresentationInspectCard(part, clientX, clientY) {
 }
 
 function enterPresentationMode() {
+  let closedPicker = false;
   if (store.floorPickerOpen) {
     store.floorPickerOpen = false;
+    store._explodedLevels = false;
     store.explodeProgress = 0;
     hideFloorStackCallout();
     scene3d.setFloorPickerHover?.(null);
+    closedPicker = true;
   }
   closeAllMenus();
   closeTrayContext();
@@ -12012,6 +12093,9 @@ function enterPresentationMode() {
     visChanged = true;
   }
   syncWallVisibilityUI();
+  if (closedPicker) {
+    scene3d.onSpatialVisibilityChanged?.({ animate: false });
+  }
   if (visChanged) store.emit('visibility');
 
   if (!simEngine.nodes.size && !simEngine.operators.length) {
@@ -12269,6 +12353,7 @@ document.getElementById('btnRecStopNow')?.addEventListener('click', () => {
   void cinemaRecorder?.stop?.('manual');
 });
 window.addEventListener('keydown', (e) => {
+  if (popups.isPromptOpen?.()) return;
   if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'r' || e.key === 'R')) {
     const tag = String(document.activeElement?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;

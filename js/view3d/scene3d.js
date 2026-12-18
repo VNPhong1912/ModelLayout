@@ -252,13 +252,22 @@ export class FactoryScene3D {
     };
 
     this.controls.addEventListener('start', () => {
+      this._setInteractiveCameraMotion(true);
       this._kickOrbitDampingSettle();
     });
+    this.controls.addEventListener('end', () => {
+      this._scheduleInteractiveDprRestore(130);
+    });
     this.canvas?.addEventListener?.('wheel', () => {
+      this._setInteractiveCameraMotion(true);
+      this._scheduleInteractiveDprRestore(150);
       this._kickOrbitDampingSettle();
     }, { passive: true });
 
     this.controls.addEventListener('change', () => {
+      if (this._interactiveDprActive) {
+        this._scheduleInteractiveDprRestore(140);
+      }
       this._syncPoseFromThreeCamera();
       this._updateUndersideFloorVisibility();
       this._syncCleanroomCeilingVisibility();
@@ -1513,6 +1522,15 @@ export class FactoryScene3D {
       targetGrp.add(entry.group);
     }
     entry.group.visible = nextVis;
+    if (!this._simRaf) {
+      this.markShadowDirty();
+    }
+  }
+
+  markShadowDirty() {
+    if (this.renderer?.shadowMap?.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   _isObjectChainVisible(obj) {
@@ -2311,40 +2329,10 @@ export class FactoryScene3D {
 
   _disposeOverlayGroup(grp) {
     if (!grp) return;
-    const disposedGeos = new Set();
-    const disposedMats = new Set();
-    const disposedTexs = new Set();
-    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
     while (grp.children.length > 0) {
       const ch = grp.children[0];
       grp.remove(ch);
-      ch.traverse?.((obj) => {
-        const geo = obj.geometry;
-        if (
-          geo &&
-          !disposedGeos.has(geo) &&
-          geo !== this.unitBox &&
-          geo !== this.unitCyl &&
-          geo !== this.unitPlane &&
-          !geo.userData?._sharedCached
-        ) {
-          disposedGeos.add(geo);
-          geo.dispose?.();
-        }
-        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
-        for (const mat of mats) {
-          if (!mat || disposedMats.has(mat) || mat.userData?._sharedCached) continue;
-          disposedMats.add(mat);
-          for (const tk of texKeys) {
-            const tx = mat[tk];
-            if (tx && !disposedTexs.has(tx) && !tx.userData?._sharedCached) {
-              disposedTexs.add(tx);
-              tx.dispose?.();
-            }
-          }
-          mat.dispose?.();
-        }
-      });
+      this._disposeSubtreeNonShared(ch);
     }
   }
 
@@ -5854,6 +5842,110 @@ export class FactoryScene3D {
       });
     });
 
+    // 2. Nút nhanh đồng trục "+ Thêm tầng (+m)" trên đỉnh chồng tầng khi đang mở bảng Tách tầng 3D (1 chạm tạo ngay, không vẽ cọc gióng dọc rối mắt)
+    const topLv = levels[levels.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
+    const stepMm = this.store.computeLevelWallTopStepMm
+      ? this.store.computeLevelWallTopStepMm(topLv.id)
+      : Math.max(2400, Math.round(Number(topLv.height || 3600)));
+    const nextElevMm = Number(topLv.elevation || 0) + stepMm;
+    const topSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === topLv.id);
+    const ghostRects = topSlabs.length
+      ? topSlabs.map(s => ({ x: s.x, y: s.y, w: s.w, d: s.d }))
+      : [{ x: bf.minX, y: bf.minY, w: bf.w, d: bf.d }];
+
+    const addGrp = new THREE.Group();
+    const prog = Math.max(0, Math.min(1, Number(this.store.explodeProgress || 0)));
+    const addRealY = nextElevMm * MM_TO_M;
+    const addExpY = levels.length * 4.8 * prog;
+    addGrp.position.y = addRealY + addExpY;
+
+    const addFillMat = new THREE.MeshBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.09,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    for (const r of ghostRects) {
+      const wM = Math.max(1.0, r.w * MM_TO_M);
+      const dM = Math.max(1.0, r.d * MM_TO_M);
+      const cx = (r.x + r.w * 0.5) * MM_TO_M;
+      const cz = (r.y + r.d * 0.5) * MM_TO_M;
+
+      const fill = new THREE.Mesh(this.unitPlane, addFillMat);
+      fill.scale.set(wM, 1, dM);
+      fill.position.set(cx, 0.01, cz);
+      fill.renderOrder = 15;
+      addGrp.add(fill);
+
+      const hit = new THREE.Mesh(this.unitBox, hitMat);
+      hit.scale.set(wM + 0.45, 0.36, dM + 0.45);
+      hit.position.set(cx, 0.02, cz);
+      hit.userData.floorPickerHit = { kind: 'add_level', nextElevMm, stepMm };
+      this.floorPickerPickables.push(hit);
+      addGrp.add(hit);
+
+      const x0 = r.x * MM_TO_M, z0 = r.y * MM_TO_M;
+      const x1 = x0 + wM, z1 = z0 + dM;
+      const dashGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x0, 0.025, z0), new THREE.Vector3(x1, 0.025, z0),
+        new THREE.Vector3(x1, 0.025, z0), new THREE.Vector3(x1, 0.025, z1),
+        new THREE.Vector3(x1, 0.025, z1), new THREE.Vector3(x0, 0.025, z1),
+        new THREE.Vector3(x0, 0.025, z1), new THREE.Vector3(x0, 0.025, z0)
+      ]);
+      const dashMat = new THREE.LineDashedMaterial({
+        color: 0x22d3ee,
+        dashSize: 0.55,
+        gapSize: 0.32,
+        transparent: true,
+        opacity: 0.88
+      });
+      const dashLine = new THREE.LineSegments(dashGeo, dashMat);
+      dashLine.computeLineDistances();
+      addGrp.add(dashLine);
+    }
+
+    const addHoverRim = this._buildHoverSpotlightPlatform3D(ghostRects);
+    addHoverRim.visible = false;
+    addGrp.add(addHoverRim);
+
+    const plusLabelTxt = `+ ${t('add_level')} (+${(nextElevMm * 0.001).toFixed(1).replace(/\.0$/, '')}m)`;
+    const mainGhost = ghostRects[0];
+    const addStencil = this._createFloorStencilMesh(THREE, plusLabelTxt, {
+      accent: '#06b6d4',
+      textColor: '#ecfeff',
+      bgFill: 'rgba(8, 25, 38, 0.88)',
+      maxW: Math.min(Math.max(2.6, mainGhost.w * MM_TO_M * 0.42), 6.2),
+      maxD: Math.min(Math.max(0.9, mainGhost.d * MM_TO_M * 0.18), 1.45),
+      rotDeg: 0
+    });
+    if (addStencil) {
+      addStencil.position.set(
+        (mainGhost.x + mainGhost.w * 0.5) * MM_TO_M,
+        0.032,
+        (mainGhost.y + mainGhost.d * 0.5) * MM_TO_M
+      );
+      addGrp.add(addStencil);
+    }
+
+    this.floorPickerGroup.add(addGrp);
+    this._floorPickerMeta.set('__add_level__', {
+      kind: 'add_level',
+      nextElevMm,
+      stepMm,
+      levelCount: levels.length,
+      realY: addRealY,
+      plateGrp: addGrp,
+      hoverRim: addHoverRim,
+      addFillMat,
+      hoverWeight: 0,
+      targetWeight: 0,
+      boundsMm: {
+        minX: bf.minX, minY: bf.minY, maxX: bf.maxX, maxY: bf.maxY,
+        cx: bf.cx, cy: bf.cy
+      }
+    });
+
     if (this._floorPickerHovered) {
       this._floorPickerHoverKey = '__force__';
       this.setFloorPickerHover(this._floorPickerHovered);
@@ -6214,6 +6306,10 @@ export class FactoryScene3D {
       this._applySpatialStateToScene();
 
       if (moving) {
+        this._spatialShadowTick = ((this._spatialShadowTick || 0) + 1) % 3;
+        if (this._spatialShadowTick === 0) {
+          this.markShadowDirty();
+        }
         this._spatialRaf = requestAnimationFrame(tick);
       } else {
         if (!this.store?.floorPickerOpen && this.floorPickerGroup?.children?.length) {
@@ -6222,6 +6318,7 @@ export class FactoryScene3D {
           this.floorPickerGroup.visible = false;
         }
         this._syncMultiFloorShadowCasters();
+        this.markShadowDirty();
         this._onSceneRebuilt?.('spatial');
         this._flushSpatialDoneCbs();
       }
@@ -6492,9 +6589,12 @@ export class FactoryScene3D {
     const stepMm = this.store.computeLevelWallTopStepMm
       ? this.store.computeLevelWallTopStepMm(topLv.id)
       : Math.max(2400, Math.round(Number(topLv.height || 3600)));
+    const topAddStackMm = Number(topLv.elevation || 0) + stepMm + levels.length * 4800;
     const isWsMode = this.store.spatialScopeMode === 'workshop';
     const wsPadM = (isWsMode && (this.store.getWorkshops?.()?.length || 0) > 1) ? 4.2 : 0.8;
-    const topBoundMm = Number(topLv.elevation || 0) + stepMm + Math.max(0, levels.length - 1) * 4800;
+    const topBoundMm = isWsMode
+      ? (Number(topLv.elevation || 0) + stepMm + Math.max(0, levels.length - 1) * 4800)
+      : topAddStackMm;
     const x0 = bf.minX * MM_TO_M - wsPadM;
     const x1 = bf.maxX * MM_TO_M + wsPadM;
     const z0 = bf.minY * MM_TO_M - wsPadM;
@@ -6635,6 +6735,69 @@ export class FactoryScene3D {
     this.requestRender();
   }
 
+  _computeTargetDpr(interactive = false) {
+    const tier = this._getGraphicsTier();
+    const isHeavyMultiFloor = (this.store?.factory?.parts?.length || 0) >= 220;
+    const i5Cap = (this._isIntegratedGpu || isHeavyMultiFloor) ? 1.18 : 1.5;
+    const maxDpr = tier === 'eco' ? 1.12 : (tier === 'ultra' ? 1.75 : i5Cap);
+    const baseDpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, maxDpr);
+    if (
+      interactive &&
+      !this._recordingSizeLock &&
+      !this._postRenderHook &&
+      tier !== 'ultra' &&
+      (this._isIntegratedGpu || isHeavyMultiFloor)
+    ) {
+      const dragCap = this._isIntegratedGpu ? 0.88 : 0.96;
+      return Math.max(0.85, Math.min(baseDpr, dragCap));
+    }
+    return baseDpr;
+  }
+
+  _setInteractiveCameraMotion(active) {
+    if (this._recordingSizeLock || this._postRenderHook) {
+      this._clearInteractiveDprTimer();
+      this._interactiveDprActive = false;
+      return;
+    }
+    const nextActive = Boolean(active);
+    if (this._interactiveDprActive === nextActive && nextActive) return;
+    this._interactiveDprActive = nextActive;
+    if (this.mode !== 'three' || !this.renderer || !this.canvas) return;
+    const targetDpr = this._computeTargetDpr(nextActive);
+    const curDpr = typeof this.renderer.getPixelRatio === 'function' ? this.renderer.getPixelRatio() : targetDpr;
+    if (Math.abs(curDpr - targetDpr) > 0.015) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.renderer.setPixelRatio(targetDpr);
+        this.renderer.setSize(rect.width, rect.height, false);
+      }
+    }
+    if (!nextActive) {
+      this.markShadowDirty();
+      this.requestRender();
+    }
+  }
+
+  _clearInteractiveDprTimer() {
+    if (this._interactiveDprTimer) {
+      clearTimeout(this._interactiveDprTimer);
+      this._interactiveDprTimer = null;
+    }
+  }
+
+  _scheduleInteractiveDprRestore(delayMs = 140) {
+    this._clearInteractiveDprTimer();
+    if (this._recordingSizeLock || this._postRenderHook) {
+      this._interactiveDprActive = false;
+      return;
+    }
+    this._interactiveDprTimer = setTimeout(() => {
+      this._interactiveDprTimer = null;
+      this._setInteractiveCameraMotion(false);
+    }, delayMs);
+  }
+
   resize() {
     if (this._recordingSizeLock && this.mode === 'three' && this.renderer) {
       const { w, h } = this._recordingSizeLock;
@@ -6650,11 +6813,7 @@ export class FactoryScene3D {
     }
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const tier = this._getGraphicsTier();
-    const isHeavyMultiFloor = (this.store?.factory?.parts?.length || 0) >= 220;
-    const i5Cap = (this._isIntegratedGpu || isHeavyMultiFloor) ? 1.18 : 1.5;
-    const maxDpr = tier === 'eco' ? 1.12 : (tier === 'ultra' ? 1.75 : i5Cap);
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    const dpr = this._computeTargetDpr(Boolean(this._interactiveDprActive));
 
     if (this.mode === 'three' && this.renderer) {
       this.renderer.setPixelRatio(dpr);
@@ -6683,11 +6842,17 @@ export class FactoryScene3D {
   }
 
   setPostRenderHook(fn) {
-    this._postRenderHook = typeof fn === 'function' ? fn : null;
+    const nextHook = typeof fn === 'function' ? fn : null;
+    if (nextHook && this._interactiveDprActive) {
+      this._clearInteractiveDprTimer();
+      this._setInteractiveCameraMotion(false);
+    }
+    this._postRenderHook = nextHook;
   }
 
   renderNowForRecorder() {
     if (this.mode === 'three' && this.renderer && this.scene && this.camera) {
+      this.markShadowDirty();
       this.renderer.render(this.scene, this.camera);
       this._postRenderHook?.();
     } else if (this.mode === 'fallback') {
@@ -6697,6 +6862,8 @@ export class FactoryScene3D {
   }
 
   lockRecordingResolution(width = 1920, height = 1080) {
+    this._clearInteractiveDprTimer();
+    this._interactiveDprActive = false;
     const w = Math.max(2, Math.floor(Number(width) || 1920) & ~1);
     const h = Math.max(2, Math.floor(Number(height) || 1080) & ~1);
     this._recordingSizeLock = { w, h };
@@ -6741,6 +6908,8 @@ export class FactoryScene3D {
   }
 
   unlockRecordingResolution() {
+    this._clearInteractiveDprTimer();
+    this._interactiveDprActive = false;
     if (!this._recordingSizeLock) return;
     this._recordingSizeLock = null;
     if (this.canvas) {
@@ -6776,7 +6945,11 @@ export class FactoryScene3D {
         if (this.mode === 'three' && this.renderer) {
           if (this.renderer.shadowMap.enabled) {
             this._simShadowFrame = (this._simShadowFrame || 0) + 1;
-            const shadowMod = this._getGraphicsTier() === 'ultra' ? 6 : (this._isIntegratedGpu ? 12 : 8);
+            const isRecording = Boolean(this._recordingSizeLock || this._postRenderHook);
+            const tier = this._getGraphicsTier();
+            const shadowMod = isRecording
+              ? (tier === 'ultra' ? 1 : 2)
+              : (tier === 'ultra' ? 4 : (this._isIntegratedGpu ? 8 : 6));
             if (this._simShadowFrame % shadowMod === 0) {
               this.renderer.shadowMap.needsUpdate = true;
             }

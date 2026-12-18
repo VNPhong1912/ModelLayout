@@ -1547,30 +1547,74 @@ export class FactoryStore {
   }
 
   // ==================== QUẢN LÝ XƯỞNG ĐỘC LẬP TRONG TẦNG (WORKSHOPS = MẶT BẰNG CHƯA GỘP) ====================
-  getWorkshops(levelId = null) {
-    const levelsAsc = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-    const targetLevels = levelId
-      ? levelsAsc.filter(l => l.id === levelId)
-      : levelsAsc;
-    const allWorkshops = [];
-    for (const lv of targetLevels) {
-      const lvIdx = Math.max(1, levelsAsc.findIndex(x => x.id === lv.id) + 1);
-      const slabsOnLv = (this.factory.slabs || []).filter(s => s && (s.levelId || 'lv-1') === lv.id);
-      const byWs = new Map();
-      for (const s of slabsOnLv) {
-        const wsKey = s.workshopId || s.id;
-        if (!byWs.has(wsKey)) byWs.set(wsKey, []);
-        byWs.get(wsKey).push(s);
+  _computeWorkshopsCacheSig() {
+    let sig = '';
+    const lvs = this.factory?.levels || [];
+    for (let i = 0; i < lvs.length; i++) {
+      const l = lvs[i];
+      if (l) sig += `${l.id}:${l.elevation || 0};`;
+    }
+    sig += '|';
+    const sls = this.factory?.slabs || [];
+    for (let i = 0; i < sls.length; i++) {
+      const s = sls[i];
+      if (s) {
+        sig += `${s.id}:${s.levelId || 'lv-1'}:${s.workshopId || ''}:${s.workshopName || ''}:${s.floorLabel || ''}:${s.x}:${s.y}:${s.w}:${s.d}:${s.wsVisible !== false ? 1 : 0}:${s.wsGhost === true ? 1 : 0};`;
       }
+    }
+    return sig;
+  }
+
+  _ensureWorkshopsCache() {
+    const sig = this._computeWorkshopsCacheSig();
+    if (this._wsCacheSig === sig && this._wsCacheAll && this._wsCacheByLv && this._wsCacheById) {
+      return;
+    }
+    const levelsAsc = [...(this.factory?.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const slabsByLv = new Map();
+    const allSlabs = this.factory?.slabs || [];
+    for (let i = 0; i < allSlabs.length; i++) {
+      const s = allSlabs[i];
+      if (!s) continue;
+      const lid = s.levelId || 'lv-1';
+      let bucket = slabsByLv.get(lid);
+      if (!bucket) {
+        bucket = [];
+        slabsByLv.set(lid, bucket);
+      }
+      bucket.push(s);
+    }
+
+    const allWorkshops = [];
+    const byLv = new Map();
+    const byId = new Map();
+
+    for (let li = 0; li < levelsAsc.length; li++) {
+      const lv = levelsAsc[li];
+      const lvIdx = li + 1;
+      const slabsOnLv = slabsByLv.get(lv.id) || [];
+      const byWs = new Map();
+      for (let si = 0; si < slabsOnLv.length; si++) {
+        const s = slabsOnLv[si];
+        const wsKey = s.workshopId || s.id;
+        let grp = byWs.get(wsKey);
+        if (!grp) {
+          grp = [];
+          byWs.set(wsKey, grp);
+        }
+        grp.push(s);
+      }
+      const lvWorkshops = [];
       let k = 0;
       for (const [wsId, groupSlabs] of byWs.entries()) {
         k += 1;
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const gs of groupSlabs) {
-          minX = Math.min(minX, gs.x);
-          minY = Math.min(minY, gs.y);
-          maxX = Math.max(maxX, gs.x + gs.w);
-          maxY = Math.max(maxY, gs.y + gs.d);
+        for (let gi = 0; gi < groupSlabs.length; gi++) {
+          const gs = groupSlabs[gi];
+          if (gs.x < minX) minX = gs.x;
+          if (gs.y < minY) minY = gs.y;
+          if (gs.x + gs.w > maxX) maxX = gs.x + gs.w;
+          if (gs.y + gs.d > maxY) maxY = gs.y + gs.d;
         }
         const primary = groupSlabs[0];
         const customName = String(
@@ -1578,7 +1622,7 @@ export class FactoryStore {
           groupSlabs.find(gs => gs.floorLabel)?.floorLabel ||
           ''
         ).trim();
-        allWorkshops.push({
+        const wsObj = {
           id: wsId,
           levelId: lv.id,
           levelIndex: lvIdx,
@@ -1598,15 +1642,33 @@ export class FactoryStore {
           cy: Math.round((minY + maxY) * 0.5),
           visible: groupSlabs.some(gs => gs.wsVisible !== false),
           ghost: groupSlabs.every(gs => gs.wsGhost === true)
-        });
+        };
+        allWorkshops.push(wsObj);
+        lvWorkshops.push(wsObj);
+        byId.set(wsId, wsObj);
       }
+      byLv.set(lv.id, lvWorkshops);
     }
-    return allWorkshops;
+
+    this._wsCacheSig = sig;
+    this._wsCacheAll = allWorkshops;
+    this._wsCacheByLv = byLv;
+    this._wsCacheById = byId;
+  }
+
+  getWorkshops(levelId = null) {
+    this._ensureWorkshopsCache();
+    if (levelId) {
+      const lvList = this._wsCacheByLv.get(levelId);
+      return lvList ? lvList.slice() : [];
+    }
+    return this._wsCacheAll.slice();
   }
 
   getWorkshopById(workshopId) {
     if (!workshopId) return null;
-    return this.getWorkshops().find(ws => ws.id === workshopId) || null;
+    this._ensureWorkshopsCache();
+    return this._wsCacheById.get(workshopId) || null;
   }
 
   /**
@@ -2143,7 +2205,23 @@ export class FactoryStore {
   }
 
   getPart(id) {
-    return (this.factory.parts || []).find(p => p.id === id) || null;
+    if (!id) return null;
+    const parts = this.factory?.parts;
+    if (!Array.isArray(parts) || parts.length === 0) return null;
+    if (this._partIdxRef === parts && this._partIdxLen === parts.length && this._partIdxMap) {
+      const idx = this._partIdxMap.get(id);
+      if (idx !== undefined && parts[idx]?.id === id) return parts[idx];
+    }
+    const map = new Map();
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p?.id) map.set(p.id, i);
+    }
+    this._partIdxRef = parts;
+    this._partIdxLen = parts.length;
+    this._partIdxMap = map;
+    const hitIdx = map.get(id);
+    return hitIdx !== undefined ? (parts[hitIdx] || null) : null;
   }
 
   addPart(tpl, overrides = {}) {
