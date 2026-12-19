@@ -97,7 +97,12 @@ export function createDefaultCrowdRouting() {
 
 export function ensureCrowdRoutingGraph(raw) {
   if (!raw || !Array.isArray(raw.nodes) || !raw.nodes.length) {
-    return createDefaultCrowdRouting();
+    const def = createDefaultCrowdRouting();
+    if (raw && typeof raw === 'object') {
+      def.enabled = raw.enabled !== false;
+      def.autoSync = raw.autoSync !== false;
+    }
+    return def;
   }
   return {
     enabled: raw.enabled !== false,
@@ -285,6 +290,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
   }
 
   // Bind or create crowd_actor nodes
+  const allowAutoEdges = cr.autoSync !== false;
   for (const cp of crowdParts) {
     if (nodes.some(n => n.type === 'crowd_actor' && n.partId === cp.id)) continue;
     const cpLvId = cp.levelId || 'lv-1';
@@ -293,7 +299,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
       n.type === 'crowd_actor' &&
       !n.partId &&
       (!n.levelId || n.levelId === cpLvId) &&
-      (normalizeLabelKey(n.crowdCode) === normalizeLabelKey(code) || nodes.filter(x => x.type === 'crowd_actor').length === 1)
+      (normalizeLabelKey(n.crowdCode) === normalizeLabelKey(code) || (allowAutoEdges && nodes.filter(x => x.type === 'crowd_actor').length === 1))
     );
     if (unlinked) {
       unlinked.partId = cp.id;
@@ -324,7 +330,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
       };
       nodes.push(newActor);
       const firstPinSameLv = nodes.find(n => n.type === 'crowd_pin' && resolveNodeLevelId(n) === cpLvId);
-      if (firstPinSameLv && cr.autoSync !== false) {
+      if (firstPinSameLv && allowAutoEdges) {
         edges.push({ id: nextEdgeId(), from: newActor.id, fromPort: 'right', to: firstPinSameLv.id, toPort: 'left', branch: 'ok' });
       }
     }
@@ -339,7 +345,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
       n.type === 'crowd_pin' &&
       !n.partId &&
       (!n.levelId || n.levelId === ppLvId) &&
-      (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || normalizeLabelKey(n.pinCode) === 'M1')
+      (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || (allowAutoEdges && normalizeLabelKey(n.pinCode) === 'M1'))
     );
     if (unlinked) {
       unlinked.partId = pp.id;
@@ -367,7 +373,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         color: '#ef4444'
       };
       nodes.push(newPin);
-      if (cr.autoSync !== false) {
+      if (allowAutoEdges) {
         if (prevTailPin) {
           edges.push({ id: nextEdgeId(), from: prevTailPin.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
         } else {
@@ -383,7 +389,13 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
 
   const nodeIds = new Set(nodes.map(n => n.id));
   edges = edges.filter(e => nodeIds.has(e.from) && nodeIds.has(e.to));
-  return ensureCrowdRoutingGraph({ ...cr, nodes, edges });
+  return ensureCrowdRoutingGraph({
+    ...cr,
+    enabled: cr.enabled !== false,
+    autoSync: allowAutoEdges,
+    nodes,
+    edges
+  });
 }
 
 /**

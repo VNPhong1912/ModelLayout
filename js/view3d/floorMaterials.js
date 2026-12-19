@@ -423,18 +423,45 @@ export class FloorMaterialSystem {
   /**
    * Dựng Mesh tấm sàn 3D (tự động khoét lỗ thông sàn nếu có Cầu thang từ tầng dưới đi lên!)
    */
-  buildSlabMesh(slab, levelElevationMm, visualElevationMm, allParts, allLevels, isSelected = false) {
+  buildSlabMesh(slab, levelElevationMm = 0, visualElevationMm = 0, allParts = [], allLevels = [], isSelected = false) {
     const THREE = this.THREE;
     const thickM = (slab.thickness || 160) * MM;
     const yTopM = visualElevationMm * MM;
 
     // Tìm các cầu thang & thang máy chở hàng ở tầng thấp hơn có đỉnh/giếng thang vươn tới tầng này để khoét lỗ thông sàn
     const holes = [];
-    if (levelElevationMm > 300) {
-      const sortedLvs = [...(allLevels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-      for (const p of allParts) {
-        const isElev = isElevatorPart(p);
-        if (!isElev && !p.cutsUpperSlab && p.shape !== 'stairs' && p.shape !== 'stairs_l') continue;
+    if (levelElevationMm > 300 && Array.isArray(allParts) && allParts.length > 0) {
+      let sortedLvs = null;
+      for (let i = 0, n = allParts.length; i < n; i++) {
+        const p = allParts[i];
+        if (!p) continue;
+        const sh = p.shape;
+        if (
+          sh !== 'stairs' &&
+          sh !== 'stairs_l' &&
+          sh !== 'elevator' &&
+          !p.cutsUpperSlab &&
+          p.assetId !== 'FAC_FREIGHT_ELEVATOR_01' &&
+          !p.traits?.elevator &&
+          !p.contract?.traits?.elevator
+        ) {
+          continue;
+        }
+        const isElev =
+          sh === 'elevator' ||
+          p.assetId === 'FAC_FREIGHT_ELEVATOR_01' ||
+          Boolean(p.traits?.elevator || p.contract?.traits?.elevator) ||
+          isElevatorPart(p);
+        // Thang máy khoét đúng lòng giếng cabin (để 4 trụ khung thép tì chắc chắn lên mép sàn tầng trên)
+        const hl = isElev ? Math.max(900, p.l * 0.415) : p.l * 0.5;
+        const hw = isElev ? Math.max(1000, p.w * 0.445) : p.w * 0.5;
+        const inX = p.x >= slab.x - hl && p.x <= slab.x + slab.w + hl;
+        const inY = p.y >= slab.y - hw && p.y <= slab.y + slab.d + hw;
+        if (!inX || !inY) continue;
+
+        if (!sortedLvs) {
+          sortedLvs = [...(allLevels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+        }
         const pLvIdx = sortedLvs.findIndex(l => l.id === (p.levelId || 'lv-1'));
         const pLv = pLvIdx >= 0 ? sortedLvs[pLvIdx] : null;
         const partBase = (pLv ? pLv.elevation : 0) + (p.z || 0);
@@ -459,16 +486,11 @@ export class FloorMaterialSystem {
           // Tính 4 góc lỗ thông sàn theo tọa độ mặt bằng (mm) rồi đổi sang local của slab
           const rad = degToRad(p.rotDeg || 0);
           const c = Math.cos(rad), s = Math.sin(rad);
-          // Thang máy khoét đúng lòng giếng cabin (để 4 trụ khung thép tì chắc chắn lên mép sàn tầng trên)
-          const hl = isElev ? Math.max(900, p.l * 0.415) : p.l * 0.5;
-          const hw = isElev ? Math.max(1000, p.w * 0.445) : p.w * 0.5;
           const pts = [[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]].map(([lx, ly]) => ({
             x: (p.x + lx * c - ly * s - slab.x) * MM,
             y: -(p.y + lx * s + ly * c - slab.y) * MM
           }));
-          const inX = p.x >= slab.x - hl && p.x <= slab.x + slab.w + hl;
-          const inY = p.y >= slab.y - hw && p.y <= slab.y + slab.d + hw;
-          if (inX && inY) holes.push(pts);
+          holes.push(pts);
         }
       }
     }

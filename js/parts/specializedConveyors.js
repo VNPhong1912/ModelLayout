@@ -200,6 +200,37 @@ export const WHEEL_MANUAL_MODULE = {
 // ==========================================================================
 // 3. BĂNG TẢI HỒI JIG DỌC CHUẨN SMT (0.80m · CO GIÃN ĐỘ DÀI)
 // ==========================================================================
+// Mũi tên chữ V ('>') chỉ hướng dòng chảy in_1 (-X) -> out_1 (+X) dọc tâm mặt trên băng tải Jig ngang
+// Dùng mats.amberTrim để gộp thẳng vào batch tĩnh qua mergeConveyorStaticMeshes (0 draw call phát sinh)
+function addFlowChevrons(THREE, group, Lm, Wm, Hm, mat) {
+  const count = Lm < 0.95 ? 2 : 3;
+  const spanX = count === 2
+    ? Math.min(Lm * 0.42, Math.max(0.18, Lm - 0.30))
+    : Math.min(Lm * 0.56, Math.max(0.28, Lm - 0.38));
+  const halfWingZ = Math.min(0.092, Math.max(0.048, Wm * 0.185));
+  const angle = Math.PI * 0.25;
+  const barW = 0.024;
+  const barH = 0.007;
+  const armLen = halfWingZ / Math.sin(angle) + barW * 0.35;
+  const armOffsetZ = halfWingZ * 0.5 - barW * 0.14;
+  const yPos = Hm - 0.004;
+  const armGeo = new THREE.BoxGeometry(armLen, barH, barW);
+
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const cx = -spanX * 0.5 + spanX * t;
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(armGeo, mat);
+      arm.position.set(cx, yPos, side * armOffsetZ);
+      arm.rotation.y = side * angle;
+      if (side > 0) arm.scale.y = 0.94;
+      arm.castShadow = false;
+      arm.receiveShadow = true;
+      group.add(arm);
+    }
+  }
+}
+
 export const JIG_RETURN_HORIZ_MODULE = {
   moduleId: 'jig_return_horiz_conveyor',
   tplId: 'asset:CNV_JIG_RETURN_HORIZ_01',
@@ -232,8 +263,9 @@ export const JIG_RETURN_HORIZ_MODULE = {
     const motX = -Math.min(Lm * 0.26, 0.42);
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, motX, Hm - 0.12, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, motX, Hm - 0.172, 0, mats.motorBody, 'z', 14);
+    addFlowChevrons(THREE, g, Lm, Wm, Hm, mats.amberTrim);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    const cacheSig = `jig_ret_h|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    const cacheSig = `jig_ret_h|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}|v2dir`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }
@@ -285,8 +317,9 @@ export const JIG_XFER_CROSS_MODULE = {
     // Động cơ kéo đai chuyển ngang treo gọn dưới gầm
     addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, 0, Hm - 0.125, 0, mats.bearingCast);
     addCyl(THREE, g, 0.048, 0.18, 0, Hm - 0.178, 0, mats.motorBody, 'z', 14);
+    addFlowChevrons(THREE, g, Lm, Wm, Hm, mats.amberTrim);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    const cacheSig = `jig_xfer_x|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}`;
+    const cacheSig = `jig_xfer_x|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${_deckSig(part)}|${buildConveyorStaticAccSig(part, Hm < 0.45)}|v2dir`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   }

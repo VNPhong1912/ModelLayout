@@ -419,7 +419,9 @@ export class StudioThumbRenderer {
     }
 
     this._scene.remove(holder);
-    // Giải phóng ngay các Geometry/Material tạm không nằm trong bộ đệm dùng chung (_sharedCached)
+    // Giải phóng ngay các Geometry/Material/Texture tạm không nằm trong bộ đệm dùng chung (_sharedCached)
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+    const disposedTexs = new Set();
     holder.traverse((node) => {
       if (node.geometry && !node.geometry.userData?._sharedCached) {
         node.geometry.dispose?.();
@@ -427,6 +429,13 @@ export class StudioThumbRenderer {
       const mats = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
       for (const m of mats) {
         if (m && !m.userData?._sharedCached) {
+          for (const tk of texKeys) {
+            const tx = m[tk];
+            if (tx && !disposedTexs.has(tx) && !tx.userData?._sharedCached) {
+              disposedTexs.add(tx);
+              tx.dispose?.();
+            }
+          }
           m.dispose?.();
         }
       }

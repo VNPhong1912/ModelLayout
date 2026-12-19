@@ -236,7 +236,9 @@ export function exportProjectJson(store) {
     customCatalog: Array.isArray(fac.customCatalog) ? fac.customCatalog : [],
     bookmarks: Array.isArray(fac.bookmarks) ? fac.bookmarks : []
   };
-  const json = JSON.stringify(payload, null, 2);
+  const json = (payload.parts?.length || 0) > 1000
+    ? JSON.stringify(payload)
+    : JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   downloadBlob(blob, `${slugifyName(payload.meta.name)}.factory.json`);
   return payload;

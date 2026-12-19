@@ -27,14 +27,16 @@ function getAxisAlignedBox(p) {
 /**
  * Tính vị trí đã bắt dính căn hàng + danh sách tia gióng 3D hiển thị trên mặt sàn
  */
-export function computeSmartAlignment(candidate, allParts, excludeIds = new Set(), tolMm = 320, searchRadiusMm = 20000) {
+export function computeSmartAlignment(candidate, allParts, excludeIds = new Set(), tolMm = 320, searchRadiusMm = 20000, opts = null) {
   const cBox = getAxisAlignedBox(candidate);
   const peers = [];
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
 
   for (const p of allParts) {
     if (p.id === candidate.id || excludeIds.has(p.id)) continue;
     if (p.lineId === 'line-struct') continue; // Bỏ qua hàng cột lưới để không làm nhiễu căn đồ đạc
     if ((p.levelId || 'lv-1') !== (candidate.levelId || 'lv-1')) continue;
+    if (isVis && !isVis(p)) continue;
     if (Math.hypot(p.x - candidate.x, p.y - candidate.y) > searchRadiusMm) continue;
     peers.push({ part: p, box: getAxisAlignedBox(p) });
   }

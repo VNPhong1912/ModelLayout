@@ -987,6 +987,8 @@ export class Pathfinder5S {
     this.cellM = cellSizeM;
     this.levelId = levelId;
     this.solidParts = [];
+    this._solidBuckets = new Map();
+    this._solidBucketCount = 0;
     this.wallSegments = [];
     this.keepOutRects = [];
     this.levelSlabs = [];
@@ -1355,6 +1357,40 @@ export class Pathfinder5S {
         }
       }
     }
+    this._rebuildSolidSpatialBuckets();
+  }
+
+  _rebuildSolidSpatialBuckets() {
+    this._solidBuckets.clear();
+    for (let i = 0; i < this.solidParts.length; i++) {
+      const sp = this.solidParts[i];
+      if (!sp) continue;
+      const cx = (sp.x || 0) * 0.001;
+      const cz = (sp.y || 0) * 0.001;
+      const hl = (sp.l || 1000) * 0.0005;
+      const hw = (sp.w || 800) * 0.0005;
+      const th = ((sp.rotDeg || 0) * Math.PI) / 180;
+      const absC = Math.abs(Math.cos(th));
+      const absS = Math.abs(Math.sin(th));
+      const halfSpanX = hl * absC + hw * absS;
+      const halfSpanZ = hl * absS + hw * absC;
+      const bx0 = Math.floor((cx - halfSpanX) * 0.5);
+      const bx1 = Math.floor((cx + halfSpanX) * 0.5);
+      const bz0 = Math.floor((cz - halfSpanZ) * 0.5);
+      const bz1 = Math.floor((cz + halfSpanZ) * 0.5);
+      for (let bx = bx0; bx <= bx1; bx++) {
+        for (let bz = bz0; bz <= bz1; bz++) {
+          const bKey = (bx << 16) ^ (bz & 0xffff);
+          let bucket = this._solidBuckets.get(bKey);
+          if (!bucket) {
+            bucket = [];
+            this._solidBuckets.set(bKey, bucket);
+          }
+          bucket.push(sp);
+        }
+      }
+    }
+    this._solidBucketCount = this.solidParts.length;
   }
 
   _buildSlabIslands() {
@@ -1436,10 +1472,28 @@ export class Pathfinder5S {
         return { blocked: true, reason: 'wall' };
       }
     }
-    for (const sp of this.solidParts) {
-      if (excludePartId && sp.id === excludePartId) continue;
-      if (pointInRotatedPart(wxM, wzM, sp, r * 0.72)) {
-        return { blocked: true, reason: 'obstacle', partId: sp.id };
+    if (this.solidParts.length > 0) {
+      if (this._solidBucketCount !== this.solidParts.length) {
+        this._rebuildSolidSpatialBuckets();
+      }
+      const marginM = r * 0.72;
+      const padM = marginM * 1.42 + 0.02;
+      const qx0 = Math.floor((wxM - padM) * 0.5);
+      const qx1 = Math.floor((wxM + padM) * 0.5);
+      const qz0 = Math.floor((wzM - padM) * 0.5);
+      const qz1 = Math.floor((wzM + padM) * 0.5);
+      for (let bx = qx0; bx <= qx1; bx++) {
+        for (let bz = qz0; bz <= qz1; bz++) {
+          const bucket = this._solidBuckets.get((bx << 16) ^ (bz & 0xffff));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const sp = bucket[i];
+            if (excludePartId && sp.id === excludePartId) continue;
+            if (pointInRotatedPart(wxM, wzM, sp, marginM)) {
+              return { blocked: true, reason: 'obstacle', partId: sp.id };
+            }
+          }
+        }
       }
     }
     return { blocked: false };
@@ -2006,6 +2060,8 @@ export class VehicleFlowCoordinator {
     this._chainsByPartId = new Map();
     this._chainsByPrefix = new Map();
     this._wildcardFallbackChains = [];
+    this._unreachableUntilByKey = new Map();
+    this._agvsById = new Map();
     this.totalTrips = 0;
     this.totalWaitSamples = 0;
     this.totalWaitSec = 0;
@@ -2037,12 +2093,15 @@ export class VehicleFlowCoordinator {
     this.containerWaitStart.clear();
     this.zoneDeliveredCounts.clear();
     this.zoneStacks.clear();
+    this._unreachableUntilByKey.clear();
+    this._agvsById.clear();
     this._clearDeliveredVisuals();
     for (const elev of this.elevators.values()) {
       elev.cabinY = elev.partBaseY;
       elev.currentLevelId = elev.fromLevelId;
       elev.doorOpen = 1.0;
       elev.occupantAgvId = null;
+      elev._sameFloorStreak = 0;
       elev.queue = [];
     }
     this.totalTrips = 0;
@@ -2132,6 +2191,7 @@ export class VehicleFlowCoordinator {
         cabinY: prev && Number.isFinite(prev.cabinY) ? prev.cabinY : fromY,
         doorOpen: prev && Number.isFinite(prev.doorOpen) ? prev.doorOpen : 1.0,
         occupantAgvId: prev?.occupantAgvId || null,
+        _sameFloorStreak: prev?._sameFloorStreak || 0,
         queue: Array.isArray(prev?.queue) ? [...prev.queue] : []
       });
     }
@@ -2139,10 +2199,59 @@ export class VehicleFlowCoordinator {
 
   rebuild(factory, liveAgvs = []) {
     this.pathfindersByLevel.clear();
+    this._unreachableUntilByKey.clear();
+    const validMarkingIds = new Set((factory?.floorMarkings || []).filter(Boolean).map(m => m.id));
+    const validPartIds = new Set((factory?.parts || []).filter(Boolean).map(p => p.id));
+
+    for (const [zId, grid] of this.zoneStacks.entries()) {
+      if (!validMarkingIds.has(zId)) {
+        this.zoneStacks.delete(zId);
+        continue;
+      }
+      for (const cell of grid.cells || []) {
+        if (!Array.isArray(cell.tiers)) continue;
+        for (let i = cell.tiers.length - 1; i >= 0; i--) {
+          const tier = cell.tiers[i];
+          const refCntId = tier?.rootContainerId || tier?.containerId || null;
+          const refAgvId = tier?.reservedByAgvId || tier?.agvId || null;
+          const cntDeleted = Boolean(refCntId && !validPartIds.has(refCntId));
+          const agvDeleted = Boolean(!tier?.placed && refAgvId && !validPartIds.has(refAgvId));
+          if (cntDeleted || agvDeleted) {
+            if (tier) {
+              tier.placed = false;
+              tier.agvId = null;
+              tier.reservedByAgvId = null;
+            }
+            cell.tiers.splice(i, 1);
+          }
+        }
+      }
+    }
+    for (const zId of Array.from(this.zoneDeliveredCounts.keys())) {
+      if (!validMarkingIds.has(zId)) this.zoneDeliveredCounts.delete(zId);
+    }
+    for (const cid of Array.from(this.containerWaitStart.keys())) {
+      if (!validPartIds.has(cid)) this.containerWaitStart.delete(cid);
+    }
+
     this.claimedContainerIds.clear();
     for (const agv of liveAgvs || []) {
-      if (agv?.mission?.sourceContainerId) this.claimedContainerIds.add(agv.mission.sourceContainerId);
-      if (agv?.carryingCargo?.rootContainerId) this.claimedContainerIds.add(agv.carryingCargo.rootContainerId);
+      if (!agv) continue;
+      const carryId = agv.carryingCargo?.rootContainerId;
+      if (carryId && !validPartIds.has(carryId)) {
+        agv.carryingCargo = null;
+        agv.liftAction = 0;
+      }
+      const srcId = agv.mission?.sourceContainerId;
+      if (srcId && validPartIds.has(srcId)) {
+        this.claimedContainerIds.add(srcId);
+      }
+      if (agv.carryingCargo?.rootContainerId && validPartIds.has(agv.carryingCargo.rootContainerId)) {
+        this.claimedContainerIds.add(agv.carryingCargo.rootContainerId);
+      }
+      if (agv.currentStepDest?.kind === 'zone_5s' && agv.currentStepDest.id && !validMarkingIds.has(agv.currentStepDest.id)) {
+        agv.currentStepDest = null;
+      }
     }
     const levelIds = new Set((factory.levels || [{ id: 'lv-1' }]).map(l => l.id));
     for (const lvId of levelIds) {
@@ -2821,6 +2930,8 @@ export class VehicleFlowCoordinator {
 
   _cleanupAgvFromElevators(agvId) {
     if (!agvId) return;
+    const a = this._agvsById?.get(agvId);
+    if (a) a.elevReadyToBoard = false;
     for (const elev of this.elevators.values()) {
       if (elev.occupantAgvId === agvId) elev.occupantAgvId = null;
       if (elev.queue.length) {
@@ -2829,9 +2940,88 @@ export class VehicleFlowCoordinator {
     }
   }
 
+  _snapAgvToCurrentLevelFloor(agv, factory, containersMap = null) {
+    if (!agv) return;
+    const lvId = this._getAgvLevelId(agv);
+    const floorY = this._getLevelElevationM(factory, lvId);
+    agv.baseY = floorY;
+    if (agv.curPosM) agv.curPosM.y = floorY;
+    agv.elevReadyToBoard = false;
+    if (agv.carryingCargo?.isPhysicalPallet) {
+      agv.carryingCargo.deckBaseY = floorY;
+      if (containersMap && agv.carryingCargo.rootContainerId) {
+        const rCnt = containersMap.get(agv.carryingCargo.rootContainerId);
+        if (rCnt) rCnt.currentLevelId = lvId;
+        for (const ch of agv.carryingCargo.carriedChildren || []) {
+          const cNode = containersMap.get(ch.id);
+          if (cNode) cNode.currentLevelId = lvId;
+        }
+      }
+    }
+  }
+
+  _selectNextElevatorOccupant(elev) {
+    if (!elev || elev.occupantAgvId || !elev.queue.length) return;
+    const waiters = [];
+    for (let i = 0; i < elev.queue.length; i++) {
+      const a = this._agvsById?.get(elev.queue[i]);
+      if (a && a.flowState === 'ELEV_WAIT_CABIN' && a.elevRide?.elevId === elev.id) {
+        waiters.push(a);
+      }
+    }
+    if (!waiters.length) return;
+
+    const distToApron = (cand) => {
+      const ap = cand.elevRide?.entryApronM || elev.centerXZ;
+      return Math.hypot(cand.curPosM.x - ap.x, cand.curPosM.z - ap.z);
+    };
+    const pickClosestOnFloor = (floorId) => {
+      let best = null;
+      let bestD = Infinity;
+      for (let i = 0; i < waiters.length; i++) {
+        const w = waiters[i];
+        const wLv = w.elevRide?.fromLevelId || this._getAgvLevelId(w);
+        if (wLv !== floorId) continue;
+        const d = distToApron(w);
+        if (d < bestD - 1e-4) {
+          bestD = d;
+          best = w;
+        }
+      }
+      return best;
+    };
+
+    const oldestWaiter = waiters[0];
+    const oldestFloorId = oldestWaiter.elevRide?.fromLevelId || this._getAgvLevelId(oldestWaiter);
+    const oldestFloorFrontWaiter = pickClosestOnFloor(oldestFloorId) || oldestWaiter;
+    const sameFloorFrontWaiter = pickClosestOnFloor(elev.currentLevelId);
+    const hasCrossFloorWaiter = waiters.some(
+      a => (a.elevRide?.fromLevelId || this._getAgvLevelId(a)) !== elev.currentLevelId
+    );
+
+    if (sameFloorFrontWaiter && elev.currentLevelId !== oldestFloorId && (elev._sameFloorStreak || 0) < 3) {
+      elev.occupantAgvId = sameFloorFrontWaiter.part.id;
+      elev._sameFloorStreak = (elev._sameFloorStreak || 0) + 1;
+      return;
+    }
+
+    if (sameFloorFrontWaiter && elev.currentLevelId === oldestFloorId) {
+      elev.occupantAgvId = sameFloorFrontWaiter.part.id;
+      elev._sameFloorStreak = hasCrossFloorWaiter ? Math.min(3, (elev._sameFloorStreak || 0) + 1) : 0;
+      return;
+    }
+
+    elev.occupantAgvId = oldestFloorFrontWaiter.part.id;
+    elev._sameFloorStreak = 0;
+  }
+
   _stepElevatorsHousekeeping(agvs) {
+    this._agvsById.clear();
+    for (const a of agvs || []) {
+      if (a?.part?.id) this._agvsById.set(a.part.id, a);
+    }
     if (!this.elevators.size) return;
-    const byId = new Map((agvs || []).map(a => [a.part.id, a]));
+    const byId = this._agvsById;
     const isElevState = (st) => typeof st === 'string' && st.startsWith('ELEV_');
     for (const elev of this.elevators.values()) {
       elev.speedM_s = Math.max(0.2, Math.min(4.0, Number(elev.part?.elevSpeedM_s ?? elev.speedM_s ?? 0.9) || 0.9));
@@ -2847,6 +3037,9 @@ export class VehicleFlowCoordinator {
           elev.occupantAgvId = null;
         }
       }
+      if (!elev.occupantAgvId && elev.queue.length) {
+        this._selectNextElevatorOccupant(elev);
+      }
     }
   }
 
@@ -2861,29 +3054,63 @@ export class VehicleFlowCoordinator {
     if (!elev.queue.includes(agv.part.id)) {
       elev.queue.push(agv.part.id);
     }
-    const qSlot = Math.max(0, elev.queue.indexOf(agv.part.id));
+    let sameFloorWaiting = 0;
+    const otherWaitSpots = [];
+    for (const qId of elev.queue) {
+      if (qId === agv.part.id) continue;
+      const qAgv = this._agvsById?.get(qId);
+      if (qAgv && (qAgv.elevRide?.fromLevelId || this._getAgvLevelId(qAgv)) === fromLevelId) {
+        sameFloorWaiting += 1;
+        if (qAgv.elevRide?.waitSpotM) {
+          otherWaitSpots.push(qAgv.elevRide.waitSpotM);
+        }
+      }
+    }
+    const qSlot = Math.max(0, sameFloorWaiting);
+    const sideLat = Math.max(1.25, elev.halfL * 0.52 + 0.45);
+    const waitZDist = elev.halfW + 1.05 + qSlot * 1.45;
+    const defaultSideSpot = {
+      x: elev.centerXZ.x + elev.axisZ.x * entry.side * waitZDist + elev.axisX.x * (sideLat * entry.side),
+      y: fromY,
+      z: elev.centerXZ.z + elev.axisZ.z * entry.side * waitZDist + elev.axisX.z * (sideLat * entry.side)
+    };
 
-    // Điểm đứng xếp hàng chờ cabin nằm lệch 1.15m sang bên phải cửa thang (Right-Hand Portal Pocket)
+    // Điểm đứng xếp hàng chờ cabin nằm lệch hẳn ra ngoài chiều rộng cửa cabin (sideLat >= 1.25m)
     // giúp xe từ trong cabin đi thẳng ra tâm cửa (lx = 0) KHÔNG BAO GIỜ chạm mặt hay giao cắt với xe đang đứng chờ bên ngoài!
     const pfFrom = this.getPathfinder(fromLevelId);
     const avoidFrom = [...dynOps, ...livePalObs];
-    let waitTarget = { posM: { ...entry.posM }, path: entry.path };
+    let waitTarget = { posM: pfFrom ? { ...entry.posM } : defaultSideSpot, path: entry.path };
     if (pfFrom) {
-      const waitZDist = elev.halfW + 1.05 + qSlot * 1.45;
-      const pocketOffsets = [1.18 * entry.side, -1.18 * entry.side, 0];
-      for (const latOff of pocketOffsets) {
-        const zDist = latOff === 0 ? (elev.halfW + 1.05 + qSlot * 1.55) : waitZDist;
-        const candPos = {
-          x: elev.centerXZ.x + elev.axisZ.x * entry.side * zDist + elev.axisX.x * latOff,
-          y: fromY,
-          z: elev.centerXZ.z + elev.axisZ.z * entry.side * zDist + elev.axisX.z * latOff
-        };
-        if (pfFrom.isFootprintBlocked(candPos.x, candPos.z, 0.38, elev.id).blocked) continue;
-        const candPath = pfFrom.findPath(agv.curPosM, candPos, fromY, avoidFrom);
-        if (candPath.found) {
-          waitTarget = { posM: candPos, path: candPath };
-          break;
+      const pocketOffsets = [
+        sideLat * entry.side,
+        -sideLat * entry.side,
+        (sideLat + 0.75) * entry.side,
+        -(sideLat + 0.75) * entry.side,
+        0
+      ];
+      let pickedWait = null;
+      for (const enforceSpotSep of [true, false]) {
+        if (pickedWait) break;
+        for (const latOff of pocketOffsets) {
+          const zDist = latOff === 0 ? (elev.halfW + 2.45 + qSlot * 1.50) : waitZDist;
+          const candPos = {
+            x: elev.centerXZ.x + elev.axisZ.x * entry.side * zDist + elev.axisX.x * latOff,
+            y: fromY,
+            z: elev.centerXZ.z + elev.axisZ.z * entry.side * zDist + elev.axisX.z * latOff
+          };
+          if (enforceSpotSep && otherWaitSpots.some(ws => Math.hypot(ws.x - candPos.x, ws.z - candPos.z) < 1.02)) {
+            continue;
+          }
+          if (pfFrom.isFootprintBlocked(candPos.x, candPos.z, 0.38, elev.id).blocked) continue;
+          const candPath = pfFrom.findPath(agv.curPosM, candPos, fromY, avoidFrom);
+          if (candPath.found) {
+            pickedWait = { posM: candPos, path: candPath };
+            break;
+          }
         }
+      }
+      if (pickedWait) {
+        waitTarget = pickedWait;
       }
     }
 
@@ -2936,6 +3163,7 @@ export class VehicleFlowCoordinator {
     const dWait = Math.hypot(waitTarget.posM.x - agv.curPosM.x, waitTarget.posM.z - agv.curPosM.z);
     if (dWait <= 0.18) {
       agv.activeRoute = null;
+      agv.elevReadyToBoard = true;
       agv.flowState = 'ELEV_WAIT_CABIN';
       agv.statusText = `⏳ Chờ thang máy ${elev.label}`;
       return true;
@@ -2944,6 +3172,7 @@ export class VehicleFlowCoordinator {
     if (pfFrom && waitTarget.path && !waitTarget.path.found) {
       elev.queue = elev.queue.filter(id => id !== agv.part.id);
       agv.elevRide = null;
+      agv.elevReadyToBoard = false;
       agv.activeRoute = null;
       agv.flowState = 'WAIT_DROP_SPACE';
       agv.waitTimer = 0.8;
@@ -2956,6 +3185,7 @@ export class VehicleFlowCoordinator {
     agv.activeRoute = { pts, cum, total };
     agv.distM = 0;
     agv.yieldTimer = 0;
+    agv.elevReadyToBoard = Math.hypot(entry.posM.x - agv.curPosM.x, entry.posM.z - agv.curPosM.z) <= 3.2;
     agv.flowState = 'ELEV_APPROACH';
     agv.statusText = `Đến thang máy ${elev.label}`;
     return true;
@@ -3121,6 +3351,10 @@ export class VehicleFlowCoordinator {
       const lbl = this._getContainerFlowLabel(cnt);
       const liveP = cnt.curWorldPosM || cnt.worldCenter;
       if (lbl && matchesFlowLabelPattern(pat, lbl)) {
+        if (agv.carryingCargo && stepNode.action !== 'pass' && cnt.capacity > 0 && (cnt.storedCount || 0) >= cnt.capacity) {
+          sawFullZoneLabel = sawFullZoneLabel || lbl;
+          continue;
+        }
         let posM = { x: liveP.x, y: agv.baseY, z: liveP.z };
         if (agv.carryingCargo && stepNode.action !== 'pass') {
           const cardinal = [[-1.05, 0], [1.05, 0], [0, -1.05], [0, 1.05]];
@@ -3208,7 +3442,13 @@ export class VehicleFlowCoordinator {
           const cLv = this._getCntLevelId(cnt);
           if (cLv === lvId || cnt.carriedByAgvId || cnt.carriedByOpId || cnt.movedAway) continue;
           const lbl = this._getContainerFlowLabel(cnt);
-          if (lbl && matchesFlowLabelPattern(pat, lbl)) tryBridgeTo(cLv, lbl);
+          if (lbl && matchesFlowLabelPattern(pat, lbl)) {
+            if (agv.carryingCargo && stepNode.action !== 'pass' && cnt.capacity > 0 && (cnt.storedCount || 0) >= cnt.capacity) {
+              sawFullZoneLabel = sawFullZoneLabel || lbl;
+              continue;
+            }
+            tryBridgeTo(cLv, lbl);
+          }
         }
       }
       if (!bestBridge) {
@@ -3521,12 +3761,18 @@ export class VehicleFlowCoordinator {
         let bestScore = Infinity;
         let incompatReason = '';
         const lvOpsCur = operatorsByLv.get(lvId) || [];
+        let unclaimedWaitingCount = 0;
+        for (const wCid of this.containerWaitStart.keys()) {
+          if (!this.claimedContainerIds.has(wCid)) unclaimedWaitingCount += 1;
+        }
 
         for (const chain of this.chains || []) {
           if (!this._vehicleMatchesRule(agv, chain)) continue;
           const pat = chain.trigger.targetPattern;
 
           for (const cid of this.containerWaitStart.keys()) {
+            const uKey = `${agv.part.id}::${cid}`;
+            if ((this._unreachableUntilByKey.get(uKey) || 0) > simTime) continue;
             const cnt = containersMap.get(cid);
             if (!cnt) continue;
             const cntLvId = this._getCntLevelId(cnt);
@@ -3562,6 +3808,7 @@ export class VehicleFlowCoordinator {
                 const oMode = other.part.vehMode || (other.part.waypoints?.length >= 2 ? 'manual' : 'auto_flow');
                 if (oMode === 'manual' || other.flowState !== 'IDLE') continue;
                 if (other._dispatchBackoffUntil && simTime < other._dispatchBackoffUntil) continue;
+                if ((this._unreachableUntilByKey.get(`${other.part.id}::${cid}`) || 0) > simTime) continue;
                 if (!this._vehicleMatchesRule(other, chain)) continue;
                 if (!canVehicleLiftTarget(other.part, cnt.part).ok) continue;
                 const oManh = Math.abs(cntLivePos.x - other.curPosM.x) + Math.abs(cntLivePos.z - other.curPosM.z) + (oLvId !== cntLvId ? 18.0 : 0);
@@ -3578,6 +3825,10 @@ export class VehicleFlowCoordinator {
             let extraElevCost = 0;
             if (!crossHop) {
               dockPlan = computePalletDockPlan(agv, cnt, pf, lvOpsCur, computePathLengths, curPalObs);
+              if (pf && dockPlan.noClearEntry && (!dockPlan.pathRes || !dockPlan.pathRes.found) && unclaimedWaitingCount > 1) {
+                this._unreachableUntilByKey.set(uKey, simTime + 5.0);
+                continue;
+              }
             } else {
               const targetY = this._getLevelElevationM(factory, cntLvId);
               const pfTarget = this.getPathfinder(cntLvId);
@@ -3594,9 +3845,16 @@ export class VehicleFlowCoordinator {
                 cntLvId,
                 targetY
               );
+              if (pfTarget && dockPlan.noClearEntry && (!dockPlan.pathRes || !dockPlan.pathRes.found)) {
+                this._unreachableUntilByKey.set(uKey, simTime + 5.0);
+                continue;
+              }
               const curDynOps = getDynOps(lvId, agv?.pusherOpId || null);
               const entryApron = this._pickElevatorPortalApron(crossHop.elevator, lvId, agv.baseY, agv.curPosM, [...curDynOps, ...curPalObs], 0);
-              if (pf && entryApron.path && !entryApron.path.found) continue;
+              if (pf && entryApron.path && !entryApron.path.found) {
+                this._unreachableUntilByKey.set(uKey, simTime + 5.0);
+                continue;
+              }
               extraElevCost = (entryApron.cost || 4.0) + crossHop.totalHops * 12.0;
             }
             const waitSec = this.containerWaitStart.has(cid) ? (simTime - this.containerWaitStart.get(cid)) : 0;
@@ -3733,13 +3991,17 @@ export class VehicleFlowCoordinator {
         const lvOps = operatorsByLv.get(lvId) || [];
         const safety = this._checkSafetyClearance(agv, candPos, dx / dLen, dz / dLen, lvAgvs, lvOps, false, pf, excludeTargetId, livePalObs);
         if (safety.blocked) {
-          // Nếu đang tiến tới cửa thang máy mà gặp xe phía trước đang xếp hàng chờ cùng thang đó -> chuyển sang trạng thái xếp hàng FIFO ngay tại vị trí an toàn!
+          // Nếu đang tiến tới cửa thang máy mà gặp xe phía trước đang xếp hàng chờ cùng thang đó -> chỉ chuyển sang xếp hàng khi đã nằm ngoài hành lang cửa ra (lat >= 0.95m hoặc dPortal >= 1.65m)!
           if (agv.flowState === 'ELEV_APPROACH' && safety.reason === 'vehicle' && safety.blocker && agv.elevRide) {
             const elevQ = this.elevators.get(agv.elevRide.elevId);
             const dPortal = Math.hypot(agv.elevRide.entryApronM.x - agv.curPosM.x, agv.elevRide.entryApronM.z - agv.curPosM.z);
-            if (elevQ && elevQ.queue.includes(safety.blocker.part.id) && dPortal <= 4.2) {
+            const latFromDoor = elevQ
+              ? Math.abs((agv.curPosM.x - elevQ.centerXZ.x) * elevQ.axisX.x + (agv.curPosM.z - elevQ.centerXZ.z) * elevQ.axisX.z)
+              : 0;
+            if (elevQ && elevQ.queue.includes(safety.blocker.part.id) && dPortal <= 4.2 && (latFromDoor >= 0.95 || dPortal >= 1.65)) {
               agv.activeRoute = null;
               agv.yieldTimer = 0;
+              agv.elevReadyToBoard = true;
               agv.flowState = 'ELEV_WAIT_CABIN';
               agv.statusText = `⏳ Xếp hàng chờ thang ${elevQ.label}`;
               continue;
@@ -3832,10 +4094,15 @@ export class VehicleFlowCoordinator {
         const pos = sampleSpline(rt.pts, rt.cum, agv.distM);
         agv.curPosM = { ...pos };
         if (Math.hypot(dx, dz) > 1e-4) agv.yawRad = Math.atan2(dx, dz);
+        if (agv.flowState === 'ELEV_APPROACH' && agv.elevRide) {
+          const dApron = Math.hypot(agv.elevRide.entryApronM.x - agv.curPosM.x, agv.elevRide.entryApronM.z - agv.curPosM.z);
+          agv.elevReadyToBoard = dApron <= 3.2;
+        }
 
         if (agv.distM >= rt.total - 1e-3) {
           if (agv.flowState === 'ELEV_APPROACH') {
             agv.activeRoute = null;
+            agv.elevReadyToBoard = true;
             agv.flowState = 'ELEV_WAIT_CABIN';
             agv.statusText = `⏳ Chờ thang máy ${agv.elevRide?.elevLabel || 'E1'}`;
           } else if (agv.flowState === 'DRIVE_TO_WAIT_AISLE') {
@@ -4043,19 +4310,31 @@ export class VehicleFlowCoordinator {
               : (rootCnt?.curWorldPosM ? { ...rootCnt.curWorldPosM, y: cargo.deckBaseY ?? agv.baseY } : { ...agv.curPosM });
             const dropRotY = slot ? slot.slotRotY : (rootCnt?.curRotY ?? 0);
 
-            if (slot?.tierEntry) {
+            if (slot?.tierEntry && (rootCnt || !cargo.rootContainerId)) {
               slot.tierEntry.placed = true;
               livePalObsByLv.delete(lvId);
+            } else if (slot?.tierEntry) {
+              slot.tierEntry.placed = false;
+              this._releaseReservedZoneSlots(agv.part.id);
             }
+            const isContainerTransfer = dest?.kind === 'container' && Boolean(dest.ref);
             if (dest?.kind === 'zone_5s' && dest.id) {
               this.zoneDeliveredCounts.set(dest.id, (this.zoneDeliveredCounts.get(dest.id) || 0) + 1);
-            } else if (dest?.kind === 'container' && dest.ref) {
-              dest.ref.storedCount = Math.min(dest.ref.capacity, dest.ref.storedCount + cargo.units);
+            } else if (isContainerTransfer) {
+              const availCap = dest.ref.capacity > 0
+                ? Math.max(0, dest.ref.capacity - (dest.ref.storedCount || 0))
+                : cargo.units;
+              const addedUnits = Math.min(cargo.units, availCap > 0 ? availCap : cargo.units);
+              dest.ref.storedCount = dest.ref.capacity > 0
+                ? Math.min(dest.ref.capacity, (dest.ref.storedCount || 0) + addedUnits)
+                : ((dest.ref.storedCount || 0) + addedUnits);
               dest.ref.fullBatches = (dest.ref.fullBatches || 0) + 1;
-              dest.ref.statusText = `Nhận từ xe (${dest.ref.storedCount}/${dest.ref.capacity})`;
+              dest.ref.statusText = dest.ref.capacity > 0
+                ? `Nhận từ xe (${dest.ref.storedCount}/${dest.ref.capacity})`
+                : `Nhận từ xe (${dest.ref.storedCount})`;
             }
 
-            if (stepNd?.action !== 'unload_reset' && rootCnt) {
+            if (stepNd?.action !== 'unload_reset' && !isContainerTransfer && rootCnt) {
               // Mặc định ('move_only'): Pallet / Bàn kệ rời hẳn khỏi vị trí chuyền và đặt cố định, ngay ngắn (tối đa 2 tầng) tại điểm tập kết!
               const dropLvId = this._getAgvLevelId(agv);
               this.claimedContainerIds.delete(cargo.rootContainerId);
@@ -4157,6 +4436,14 @@ export class VehicleFlowCoordinator {
               };
               livePalObsByLv.delete(lvId);
               livePalObsByLv.delete(restoreLvId);
+            } else {
+              if (cargo.rootContainerId) {
+                this.claimedContainerIds.delete(cargo.rootContainerId);
+                this.containerWaitStart.delete(cargo.rootContainerId);
+              }
+              if (agv.mission?.sourceContainerId) {
+                this.claimedContainerIds.delete(agv.mission.sourceContainerId);
+              }
             }
             agv.carryingCargo = null;
             agv.liftAction = 0;
@@ -4224,14 +4511,16 @@ export class VehicleFlowCoordinator {
         const er = agv.elevRide;
         const elev = er ? this.elevators.get(er.elevId) : null;
         if (!er || !elev) {
+          this._snapAgvToCurrentLevelFloor(agv, factory, containersMap);
           this._cleanupAgvFromElevators(agv.part.id);
           agv.elevRide = null;
           this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);
           continue;
         }
+        agv.elevReadyToBoard = true;
         if (!elev.queue.includes(agv.part.id)) elev.queue.push(agv.part.id);
-        if (!elev.occupantAgvId && elev.queue[0] === agv.part.id) {
-          elev.occupantAgvId = agv.part.id;
+        if (!elev.occupantAgvId) {
+          this._selectNextElevatorOccupant(elev);
         }
         if (elev.occupantAgvId === agv.part.id) {
           const activeDoorSec = Math.max(0.2, Number(er.explicitDoorSec ?? elev.doorDelaySec ?? er.doorDelaySec ?? 1.0));
@@ -4260,11 +4549,94 @@ export class VehicleFlowCoordinator {
             }
             if (elev.doorOpen >= 1 - 1e-3) {
               elev.doorOpen = 1;
-              er.boardPhase = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z) > 0.14 ? 'to_apron' : 'in_cabin';
-              agv.flowState = 'ELEV_BOARD';
+              const doorwayBusyByExitingVeh = (agvsByLv.get(er.fromLevelId) || []).some(other => {
+                if (other === agv || other.flowState === 'ELEV_WAIT_CABIN' || other.flowState === 'ELEV_APPROACH' || other.flowState === 'ELEV_RIDE') {
+                  return false;
+                }
+                const dAp = Math.hypot(other.curPosM.x - er.entryApronM.x, other.curPosM.z - er.entryApronM.z);
+                if (dAp < 1.65) return true;
+                const relX = other.curPosM.x - elev.centerXZ.x;
+                const relZ = other.curPosM.z - elev.centerXZ.z;
+                const lx = Math.abs(relX * elev.axisX.x + relZ * elev.axisX.z);
+                const lz = Math.abs(relX * elev.axisZ.x + relZ * elev.axisZ.z);
+                return lx < 1.12 && lz < elev.halfW + 1.55;
+              });
+              if (doorwayBusyByExitingVeh) {
+                agv.statusText = `⏳ Chờ cửa thang ${elev.label} thông thoáng`;
+                continue;
+              }
+              const dSelfApron = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z);
+              let closerFrontWaiter = null;
+              let closerDist = dSelfApron - 0.15;
+              for (const other of agvsByLv.get(er.fromLevelId) || []) {
+                if (other === agv || other.flowState !== 'ELEV_WAIT_CABIN') continue;
+                if (other.elevRide?.elevId !== er.elevId || other.elevRide?.fromLevelId !== er.fromLevelId) continue;
+                const oAp = other.elevRide.entryApronM || er.entryApronM;
+                const dO = Math.hypot(oAp.x - other.curPosM.x, oAp.z - other.curPosM.z);
+                if (dO < closerDist) {
+                  closerDist = dO;
+                  closerFrontWaiter = other;
+                }
+              }
+              if (closerFrontWaiter) {
+                if (!elev.queue.includes(agv.part.id)) elev.queue.push(agv.part.id);
+                if (!elev.queue.includes(closerFrontWaiter.part.id)) elev.queue.push(closerFrontWaiter.part.id);
+                elev.occupantAgvId = closerFrontWaiter.part.id;
+                const cfEr = closerFrontWaiter.elevRide;
+                cfEr.boardPhase = Math.hypot(cfEr.entryApronM.x - closerFrontWaiter.curPosM.x, cfEr.entryApronM.z - closerFrontWaiter.curPosM.z) > 0.14
+                  ? 'to_apron'
+                  : 'in_cabin';
+                closerFrontWaiter.flowState = 'ELEV_BOARD';
+                const qPos = elev.queue.indexOf(agv.part.id) + 1;
+                agv.statusText = `⏳ Nhường xe hàng trước vào thang ${elev.label} (#${qPos})`;
+              } else {
+                er.boardPhase = dSelfApron > 0.14 ? 'to_apron' : 'in_cabin';
+                er.boardBlockedSec = 0;
+                agv.flowState = 'ELEV_BOARD';
+              }
             }
           }
         } else {
+          if (elev.occupantAgvId && elev.occupantAgvId !== agv.part.id) {
+            const occ = this._agvsById?.get(elev.occupantAgvId);
+            const occLvId = occ ? (occ.currentLevelId || occ.part?.levelId || 'lv-1') : null;
+            const occIsAlightingHere = Boolean(occ && occ.flowState === 'ELEV_ALIGHT' && er.fromLevelId === occ.elevRide?.toLevelId);
+            const occIsBoardingHere = Boolean(occ && occ.flowState === 'ELEV_BOARD' && occLvId === er.fromLevelId);
+            if (occIsAlightingHere || occIsBoardingHere) {
+              const dOcc = Math.hypot(occ.curPosM.x - agv.curPosM.x, occ.curPosM.z - agv.curPosM.z);
+              const curLat = (agv.curPosM.x - elev.centerXZ.x) * elev.axisX.x + (agv.curPosM.z - elev.centerXZ.z) * elev.axisX.z;
+              const dApron = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z);
+              const needsClearance = occIsAlightingHere
+                ? (dOcc < 1.55)
+                : ((Math.abs(curLat) < 1.18 && dApron < 2.6) || dOcc < 1.55);
+              if (needsClearance) {
+                const prefSign = Math.abs(curLat) > 0.05 ? Math.sign(curLat) : (er.entrySide || 1);
+                const nudgeM = 0.85 * dt;
+                let nudged = false;
+                if (Math.abs(curLat) < 1.22 || occIsAlightingHere) {
+                  for (const sgn of [prefSign, -prefSign]) {
+                    if (sgn !== prefSign && Math.abs(curLat) >= 0.30) break;
+                    const nx = agv.curPosM.x + elev.axisX.x * sgn * nudgeM;
+                    const nz = agv.curPosM.z + elev.axisX.z * sgn * nudgeM;
+                    if (!pf || !pf.isBlockedAt(nx, nz, 0.34, elev.id)) {
+                      agv.curPosM.x = nx;
+                      agv.curPosM.z = nz;
+                      nudged = true;
+                      break;
+                    }
+                  }
+                }
+                if (!nudged) {
+                  const bx = agv.curPosM.x + elev.axisZ.x * (er.entrySide || 1) * nudgeM;
+                  const bz = agv.curPosM.z + elev.axisZ.z * (er.entrySide || 1) * nudgeM;
+                  if (!pf || !pf.isBlockedAt(bx, bz, 0.34, elev.id)) {
+                    agv.curPosM.x = bx;
+                    agv.curPosM.z = bz;
+                  }
+                }
+              }
+            }
+          }
           const qPos = elev.queue.indexOf(agv.part.id) + 1;
           agv.statusText = `⏳ Xếp hàng #${qPos} chờ thang ${elev.label}`;
         }
@@ -4272,9 +4644,14 @@ export class VehicleFlowCoordinator {
         const er = agv.elevRide;
         const elev = er ? this.elevators.get(er.elevId) : null;
         if (!er || !elev) {
+          this._snapAgvToCurrentLevelFloor(agv, factory, containersMap);
           this._cleanupAgvFromElevators(agv.part.id);
           agv.elevRide = null;
-          agv.flowState = 'IDLE';
+          if (agv.mission || agv.carryingCargo) {
+            this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);
+          } else {
+            agv.flowState = 'IDLE';
+          }
           continue;
         }
         elev.occupantAgvId = agv.part.id;
@@ -4308,16 +4685,65 @@ export class VehicleFlowCoordinator {
           z: rem <= stepM + 0.015 ? targetXZ.z : (agv.curPosM.z + (dz / rem) * stepM)
         };
         const boardLvId = this._getAgvLevelId(agv);
-        const blockedByVeh = (agvsByLv.get(boardLvId) || []).some(other => {
-          if (other === agv || this._getAgvLevelId(other) !== boardLvId || other.flowState === 'ELEV_RIDE') return false;
+        let frontWaiterHandoff = null;
+        let blockedByVeh = false;
+        const dSelfApronBoard = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z);
+        for (const other of agvsByLv.get(boardLvId) || []) {
+          if (other === agv || this._getAgvLevelId(other) !== boardLvId || other.flowState === 'ELEV_RIDE') continue;
           const dNow = Math.hypot(other.curPosM.x - agv.curPosM.x, other.curPosM.z - agv.curPosM.z);
           const dNext = Math.hypot(other.curPosM.x - candNext.x, other.curPosM.z - candNext.z);
-          return dNext < 0.92 && dNext < dNow - 1e-4;
-        });
+          if (dNext < 0.92 && dNext < dNow - 1e-4) {
+            blockedByVeh = true;
+            if (
+              er.boardPhase === 'to_apron' &&
+              other.flowState === 'ELEV_WAIT_CABIN' &&
+              other.elevRide?.elevId === er.elevId &&
+              other.elevRide?.fromLevelId === er.fromLevelId
+            ) {
+              const oAp = other.elevRide.entryApronM || er.entryApronM;
+              const dOtherApron = Math.hypot(oAp.x - other.curPosM.x, oAp.z - other.curPosM.z);
+              if (dOtherApron + 0.05 < dSelfApronBoard) {
+                frontWaiterHandoff = other;
+                break;
+              }
+            }
+          }
+        }
+        if (frontWaiterHandoff) {
+          if (!elev.queue.includes(agv.part.id)) elev.queue.push(agv.part.id);
+          if (!elev.queue.includes(frontWaiterHandoff.part.id)) elev.queue.push(frontWaiterHandoff.part.id);
+          elev.occupantAgvId = frontWaiterHandoff.part.id;
+          er.boardPhase = 'to_apron';
+          agv.elevReadyToBoard = true;
+          agv.flowState = 'ELEV_WAIT_CABIN';
+          const fbEr = frontWaiterHandoff.elevRide;
+          fbEr.boardPhase = Math.hypot(fbEr.entryApronM.x - frontWaiterHandoff.curPosM.x, fbEr.entryApronM.z - frontWaiterHandoff.curPosM.z) > 0.14
+            ? 'to_apron'
+            : 'in_cabin';
+          frontWaiterHandoff.flowState = 'ELEV_BOARD';
+          agv.statusText = `⏳ Nhường xe hàng trước vào thang ${elev.label}`;
+          continue;
+        }
         if (blockedByVeh) {
+          er.boardBlockedSec = (er.boardBlockedSec || 0) + dt;
+          if (er.boardPhase === 'to_apron' && er.boardBlockedSec >= 0.45 && er.waitSpotM) {
+            const bdx = er.waitSpotM.x - agv.curPosM.x;
+            const bdz = er.waitSpotM.z - agv.curPosM.z;
+            const bLen = Math.hypot(bdx, bdz);
+            if (bLen > 0.08) {
+              const retreatM = Math.min(bLen, 0.90 * dt);
+              const rx = agv.curPosM.x + (bdx / bLen) * retreatM;
+              const rz = agv.curPosM.z + (bdz / bLen) * retreatM;
+              if (!pf || !pf.isBlockedAt(rx, rz, 0.34, elev.id)) {
+                agv.curPosM.x = rx;
+                agv.curPosM.z = rz;
+              }
+            }
+          }
           agv.statusText = `⚠️ Chờ xe trước rời cửa thang ${elev.label}`;
           continue;
         }
+        er.boardBlockedSec = 0;
         if (rem <= stepM + 0.015) {
           agv.curPosM.x = targetXZ.x;
           agv.curPosM.z = targetXZ.z;
@@ -4340,9 +4766,14 @@ export class VehicleFlowCoordinator {
         const er = agv.elevRide;
         const elev = er ? this.elevators.get(er.elevId) : null;
         if (!er || !elev) {
+          this._snapAgvToCurrentLevelFloor(agv, factory, containersMap);
           this._cleanupAgvFromElevators(agv.part.id);
           agv.elevRide = null;
-          agv.flowState = 'IDLE';
+          if (agv.mission || agv.carryingCargo) {
+            this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);
+          } else {
+            agv.flowState = 'IDLE';
+          }
           continue;
         }
         elev.occupantAgvId = agv.part.id;
@@ -4422,7 +4853,7 @@ export class VehicleFlowCoordinator {
             const destPalObs = getLivePalObs(er.toLevelId, er.toY);
             const destVehObs = (agvsByLv.get(er.toLevelId) || [])
               .filter(o => o !== agv && this._getAgvLevelId(o) === er.toLevelId && o.flowState !== 'ELEV_RIDE')
-              .map(o => ({ x: o.curPosM.x, z: o.curPosM.z, radiusM: 1.25 }));
+              .map(o => ({ x: o.curPosM.x, z: o.curPosM.z, radiusM: 2.15 }));
             // Ưu tiên chạy thẳng xuyên qua cửa đối diện (-entrySide); nếu phía đối diện có tường/vật cản/xe chờ thì chọn cửa thông thoáng hơn!
             const exitPick = this._pickElevatorPortalApron(elev, er.toLevelId, er.toY, null, [...destDynOps, ...destPalObs, ...destVehObs], -er.entrySide);
             er.exitSide = exitPick.side;
@@ -4434,6 +4865,7 @@ export class VehicleFlowCoordinator {
         const er = agv.elevRide;
         const elev = er ? this.elevators.get(er.elevId) : null;
         if (!er || !elev || !er.exitApronM) {
+          this._snapAgvToCurrentLevelFloor(agv, factory, containersMap);
           this._cleanupAgvFromElevators(agv.part.id);
           agv.elevRide = null;
           this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);

@@ -524,25 +524,40 @@ export async function deleteCustomPartIdb(partId) {
  */
 export async function saveProjectDraftIdb(key = 'autosave', projectObj = null) {
   const draftKey = String(key || 'autosave');
-  const safeProject = _cloneJsonSafe(projectObj);
-  const record = { key: draftKey, project: safeProject, updatedAt: Date.now() };
+  const updatedAt = Date.now();
+  const rawProject = projectObj === undefined ? null : projectObj;
 
   const db = await _getDb();
   if (db) {
     try {
+      // Ghi trực tiếp projectObj vào IndexedDB (tận dụng 1 lần structured clone gốc của IDB)
       const tx = db.transaction([STORE_DRAFTS], 'readwrite');
-      tx.objectStore(STORE_DRAFTS).put(record, draftKey);
+      tx.objectStore(STORE_DRAFTS).put({ key: draftKey, project: rawProject, updatedAt }, draftKey);
       await _txDone(tx);
       return { ok: true, key: draftKey };
     } catch (err) {
       if (err?.name === 'QuotaExceededError') {
         return { ok: false, key: draftKey, error: err.message || 'IndexedDB quota exceeded' };
       }
+      if (err?.name === 'DataCloneError') {
+        try {
+          const cleanProject = _cloneJsonSafe(rawProject);
+          const retryTx = db.transaction([STORE_DRAFTS], 'readwrite');
+          retryTx.objectStore(STORE_DRAFTS).put({ key: draftKey, project: cleanProject, updatedAt }, draftKey);
+          await _txDone(retryTx);
+          return { ok: true, key: draftKey };
+        } catch (retryErr) {
+          if (retryErr?.name === 'QuotaExceededError') {
+            return { ok: false, key: draftKey, error: retryErr.message || 'IndexedDB quota exceeded' };
+          }
+        }
+      }
       _useMemoryFallback = true;
     }
   }
 
-  _memStores[STORE_DRAFTS].set(draftKey, record);
+  const safeProject = _cloneJsonSafe(rawProject);
+  _memStores[STORE_DRAFTS].set(draftKey, { key: draftKey, project: safeProject, updatedAt });
   return { ok: true, key: draftKey };
 }
 

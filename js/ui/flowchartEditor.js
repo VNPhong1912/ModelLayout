@@ -968,7 +968,23 @@ export class FlowchartRoutingEditor {
       if (nd.type === 'input' && field === 'outputLabel') {
         rt.initialLabel = nd.outputLabel || 'A0';
       }
-      if (this.flowMode === 'vehicle' && nd.partId && (field === 'vehLabels' || field === 'targetPattern' || field === 'targetLevelId' || (nd.type === 'veh_elevator' && field === 'dwellSec'))) {
+      if (this.flowMode === 'vehicle' && field === 'targetPattern' && (nd.type === 'veh_elevator' || nd.type === 'veh_trigger')) {
+        const normPat = String(nd.targetPattern || '').trim().toUpperCase();
+        const allParts = this.store.factory?.parts || [];
+        const matched = normPat
+          ? allParts.find(p => {
+              if (!p || p.lineId === 'line-struct') return false;
+              if (nd.type === 'veh_elevator') {
+                if (!isElevatorPart(p)) return false;
+              } else if (isElevatorPart(p)) {
+                return false;
+              }
+              return String(p.flowLabel || p.code || p.name || '').trim().toUpperCase() === normPat;
+            })
+          : null;
+        nd.partId = matched?.id || null;
+      }
+      if (this.flowMode === 'vehicle' && nd.partId && (field === 'vehLabels' || (field === 'targetPattern' && nd.type !== 'veh_elevator' && nd.type !== 'veh_trigger') || field === 'targetLevelId' || (nd.type === 'veh_elevator' && field === 'dwellSec'))) {
         const linkedPart = (this.store.factory?.parts || []).find(pt => pt.id === nd.partId);
         if (linkedPart) {
           if (field === 'targetLevelId') linkedPart.targetLevelId = nd.targetLevelId || null;
@@ -1072,7 +1088,28 @@ export class FlowchartRoutingEditor {
     this.store.snapshot();
     this._markManualEdit(rt);
     const nIdx = rt.nodes.length + 1;
-    const firstElev = (this.store.factory?.parts || []).find(p => isElevatorPart(p));
+    const allParts = this.store.factory?.parts || [];
+    const elevCandidates = allParts.filter(p => isElevatorPart(p) && p.lineId !== 'line-struct');
+    const activeLvId = this.store.activeLevelId || null;
+    const activeZoneId = this.store.isolateTarget?.kind === 'zone'
+      ? this.store.isolateTarget.id
+      : (this.store.activeZoneId || null);
+    const firstElev =
+      (activeLvId && activeZoneId
+        ? elevCandidates.find(p => (p.levelId || 'lv-1') === activeLvId && p.zoneId === activeZoneId)
+        : null) ||
+      (activeLvId
+        ? elevCandidates.find(p => (p.levelId || 'lv-1') === activeLvId)
+        : null) ||
+      (activeLvId
+        ? elevCandidates.find(p => {
+            if (p.targetLevelId === activeLvId) return true;
+            const info = this.store.resolveElevatorLevels ? this.store.resolveElevatorLevels(p) : null;
+            return Boolean(info?.servedLevels?.some(l => l.id === activeLvId));
+          })
+        : null) ||
+      elevCandidates[0] ||
+      allParts.find(p => isElevatorPart(p));
     const defaultElevLbl = firstElev?.flowLabel
       ? String(firstElev.flowLabel).trim()
       : `E${rt.nodes.filter(n => n.type === 'veh_elevator').length + 1}`;

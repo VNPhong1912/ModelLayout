@@ -967,19 +967,28 @@ export class FactoryScene3D {
       built.mat.map.userData = built.mat.map.userData || {};
       built.mat.map.userData._sharedCached = true;
     }
-    // Giới hạn bộ đệm LRU <= 220 nhãn để không phình bộ nhớ khi mô phỏng dài giờ
-    while (this._opLabelCache.size >= 220) {
+    // Giới hạn bộ đệm LRU <= 640 nhãn; nếu vật liệu bị đẩy ra vẫn đang gắn trên Sprite sống trong cảnh,
+    // chuyển cờ _sharedCached = false để _clearRootGroup() thu hồi sau thay vì dispose sớm gây đen nhãn!
+    let mountedMats = null;
+    while (this._opLabelCache.size >= 640) {
       const oldestKey = this._opLabelCache.keys().next().value;
       if (oldestKey === undefined) break;
       const oldRec = this._opLabelCache.get(oldestKey);
       this._opLabelCache.delete(oldestKey);
       if (oldRec?.mat) {
-        if (oldRec.mat.map) {
-          oldRec.mat.map.userData._sharedCached = false;
-          oldRec.mat.map.dispose?.();
+        if (!mountedMats) {
+          mountedMats = new Set();
+          for (const sp of this._floatingLabelSprites || []) {
+            if (sp?.material) mountedMats.add(sp.material);
+            if (sp?.userData?._staticMatSaved) mountedMats.add(sp.userData._staticMatSaved);
+          }
         }
+        if (oldRec.mat.map) oldRec.mat.map.userData._sharedCached = false;
         oldRec.mat.userData._sharedCached = false;
-        oldRec.mat.dispose?.();
+        if (!mountedMats.has(oldRec.mat)) {
+          oldRec.mat.map?.dispose?.();
+          oldRec.mat.dispose?.();
+        }
       }
     }
     this._opLabelCache.set(key, built);
@@ -1163,7 +1172,7 @@ export class FactoryScene3D {
     const fl = String(part.flowLabel || '').trim();
     if (fl) tokens.push(`FLOW: ${fl}`);
     if (part.linkedOpId) {
-      const linkedOp = (this.store?.factory?.parts || []).find(x => x.id === part.linkedOpId);
+      const linkedOp = this.store?.getPart ? this.store.getPart(part.linkedOpId) : (this.store?.factory?.parts || []).find(x => x.id === part.linkedOpId);
       if (linkedOp) {
         const opTag = linkedOp.opRole === 'input' ? 'IN' : linkedOp.opRole === 'output' ? 'OUT' : linkedOp.opRole === 'packing' ? 'PACK' : (linkedOp.stationCode || 'OP');
         tokens.push(`OP: ${opTag}`);
@@ -1279,6 +1288,22 @@ export class FactoryScene3D {
       mat.userData = mat.userData || {};
       mat.userData._sharedCached = true;
       if (mat.map) { mat.map.userData = mat.map.userData || {}; mat.map.userData._sharedCached = true; }
+      let mountedMats = null;
+      while (this._roofPlaqueCache.size >= 320) {
+        const oldK = this._roofPlaqueCache.keys().next().value;
+        if (oldK === undefined) break;
+        const oldM = this._roofPlaqueCache.get(oldK);
+        this._roofPlaqueCache.delete(oldK);
+        if (oldM) {
+          if (!mountedMats) mountedMats = this._collectMountedRootMaterials();
+          oldM.userData._sharedCached = false;
+          if (oldM.map) oldM.map.userData._sharedCached = false;
+          if (!mountedMats.has(oldM)) {
+            oldM.map?.dispose?.();
+            oldM.dispose?.();
+          }
+        }
+      }
       this._roofPlaqueCache.set(cacheKey, mat);
     }
 
@@ -1305,6 +1330,22 @@ export class FactoryScene3D {
     mesh.updateMatrix();
     mesh.matrixAutoUpdate = false;
     return mesh;
+  }
+
+  _collectMountedRootMaterials() {
+    const mounted = new Set();
+    if (this.rootGroup) {
+      this.rootGroup.traverse((obj) => {
+        const m = obj?.material;
+        if (Array.isArray(m)) {
+          for (const sub of m) if (sub) mounted.add(sub);
+        } else if (m) {
+          mounted.add(m);
+        }
+        if (obj?.userData?._staticMatSaved) mounted.add(obj.userData._staticMatSaved);
+      });
+    }
+    return mounted;
   }
 
   /**
@@ -1372,6 +1413,8 @@ export class FactoryScene3D {
 
         const tex = new THREE.CanvasTexture(cvs);
         if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
         tex.anisotropy = 4;
         mat = new THREE.MeshBasicMaterial({
           map: tex,
@@ -1387,10 +1430,31 @@ export class FactoryScene3D {
       mat.userData = mat.userData || {};
       mat.userData._sharedCached = true;
       if (mat.map) { mat.map.userData = mat.map.userData || {}; mat.map.userData._sharedCached = true; }
+      let mountedMats = null;
+      while (this._floorStencilCache.size >= 320) {
+        const oldK = this._floorStencilCache.keys().next().value;
+        if (oldK === undefined) break;
+        const oldM = this._floorStencilCache.get(oldK);
+        this._floorStencilCache.delete(oldK);
+        if (oldM) {
+          if (!mountedMats) mountedMats = this._collectMountedRootMaterials();
+          oldM.userData._sharedCached = false;
+          if (oldM.map) oldM.map.userData._sharedCached = false;
+          if (!mountedMats.has(oldM)) {
+            oldM.map?.dispose?.();
+            oldM.dispose?.();
+          }
+        }
+      }
       this._floorStencilCache.set(cacheKey, mat);
     }
 
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(planeW, planeH), mat);
+    if (!this._unitPlaneXY) {
+      this._unitPlaneXY = new THREE.PlaneGeometry(1, 1);
+      this._unitPlaneXY.userData._sharedCached = true;
+    }
+    const mesh = new THREE.Mesh(this._unitPlaneXY, mat);
+    mesh.scale.set(planeW, planeH, 1);
     mesh.rotation.order = 'YXZ';
     mesh.rotation.x = -Math.PI * 0.5;
     if (rotDeg) mesh.rotation.y = -(rotDeg * Math.PI) / 180;
@@ -1728,22 +1792,26 @@ export class FactoryScene3D {
       mkBox(0.06, 0.05, W - 0.26, -hx, 1.29, 0, sillMat);
       mkBox(0.06, 0.05, W - 0.26,  hx, 1.29, 0, sillMat);
 
-      // Nối liền 4 cột dẫn hướng giếng thang xuyên suốt tới tầng cao nhất (khi không bật Tách tầng 3D)
+      // Nối liền 4 cột dẫn hướng giếng thang xuyên suốt tới tầng cao nhất (tự ẩn tức thì khi mở Tách tầng hoặc ẩn tầng gốc)
       const lowElevMm = evInfo.lowerLevel?.elevation || 0;
       const highElevMm = evInfo.upperLevel?.elevation || 0;
       const storySpanM = (highElevMm - lowElevMm) * MM_TO_M;
       const basePartH = Math.max(3.5, (part.h || 3880) * MM_TO_M);
-      if (
-        storySpanM > basePartH - 0.15 &&
-        !this.store.floorPickerOpen &&
-        (this.store.explodeProgress || 0) < 0.03 &&
-        destLv.id === evInfo.upperLevel?.id
-      ) {
+      if (storySpanM > basePartH - 0.15 && destLv.id === evInfo.upperLevel?.id) {
         const gapM = storySpanM - (basePartH - 0.25);
         if (gapM > 0.08) {
+          if (!this._elevShaftExtensions) this._elevShaftExtensions = [];
+          const lowerLvId = evInfo.lowerLevel?.id || 'lv-1';
+          const showExtNow = !this.store.floorPickerOpen &&
+            (this.store.explodeProgress || 0) < 0.03 &&
+            (this.store.isLevelShown ? this.store.isLevelShown(lowerLvId) : true);
           for (const sx of [-hx, hx]) {
             for (const sz of [-hz, hz]) {
-              mkBox(0.13, gapM, 0.13, sx, -gapM * 0.5, sz, frameMat, false);
+              const extBox = mkBox(0.13, gapM, 0.13, sx, -gapM * 0.5, sz, frameMat, false);
+              extBox.userData.isElevShaftExtension = true;
+              extBox.userData.lowerLevelId = lowerLvId;
+              extBox.visible = showExtNow;
+              this._elevShaftExtensions.push(extBox);
             }
           }
         }
@@ -1888,7 +1956,7 @@ export class FactoryScene3D {
       const jigLbl = part.shape === 'cart' ? '🔧 XE JIG' : '🔧 KHAY JIG';
       g.add(this._createBadgeSprite(THREE, jigLbl, '#64748b', Math.max(part.shape === 'cart' ? 1.15 : 0.45, H + 0.24)));
     } else if (part.linkedOpId) {
-      const linkedOp = (this.store?.factory?.parts || []).find(x => x.id === part.linkedOpId);
+      const linkedOp = this.store?.getPart ? this.store.getPart(part.linkedOpId) : (this.store?.factory?.parts || []).find(x => x.id === part.linkedOpId);
       if (linkedOp) {
         const opTag = linkedOp.opRole === 'input' ? 'IN' : linkedOp.opRole === 'output' ? 'OUT' : linkedOp.opRole === 'packing' ? 'PACK' : (linkedOp.stationCode || 'OP');
         const linkSpr = this._createBadgeSprite(THREE, `🔗 ${opTag}`, '#06b6d4', Math.max(0.40, H + 0.20));
@@ -2185,6 +2253,9 @@ export class FactoryScene3D {
     this._disposeOverlayGroup(this.snapAnchorRingGroup);
     this.floorPickerPickables = [];
     this._floorPickerMeta?.clear?.();
+    this._bottomViewActive = false;
+    this._elevShaftExtensions = [];
+    this._chairsByLevel = null;
     this.partGroups.clear();
     this.pickables = [];
     this.slabPickables = [];
@@ -2406,10 +2477,19 @@ export class FactoryScene3D {
     // 1. Vẽ mũi tên hướng mặt OP (+Z) khi chọn OP & dây liên kết (Link) giữa OP <-> Khay/Thùng liệu
     const selIds = this.store.selectedIds || new Set();
     const activeOpIds = new Set();
+    const linkedByOpId = new Map();
     for (const p of allParts) {
       const isOp = p.groupId === 7 || p.shape === 'operator' || String(p.assetId || '').startsWith('OPR_') || p.traits?.operator;
       if (isOp && selIds.has(p.id)) activeOpIds.add(p.id);
-      if (p.linkedOpId && (selIds.has(p.id) || this.store.showPorts)) activeOpIds.add(p.linkedOpId);
+      if (p.linkedOpId) {
+        let arr = linkedByOpId.get(p.linkedOpId);
+        if (!arr) {
+          arr = [];
+          linkedByOpId.set(p.linkedOpId, arr);
+        }
+        arr.push(p);
+        if (selIds.has(p.id) || this.store.showPorts) activeOpIds.add(p.linkedOpId);
+      }
       if (isOp && this.store.showPorts) activeOpIds.add(p.id);
     }
 
@@ -2419,7 +2499,7 @@ export class FactoryScene3D {
       const faceMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.78, depthWrite: false });
 
       for (const opId of activeOpIds) {
-        const opPart = allParts.find(x => x.id === opId);
+        const opPart = this.store?.getPart ? this.store.getPart(opId) : allParts.find(x => x.id === opId);
         if (!opPart || this.store.getPartDisplayState(opPart) === 'hidden') continue;
         const lvOp = this.store.getLevelElevationMm(opPart.levelId || 'lv-1');
         const ox = opPart.x * MM_TO_M;
@@ -2445,8 +2525,9 @@ export class FactoryScene3D {
 
         // Dây liên kết 3D tới toàn bộ Khay / Thùng liệu / Máy bán tự động của OP này (hỗ trợ nhấn đúp 2 lần trực tiếp trên dây để xóa liên kết!)
         const linkHitMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.001, depthWrite: false });
-        for (const cnt of allParts) {
-          if (cnt.linkedOpId !== opId || this.store.getPartDisplayState(cnt) === 'hidden') continue;
+        const linkedItems = linkedByOpId.get(opId) || [];
+        for (const cnt of linkedItems) {
+          if (this.store.getPartDisplayState(cnt) === 'hidden') continue;
           const lvCnt = this.store.getLevelElevationMm(cnt.levelId || 'lv-1');
           const cx = cnt.x * MM_TO_M;
           const cz = cnt.y * MM_TO_M;
@@ -2469,13 +2550,16 @@ export class FactoryScene3D {
           // Ống bắt chuột 3D dọc theo dây liên kết để dễ dàng nhấn đúp xóa liên kết
           const segVec = new THREE.Vector3().subVectors(pB, pA);
           const segLen = segVec.length();
-          if (segLen > 0.08 && this.store.isLevelInteractive?.(cnt.levelId || 'lv-1') !== false) {
+          const linkInteractive = this.store.isPartInteractive
+            ? (this.store.isPartInteractive(cnt) && this.store.isPartInteractive(opPart))
+            : (this.store.isLevelInteractive?.(cnt.levelId || 'lv-1') !== false);
+          if (segLen > 0.08 && linkInteractive) {
             const mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
             const hitCyl = new THREE.Mesh(this.unitCyl, linkHitMat);
             hitCyl.scale.set(0.32, segLen, 0.32);
             hitCyl.position.copy(mid);
             hitCyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), segVec.clone().normalize());
-            hitCyl.userData.routeHit = { kind: 'op_link', partId: cnt.id, opId };
+            hitCyl.userData.routeHit = { kind: 'op_link', partId: cnt.id, opId, levelId: cnt.levelId || opPart.levelId || 'lv-1' };
             this._opLinkPickables.push(hitCyl);
             this.clearanceGroup.add(hitCyl);
           }
@@ -2600,7 +2684,9 @@ export class FactoryScene3D {
       const pLvId = p.levelId || 'lv-1';
       const lvElev = this.store.getLevelElevationMm(pLvId);
       const isSel = this.store.selectedIds.has(p.id);
-      const canInteract = this.store.isLevelInteractive ? this.store.isLevelInteractive(pLvId) : true;
+      const canInteract = this.store.isPartInteractive
+        ? this.store.isPartInteractive(p)
+        : (this.store.isLevelInteractive ? this.store.isLevelInteractive(pLvId) : true);
       const isHov = this._hoveredRouteKey === `veh_route:${p.id}`;
       this._drawPolylineRoute(
         this.routeGroup,
@@ -2608,7 +2694,7 @@ export class FactoryScene3D {
         lvElev,
         isSel ? 0x38bdf8 : 0xfacc15,
         Boolean(p.routeLoop),
-        canInteract ? { kind: 'veh_route', partId: p.id, pickList: this._vehRoutePickables, hoverActive: isHov } : null
+        canInteract ? { kind: 'veh_route', partId: p.id, levelId: pLvId, pickList: this._vehRoutePickables, hoverActive: isHov } : null
       );
     }
 
@@ -2622,16 +2708,24 @@ export class FactoryScene3D {
         const resolveCrowdNodePart = (node) => {
           if (!node) return null;
           if (node.partId) {
-            const byId = allParts.find(p => p.id === node.partId);
+            const byId = this.store?.getPart ? this.store.getPart(node.partId) : allParts.find(p => p.id === node.partId);
             if (byId) return byId;
           }
           if (node.type === 'crowd_actor') {
             const code = String(node.crowdCode || '').trim().toUpperCase();
-            return allParts.find(p => isCrowdGroupPart(p) && String(p.crowdCode || p.flowLabel || 'G1').trim().toUpperCase() === code) || null;
+            return allParts.find(p =>
+              isCrowdGroupPart(p) &&
+              (!node.levelId || (p.levelId || 'lv-1') === node.levelId) &&
+              String(p.crowdCode || p.flowLabel || 'G1').trim().toUpperCase() === code
+            ) || null;
           }
           if (node.type === 'crowd_pin') {
             const code = String(node.pinCode || '').trim().toUpperCase();
-            return allParts.find(p => isWaypointPinPart(p) && String(p.pinCode || p.flowLabel || 'M1').trim().toUpperCase() === code) || null;
+            return allParts.find(p =>
+              isWaypointPinPart(p) &&
+              (!node.levelId || (p.levelId || 'lv-1') === node.levelId) &&
+              String(p.pinCode || p.flowLabel || 'M1').trim().toUpperCase() === code
+            ) || null;
           }
           return null;
         };
@@ -2647,14 +2741,16 @@ export class FactoryScene3D {
           const isHov = this._hoveredRouteKey === `crowd_edge:${ce.id}`;
           if (!isHov && !selIds.has(pFrom.id) && !selIds.has(pTo.id)) continue;
           const lvElev = this.store.getLevelElevationMm(pLvId);
-          const canInteract = this.store.isLevelInteractive ? this.store.isLevelInteractive(pLvId) : true;
+          const canInteract = this.store.isPartInteractive
+            ? (this.store.isPartInteractive(pFrom) && this.store.isPartInteractive(pTo))
+            : (this.store.isLevelInteractive ? this.store.isLevelInteractive(pLvId) : true);
           this._drawPolylineRoute(
             this.routeGroup,
             [{ x: pFrom.x, y: pFrom.y }, { x: pTo.x, y: pTo.y }],
             lvElev,
             0x0ea5e9,
             false,
-            canInteract ? { kind: 'crowd_edge', partId: ce.id, edgeId: ce.id, pickList: this._vehRoutePickables, hoverActive: isHov } : null
+            canInteract ? { kind: 'crowd_edge', partId: ce.id, edgeId: ce.id, levelId: pLvId, pickList: this._vehRoutePickables, hoverActive: isHov } : null
           );
         }
       }
@@ -2677,7 +2773,16 @@ export class FactoryScene3D {
     this.clearanceGroup?.updateMatrixWorld?.(true);
     const hits = this.raycaster.intersectObjects(this.routePickables, false);
     if (!hits.length) return null;
-    const best = hits[0];
+    const slabOcc = this.getOpaqueSlabOccluder(this.raycaster);
+    const best = hits.find(h => {
+      if (!this._isObjectChainVisible(h.object)) return false;
+      const rh = h.object?.userData?.routeHit;
+      if (!rh) return false;
+      const rLv = rh.levelId || this.store?.getPart?.(rh.partId)?.levelId || 'lv-1';
+      if (slabOcc && slabOcc.levelId !== rLv && slabOcc.distance + 0.025 < h.distance) return false;
+      return true;
+    });
+    if (!best) return null;
     const rHit = best.object?.userData?.routeHit || null;
     if (!rHit) return null;
     if (this.pickables?.length) {
@@ -2685,7 +2790,10 @@ export class FactoryScene3D {
       const blockingHit = partHits.find(h => {
         if (!this._isObjectChainVisible(h.object)) return false;
         const p = this.store?.getPart?.(h.object?.userData?.partId);
-        return p ? (this.store.isPartInteractive ? this.store.isPartInteractive(p) : true) : false;
+        if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) return false;
+        const pLv = this.resolveHitVisualLevelId(h.object, p);
+        if (slabOcc && slabOcc.levelId !== pLv && slabOcc.distance + 0.025 < h.distance) return false;
+        return true;
       });
       if (blockingHit && blockingHit.distance + 0.18 < best.distance) {
         return null;
@@ -2914,6 +3022,15 @@ export class FactoryScene3D {
 
     // 1. Các tấm sàn phân loại theo từng Tầng & Xưởng (luôn dựng đủ các tầng/xưởng để chuyển cảnh & mờ X-Ray 60 FPS không khựng!)
     const slabs = fac.slabs || [];
+    const slabCutoutParts = (fac.parts || []).filter(p => p && (
+      p.cutsUpperSlab ||
+      p.assetId === 'FAC_FREIGHT_ELEVATOR_01' ||
+      p.shape === 'stairs' ||
+      p.shape === 'stairs_l' ||
+      p.shape === 'elevator' ||
+      p.traits?.elevator ||
+      p.contract?.traits?.elevator
+    ));
     for (const s of slabs) {
       const lvId = s.levelId || 'lv-1';
       const slabMode = this.store.getSlabDisplayState
@@ -2931,7 +3048,7 @@ export class FactoryScene3D {
         s,
         realElev,
         realElev,
-        fac.parts,
+        slabCutoutParts,
         fac.levels || [],
         isSelSlab
       );
@@ -3420,6 +3537,16 @@ export class FactoryScene3D {
     // 5. Toàn bộ Thiết bị / Đồ đạc / Cầu thang / Cửa trên từng Tầng
     this._lineZonesCache = buildLineZonesIndex(fac.floorMarkings || [], fac.parts || []);
     this._stackBadgeMeta = this._buildStackBadgeMeta(fac.parts || []);
+    const chairsByLevel = new Map();
+    for (const cp of fac.parts || []) {
+      if (cp && isChairPart(cp)) {
+        const clv = cp.levelId || 'lv-1';
+        let arr = chairsByLevel.get(clv);
+        if (!arr) { arr = []; chairsByLevel.set(clv, arr); }
+        arr.push(cp);
+      }
+    }
+    this._chairsByLevel = chairsByLevel;
     for (const part of fac.parts) {
       if (!this.store.isLayerVisible(part.layer)) continue;
       const zone = fac.zones?.find?.(z => z.id === part.zoneId);
@@ -3495,11 +3622,16 @@ export class FactoryScene3D {
     const wantVis = Boolean(vis);
     if (entry._batchedSlotsLastVis === wantVis) return;
     entry._batchedSlotsLastVis = wantVis;
+    const delta = wantVis ? 1 : -1;
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       if (!slot?.inst) continue;
       slot.inst.setMatrixAt(slot.index, wantVis ? slot.origMat : this._zeroScaleMat4);
       slot.inst.instanceMatrix.needsUpdate = true;
+      if (typeof slot.inst.userData?._activeSlotCount === 'number') {
+        slot.inst.userData._activeSlotCount = Math.max(0, slot.inst.userData._activeSlotCount + delta);
+        slot.inst.visible = slot.inst.userData._activeSlotCount > 0;
+      }
     }
   }
 
@@ -3699,6 +3831,7 @@ export class FactoryScene3D {
         inst.userData = {
           _isWorkshopStaticBatch: true,
           _canCastShadow: b.cast,
+          _activeSlotCount: count,
           levelId: hostGrp.userData?.levelId || 'lv-1'
         };
         for (let i = 0; i < count; i++) {
@@ -3917,12 +4050,11 @@ export class FactoryScene3D {
         const isSeatedInit = Boolean(part.seated || part.seatPartId || part.assetId === 'OPR_OPERATOR_SEATED_01');
         // Chỉ khởi tạo thêm mô hình Ngồi (OPR_OPERATOR_SEATED_01) khi công nhân có ghế ESD đi kèm, cắt giảm 50% đa giác & RAM nhân sự cho toàn bộ OP đứng!
         const pLv = part.levelId || 'lv-1';
-        const needsSeatedPose = isSeatedInit || Boolean(
-          (this.store?.factory?.parts || []).some(cp =>
-            cp && isChairPart(cp) &&
-            (cp.levelId || 'lv-1') === pLv &&
-            Math.hypot((cp.x || 0) - (part.x || 0), (cp.y || 0) - (part.y || 0)) <= 1650
-          )
+        const lvChairs = this._chairsByLevel
+          ? (this._chairsByLevel.get(pLv) || [])
+          : (this.store?.factory?.parts || []).filter(cp => cp && isChairPart(cp) && (cp.levelId || 'lv-1') === pLv);
+        const needsSeatedPose = isSeatedInit || lvChairs.some(cp =>
+          Math.hypot((cp.x || 0) - (part.x || 0), (cp.y || 0) - (part.y || 0)) <= 1650
         );
         const standingUrl = part.assetId === 'OPR_OPERATOR_SEATED_01' ? './assets/glb/OPR_OPERATOR_01.glb' : cleanUrl;
         const seatedUrl = './assets/glb/OPR_OPERATOR_SEATED_01.glb';
@@ -4300,11 +4432,15 @@ export class FactoryScene3D {
       const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
       this.raycaster.setFromCamera({ x: ndcX, y: ndcY }, this.camera);
+      const slabOcc = this.getOpaqueSlabOccluder(this.raycaster);
       const hits = this.raycaster.intersectObjects(this.pickables, false);
       const validHit = hits.find(h => {
         if (!this._isObjectChainVisible(h.object)) return false;
         const p = this.store?.getPart?.(h.object?.userData?.partId);
-        return p ? (this.store.isPartInteractive ? this.store.isPartInteractive(p) : true) : false;
+        if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) return false;
+        const hitLvId = this.resolveHitVisualLevelId(h.object, p);
+        if (slabOcc && slabOcc.levelId !== hitLvId && slabOcc.distance + 0.025 < h.distance) return false;
+        return true;
       });
       if (validHit) {
         const pid = validHit.object.userData.partId;
@@ -4320,6 +4456,90 @@ export class FactoryScene3D {
         }
       }
     });
+  }
+
+  /**
+   * Xác định tầng hiển thị thực tế của 1 Mesh được tia raycast bắn trúng
+   * (ưu tiên cổng thang máy tầng trên `portalLevelId` hoặc tầng reparent động `_lastLevelId` khi xe/OP đang đi thang máy).
+   */
+  resolveHitVisualLevelId(obj, part = null) {
+    let cur = obj;
+    while (cur && cur !== this.rootGroup) {
+      if (cur.userData?.portalLevelId) return cur.userData.portalLevelId;
+      if (cur.userData?.levelId) return cur.userData.levelId;
+      cur = cur.parent;
+    }
+    const pid = part?.id || obj?.userData?.partId || null;
+    if (pid && this.partGroups?.has(pid)) {
+      const ent = this.partGroups.get(pid);
+      if (ent?._lastLevelId) return ent._lastLevelId;
+    }
+    return part?.levelId || 'lv-1';
+  }
+
+  /**
+   * Tìm tấm sàn đặc ('full', không phải X-Ray 'ghost') gần camera nhất chắn tia raycast hiện tại.
+   * Ngăn chặn triệt để hiện tượng click / kéo chọn / bắt tay nắm xuyên qua sàn bê tông tầng trên xuống tầng dưới,
+   * đồng thời vẫn cho phép click xuyên sàn khi người dùng chủ động bật Làm mờ X-Ray ('ghost')!
+   */
+  getOpaqueSlabOccluder(raycaster = this.raycaster) {
+    if (!raycaster || !this.slabPickables?.length || !this.store) return null;
+    const slabHits = raycaster.intersectObjects(this.slabPickables, false);
+    if (!slabHits.length) return null;
+    const slabs = this.store.factory?.slabs || [];
+    for (let i = 0; i < slabHits.length; i++) {
+      const sh = slabHits[i];
+      if (!this._isObjectChainVisible(sh.object)) continue;
+      const sid = sh.object?.userData?.slabId;
+      const s = sid ? slabs.find(x => x.id === sid) : null;
+      const lvId = s?.levelId || this.resolveHitVisualLevelId(sh.object, null);
+      const disp = s && this.store.getSlabDisplayState
+        ? this.store.getSlabDisplayState(s)
+        : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+      if (disp !== 'full') continue;
+      const lvSt = this._spatialLvState?.get(lvId);
+      if (lvSt && lvSt.curOp < 0.82) continue;
+      return { distance: sh.distance, levelId: lvId, slabId: sid || null };
+    }
+    return null;
+  }
+
+  isObjectOccludedByOpaqueSlab(hitObj, hitDistance, hitLevelId = null, raycaster = this.raycaster) {
+    const occ = this.getOpaqueSlabOccluder(raycaster);
+    if (!occ) return false;
+    const lvId = hitLevelId || this.resolveHitVisualLevelId(hitObj, null);
+    return occ.levelId !== lvId && (occ.distance + 0.025 < hitDistance);
+  }
+
+  isWorldPointOccludedByOpaqueSlab(worldPtM, targetLevelId = 'lv-1') {
+    if (!this.THREE || !this.camera || !this.slabPickables?.length || !worldPtM) return false;
+    if (!this._occProbeRay) {
+      this._occProbeRay = new this.THREE.Raycaster();
+      this._occProbeDir = new this.THREE.Vector3();
+    }
+    const camPos = this.camera.position;
+    if (this.camera.isOrthographicCamera) {
+      this.camera.getWorldDirection(this._occProbeDir);
+      const backOrigin = new this.THREE.Vector3(
+        worldPtM.x - this._occProbeDir.x * 250,
+        worldPtM.y - this._occProbeDir.y * 250,
+        worldPtM.z - this._occProbeDir.z * 250
+      );
+      this._occProbeRay.set(backOrigin, this._occProbeDir);
+      this._occProbeRay.near = 0;
+      this._occProbeRay.far = 250;
+      const occ = this.getOpaqueSlabOccluder(this._occProbeRay);
+      return Boolean(occ && occ.levelId !== targetLevelId && occ.distance + 0.025 < 250);
+    }
+    this._occProbeDir.set(worldPtM.x - camPos.x, worldPtM.y - camPos.y, worldPtM.z - camPos.z);
+    const dist = this._occProbeDir.length();
+    if (dist <= 1e-4) return false;
+    this._occProbeDir.multiplyScalar(1 / dist);
+    this._occProbeRay.set(camPos, this._occProbeDir);
+    this._occProbeRay.near = 0;
+    this._occProbeRay.far = dist;
+    const occ = this.getOpaqueSlabOccluder(this._occProbeRay);
+    return Boolean(occ && occ.levelId !== targetLevelId && occ.distance + 0.025 < dist);
   }
 
   _attachConveyorEndHandles(THREE, g, part, L, H) {
@@ -4349,25 +4569,47 @@ export class FactoryScene3D {
   }
 
   pickConvEndHandleAt(clientX, clientY) {
-    if (this.mode !== 'three' || !this.camera || !this.convEndHandlePickables?.length) return null;
+    if (this.mode !== 'three' || !this.camera || !this.convEndHandlePickables?.length || this.store?.floorPickerOpen) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera({ x: ndcX, y: ndcY }, this.camera);
+    const slabOcc = this.getOpaqueSlabOccluder(this.raycaster);
     const hits = this.raycaster.intersectObjects(this.convEndHandlePickables, false);
-    if (!hits.length) return null;
-    return hits[0].object?.userData?.convEndHandle || null;
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      if (!this._isObjectChainVisible(h.object)) continue;
+      const ch = h.object?.userData?.convEndHandle;
+      if (!ch?.partId) continue;
+      const p = this.store?.getPart?.(ch.partId);
+      if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) continue;
+      const pLv = this.resolveHitVisualLevelId(h.object, p);
+      if (slabOcc && slabOcc.levelId !== pLv && slabOcc.distance + 0.025 < h.distance) continue;
+      return ch;
+    }
+    return null;
   }
 
   pickRailDeviceAt(clientX, clientY) {
-    if (this.mode !== 'three' || !this.camera || !this.railDevicePickables?.length) return null;
+    if (this.mode !== 'three' || !this.camera || !this.railDevicePickables?.length || this.store?.floorPickerOpen) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera({ x: ndcX, y: ndcY }, this.camera);
-    const hits = this.raycaster.intersectObjects(this.railDevicePickables, false);
+    const slabOcc = this.getOpaqueSlabOccluder(this.raycaster);
+    const rawHits = this.raycaster.intersectObjects(this.railDevicePickables, false);
+    const hits = rawHits.filter(h => {
+      if (!this._isObjectChainVisible(h.object)) return false;
+      const rd = h.object?.userData?.railDevice;
+      if (!rd?.partId) return false;
+      const p = this.store?.getPart?.(rd.partId);
+      if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) return false;
+      const pLv = this.resolveHitVisualLevelId(h.object, p);
+      if (slabOcc && slabOcc.levelId !== pLv && slabOcc.distance + 0.025 < h.distance) return false;
+      return true;
+    });
     if (hits.length) {
       // Ưu tiên món nằm trên băng tải đang chọn nếu khoảng cách tia gần tương đương nhau
       const selHit = hits.find(h =>
@@ -4377,22 +4619,26 @@ export class FactoryScene3D {
       return (selHit || hits[0]).object?.userData?.railDevice || null;
     }
 
-    // Dự phòng hít màn hình (<= 18px) tới tâm các hitbox rail_dev_hit_* giúp kéo trượt mượt ngay cả khi zoom toàn cảnh xưởng!
+    // Dự phòng hít màn hình (<= 18px) tới tâm các hitbox rail_dev_hit_* (chỉ xét thiết bị đang hiển thị, tương tác được và không bị sàn tầng trên che khuất!)
     const THREE = this.THREE;
     if (!THREE) return null;
     const seen = new Set();
     let bestDev = null;
     let bestScore = Infinity;
     const wPos = new THREE.Vector3();
+    const worldPt = new THREE.Vector3();
     for (const obj of this.railDevicePickables) {
       const rd = obj.userData?.railDevice;
-      if (!rd) continue;
+      if (!rd?.partId) continue;
       if (!obj.name?.startsWith('rail_dev_hit_')) continue;
+      if (!this._isObjectChainVisible(obj)) continue;
+      const hostPart = this.store?.getPart?.(rd.partId);
+      if (!hostPart || (this.store.isPartInteractive && !this.store.isPartInteractive(hostPart))) continue;
       const key = `${rd.partId}:${rd.deviceId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      obj.getWorldPosition(wPos);
-      wPos.project(this.camera);
+      obj.getWorldPosition(worldPt);
+      wPos.copy(worldPt).project(this.camera);
       if (wPos.z > 1 || wPos.z < -1) continue;
       const sx = rect.left + (wPos.x * 0.5 + 0.5) * rect.width;
       const sy = rect.top + (-wPos.y * 0.5 + 0.5) * rect.height;
@@ -4400,6 +4646,12 @@ export class FactoryScene3D {
       const isSelHost = this.store.selectedIds?.has(rd.partId);
       const maxR = isSelHost ? 20 : 14;
       if (pxDist <= maxR) {
+        const hostLv = this.resolveHitVisualLevelId(obj, hostPart);
+        if (slabOcc && slabOcc.levelId !== hostLv) {
+          const dToCam = this.camera.position.distanceTo(worldPt);
+          if (slabOcc.distance + 0.025 < dToCam) continue;
+        }
+        if (this.isWorldPointOccludedByOpaqueSlab(worldPt, hostLv)) continue;
         const score = pxDist - (isSelHost ? 4 : 0);
         if (score < bestScore) {
           bestScore = score;
@@ -4561,22 +4813,29 @@ export class FactoryScene3D {
     if (isUnder === this._bottomViewActive) return;
     this._bottomViewActive = isUnder;
     for (const mesh of this.slabPickables) {
-      const mat = mesh?.material;
-      if (!mat) continue;
-      const mats = Array.isArray(mat) ? mat : [mat];
-      for (const m of mats) {
-        if (isUnder) {
-          if (m.userData._origOpacity === undefined) {
-            m.userData._origOpacity = m.opacity ?? 1;
-            m.userData._origTransparent = Boolean(m.transparent);
-          }
-          m.transparent = true;
-          m.opacity = 0.24;
-          m.needsUpdate = true;
-        } else if (m.userData._origOpacity !== undefined) {
-          m.opacity = m.userData._origOpacity;
-          m.transparent = m.userData._origTransparent;
-          m.needsUpdate = true;
+      if (!mesh?.material) continue;
+      if (isUnder) {
+        if (!mesh.userData._undersideOrigMat) {
+          const orig = mesh.material;
+          mesh.userData._undersideOrigMat = orig;
+          const mkUnder = (m) => {
+            if (!m?.clone) return m;
+            const c = m.clone();
+            c.userData = { ...(m.userData || {}), _sharedCached: false };
+            c.transparent = true;
+            c.opacity = Math.min(m.opacity ?? 1, 0.24);
+            c.needsUpdate = true;
+            return c;
+          };
+          mesh.material = Array.isArray(orig) ? orig.map(mkUnder) : mkUnder(orig);
+        }
+      } else if (mesh.userData._undersideOrigMat) {
+        const cur = mesh.material;
+        mesh.material = mesh.userData._undersideOrigMat;
+        delete mesh.userData._undersideOrigMat;
+        const curList = Array.isArray(cur) ? cur : [cur];
+        for (const cm of curList) {
+          if (cm && !cm.userData?._sharedCached) cm.dispose?.();
         }
       }
     }
@@ -5583,7 +5842,7 @@ export class FactoryScene3D {
 
     for (const [partId, entry] of this.partGroups.entries()) {
       const grp = entry?.group || entry;
-      const part = entry?.part || (this.store.factory.parts || []).find(p => p.id === partId);
+      const part = entry?.part || (this.store?.getPart ? this.store.getPart(partId) : (this.store.factory.parts || []).find(p => p.id === partId));
       if (!part || !grp) continue;
       const isVeh = part.shape === 'forklift' || String(part.assetId || '').startsWith('VEH_');
       const partLine = lineIdx?.resolvePartLine?.(part)?.lineKey?.toUpperCase() || '';
@@ -6846,6 +7105,18 @@ export class FactoryScene3D {
     }
 
     this.syncPartGroupsSpatialVisibility();
+
+    if (this._elevShaftExtensions?.length) {
+      const allowShaftExt = !this.store.floorPickerOpen && prog < 0.03;
+      for (let i = 0; i < this._elevShaftExtensions.length; i++) {
+        const ext = this._elevShaftExtensions[i];
+        if (!ext) continue;
+        const lowLv = ext.userData?.lowerLevelId || 'lv-1';
+        const lowSt = this._spatialLvState?.get(lowLv);
+        const lowShown = lowSt ? (lowSt.curOp > 0.05) : (this.store.isLevelShown ? this.store.isLevelShown(lowLv) : true);
+        ext.visible = allowShaftExt && lowShown;
+      }
+    }
 
     // Lưới tọa độ tầng đang chọn bám đúng theo cao độ lò xo của tầng đó
     if (this.activeFloorGuideGroup && this.activeFloorGuideGroup.visible) {

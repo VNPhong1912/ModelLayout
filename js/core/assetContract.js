@@ -181,6 +181,28 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
   const linesByKey = new Map();
   let unnamedSeq = 0;
 
+  // Phát hiện trường hợp hai tầng khác nhau dùng trùng mã vạch chuyền sản xuất (VD: Tầng 2 và Tầng 3 cùng có vạch 'SMT-01'):
+  // chỉ gắn hậu tố '@<levelId>' cho các mã bị trùng xuyên tầng, giữ nguyên 100% mã chuẩn khi mỗi chuyền nằm gọn trên một tầng.
+  const prodLevelsByRawKey = new Map();
+  for (const fm of floorMarkings || []) {
+    if (!fm || KEEPOUT_MARKING_TYPES.has(fm.markingType)) continue;
+    const mType = fm.markingType || 'yellow_zone';
+    if (!PROD_ZONE_MARKING_TYPES.has(mType)) continue;
+    const preTag = parseLineZoneTag(fm.label);
+    if (!preTag) continue;
+    const lvId = fm.levelId || 'lv-1';
+    let lvSet = prodLevelsByRawKey.get(preTag.lineKey);
+    if (!lvSet) {
+      lvSet = new Set();
+      prodLevelsByRawKey.set(preTag.lineKey, lvSet);
+    }
+    lvSet.add(lvId);
+  }
+  const multiFloorProdKeys = new Set();
+  for (const [rk, lvSet] of prodLevelsByRawKey.entries()) {
+    if (lvSet.size > 1) multiFloorProdKeys.add(rk);
+  }
+
   for (const fm of floorMarkings || []) {
     if (!fm || KEEPOUT_MARKING_TYPES.has(fm.markingType)) continue;
     const mType = fm.markingType || 'yellow_zone';
@@ -202,12 +224,16 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
     }
 
     const lvId = fm.levelId || 'lv-1';
+    const needFloorQualify = !isAutoUnnamed && multiFloorProdKeys.has(tag.lineKey);
+    const effLineKey = needFloorQualify ? normalizeLabelKey(`${tag.lineKey}@${lvId}`) : tag.lineKey;
+    const effLineCode = needFloorQualify ? `${tag.lineCode}@${lvId.toUpperCase()}` : tag.lineCode;
     const fmUph = Math.max(0, Math.round(Number(fm.targetUph) || 0));
-    let entry = linesByKey.get(tag.lineKey);
+    let entry = linesByKey.get(effLineKey);
     if (!entry) {
       entry = {
-        lineKey: tag.lineKey,
-        lineCode: tag.lineCode,
+        lineKey: effLineKey,
+        lineCode: effLineCode,
+        baseLineCode: tag.lineCode,
         isAutoUnnamed,
         targetUph: fmUph,
         taktSec: computeTaktSecFromUph(fmUph),
@@ -217,7 +243,7 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
         hasOperators: false,
         hasProductionParts: false
       };
-      linesByKey.set(tag.lineKey, entry);
+      linesByKey.set(effLineKey, entry);
     } else if (fmUph > 0 && !entry.targetUph) {
       entry.targetUph = fmUph;
       entry.taktSec = computeTaktSecFromUph(fmUph);
@@ -232,9 +258,9 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
       id: fm.id,
       levelId: lvId,
       markingType: mType,
-      label: fm.label || tag.lineCode,
-      lineKey: tag.lineKey,
-      lineCode: tag.lineCode,
+      label: fm.label || effLineCode,
+      lineKey: effLineKey,
+      lineCode: effLineCode,
       segmentNote: tag.segmentNote,
       isAutoUnnamed,
       targetUph: fmUph || entry.targetUph || 0,
@@ -1090,11 +1116,13 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
     const builtStreams = [];
     if (!multiStream) {
       const only = clusters[0] || null;
+      const singleRectLv = lineEntry?.rectsByLevel?.size === 1 ? [...lineEntry.rectsByLevel.keys()][0] : '';
       const sObj = {
         streamKey: lk,
         lineKey: lk,
         simLineKey: lk === DEFAULT_LINE_KEY ? '' : lk,
         lineCode,
+        levelId: only?.levelId || only?.anchors?.[0]?.levelId || singleRectLv || '',
         streamCode: only?.explicitCode || '',
         normStreamCode: only?.explicitNorm || '',
         label: baseLabel,
@@ -1118,7 +1146,11 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
           autoSeq += 1;
         }
         const normCode = normalizeStreamCode(code);
-        const sKey = `${lk}::${normCode}`;
+        const clLv = cl.levelId || cl.anchors?.[0]?.levelId || '';
+        let sKey = `${lk}::${normCode}`;
+        if (streamByKey.has(sKey) && clLv) {
+          sKey = `${lk}::${normCode}@${normalizeStreamCode(clLv)}`;
+        }
         const label = lk === DEFAULT_LINE_KEY
           ? `${t('stream_prefix')} ${code}`
           : `${baseLabel} · ${code}`;
@@ -1127,7 +1159,7 @@ export function buildInputStreamsIndex(parts = [], floorMarkings = [], existingL
           lineKey: lk,
           simLineKey: lk === DEFAULT_LINE_KEY ? '' : lk,
           lineCode,
-          levelId: cl.levelId || cl.anchors?.[0]?.levelId || '',
+          levelId: clLv,
           streamCode: code,
           normStreamCode: normCode,
           label,

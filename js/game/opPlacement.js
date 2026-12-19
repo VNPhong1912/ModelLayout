@@ -58,14 +58,16 @@ export function nextSequentialOpCode(sourceOp, existingParts = [], floorMarkings
 
   const lineIdx = buildLineZonesIndex(floorMarkings || [], existingParts || []);
   const probe = targetPoint || sourceOp;
+  const targetLvId = probe?.levelId || sourceOp?.levelId || 'lv-1';
   const targetLineKey = probe
-    ? (lineIdx.resolvePointLine(probe.x, probe.y, probe.levelId || 'lv-1', 120)?.lineKey || '')
+    ? (lineIdx.resolvePointLine(probe.x, probe.y, targetLvId, 120)?.lineKey || '')
     : '';
 
   const used = new Set();
   let maxInLine = 0;
   for (const p of existingParts || []) {
     if (!isOpLikePart(p) || !p.stationCode) continue;
+    if (!targetLineKey && (p.levelId || 'lv-1') !== targetLvId) continue;
     const pLk = lineIdx.resolvePartLine(p, 120)?.lineKey || '';
     if (pLk !== targetLineKey) continue;
     const norm = normalizeLabelKey(p.stationCode);
@@ -95,14 +97,16 @@ export function allocateBatchOpCodes(role = 'station', count = 1, existingParts 
   const rolePrefixMap = { input: 'IN', station: 'A', test: 'T', output: 'OUT', packing: 'PK' };
   const pref = rolePrefixMap[role] || 'A';
   const lineIdx = buildLineZonesIndex(floorMarkings || [], existingParts || []);
+  const targetLvId = targetPoint?.levelId || 'lv-1';
   const targetLineKey = targetPoint
-    ? (lineIdx.resolvePointLine(targetPoint.x, targetPoint.y, targetPoint.levelId || 'lv-1', 120)?.lineKey || '')
+    ? (lineIdx.resolvePointLine(targetPoint.x, targetPoint.y, targetLvId, 120)?.lineKey || '')
     : '';
 
   const used = new Set();
   let maxNum = 0;
   for (const p of existingParts || []) {
     if (!isOpLikePart(p) || !p.stationCode) continue;
+    if (!targetLineKey && (p.levelId || 'lv-1') !== targetLvId) continue;
     const pLk = lineIdx.resolvePartLine(p, 120)?.lineKey || '';
     if (pLk !== targetLineKey) continue;
     used.add(normalizeLabelKey(p.stationCode));
@@ -127,9 +131,12 @@ export function allocateBatchOpCodes(role = 'station', count = 1, existingParts 
 /**
  * Tìm băng tải gần nhất với 1 điểm (x, y) và gom toàn bộ các đoạn băng tải thẳng nối tiếp thẳng hàng.
  */
-function findConveyorChainNearPoint(pt, existingParts = [], maxLateralDistMm = 1750) {
+function findConveyorChainNearPoint(pt, existingParts = [], maxLateralDistMm = 1750, opts = null) {
   const lvId = pt.levelId || 'lv-1';
-  const conveyors = (existingParts || []).filter(p => isFlowConveyorForOp(p) && (p.levelId || 'lv-1') === lvId);
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
+  const conveyors = (existingParts || []).filter(
+    p => isFlowConveyorForOp(p) && (p.levelId || 'lv-1') === lvId && (!isVis || isVis(p))
+  );
   if (!conveyors.length) return null;
 
   let best = null;
@@ -223,11 +230,13 @@ function findConveyorChainNearPoint(pt, existingParts = [], maxLateralDistMm = 1
   };
 }
 
-function isSpotOccupiedForOp(x, y, levelId, existingParts = [], ignoreIds = new Set()) {
+function isSpotOccupiedForOp(x, y, levelId, existingParts = [], ignoreIds = new Set(), opts = null) {
   const lvId = levelId || 'lv-1';
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
   for (const p of existingParts || []) {
     if (!p || ignoreIds.has(p.id) || p.lineId === 'line-struct') continue;
     if ((p.levelId || 'lv-1') !== lvId) continue;
+    if (isVis && !isVis(p)) continue;
     if ((p.z || 0) > 120) continue; // Vật đặt trên mặt bàn / tầng trên không chặn vị trí đứng sàn
     if (isOpLikePart(p)) {
       if (Math.hypot(p.x - x, p.y - y) < 580) return true;
@@ -252,7 +261,7 @@ function isSpotOccupiedForOp(x, y, levelId, existingParts = [], ignoreIds = new 
 export function computeSmartDuplicateOpPose(sourceOp, existingParts = [], opts = {}) {
   const lvId = sourceOp.levelId || 'lv-1';
   const stepMm = Math.max(700, Math.round(opts.stepMm || ((sourceOp.l || 560) + 340)));
-  const chain = findConveyorChainNearPoint(sourceOp, existingParts, 1800);
+  const chain = findConveyorChainNearPoint(sourceOp, existingParts, 1800, opts);
 
   if (chain) {
     const standLocalZ = Math.abs(chain.lz) >= chain.halfW + 180
@@ -268,7 +277,7 @@ export function computeSmartDuplicateOpPose(sourceOp, existingParts = [], opts =
       const wp = partLocalToWorld2D(chain.anchor, candLocalX, standLocalZ);
       const rx = Math.round(wp.x);
       const ry = Math.round(wp.y);
-      if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts)) {
+      if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts, new Set(), opts)) {
         return {
           x: rx,
           y: ry,
@@ -288,7 +297,7 @@ export function computeSmartDuplicateOpPose(sourceOp, existingParts = [], opts =
       const wp = partLocalToWorld2D(chain.anchor, candLocalX, standLocalZ);
       const rx = Math.round(wp.x);
       const ry = Math.round(wp.y);
-      if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts)) {
+      if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts, new Set(), opts)) {
         return {
           x: rx,
           y: ry,
@@ -304,7 +313,7 @@ export function computeSmartDuplicateOpPose(sourceOp, existingParts = [], opts =
     const oppLocalZ = -Math.sign(standLocalZ || 1) * Math.max(Math.abs(standLocalZ), chain.halfW + 320);
     const oppRot = normAngleDeg(chain.facingRotDeg + 180);
     const wpOpp = partLocalToWorld2D(chain.anchor, chain.lx, oppLocalZ);
-    if (!isSpotOccupiedForOp(Math.round(wpOpp.x), Math.round(wpOpp.y), lvId, existingParts)) {
+    if (!isSpotOccupiedForOp(Math.round(wpOpp.x), Math.round(wpOpp.y), lvId, existingParts, new Set(), opts)) {
       return {
         x: Math.round(wpOpp.x),
         y: Math.round(wpOpp.y),
@@ -329,7 +338,7 @@ export function computeSmartDuplicateOpPose(sourceOp, existingParts = [], opts =
   for (const d of dirs) {
     const rx = Math.round(sourceOp.x + d.x * stepMm);
     const ry = Math.round(sourceOp.y + d.y * stepMm);
-    if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts)) {
+    if (!isSpotOccupiedForOp(rx, ry, lvId, existingParts, new Set(), opts)) {
       return {
         x: rx,
         y: ry,
@@ -356,7 +365,7 @@ export function computeBatchOpPlacements(startWorldMm, count = 4, stepMm = 0, ex
   const ghostRotDeg = normAngleDeg(opts.ghostRotDeg || 0);
   const manualStep = Math.max(0, Math.round(Number(stepMm) || 0));
 
-  const chain = findConveyorChainNearPoint({ x: startWorldMm.x, y: startWorldMm.y, levelId: lvId }, existingParts, 1850);
+  const chain = findConveyorChainNearPoint({ x: startWorldMm.x, y: startWorldMm.y, levelId: lvId }, existingParts, 1850, opts);
   const rawPositions = [];
   let spacingUsedMm = manualStep || 900;
   let conveyorId = null;
@@ -424,7 +433,7 @@ export function computeBatchOpPlacements(startWorldMm, count = 4, stepMm = 0, ex
 
   const placements = rawPositions.map((pos, idx) => {
     const code = codes[idx];
-    const blocked = isSpotOccupiedForOp(pos.x, pos.y, lvId, existingParts);
+    const blocked = isSpotOccupiedForOp(pos.x, pos.y, lvId, existingParts, new Set(), opts);
     return {
       x: pos.x,
       y: pos.y,

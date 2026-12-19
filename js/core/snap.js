@@ -44,6 +44,44 @@ export function isConveyorLikePart(part) {
   );
 }
 
+export function isReturnOrCrossConveyorPart(part) {
+  if (!part) return false;
+  const aid = String(part.assetId || '');
+  const mid = String(part.moduleId || '');
+  return Boolean(
+    aid === 'CNV_JIG_RETURN_01' ||
+    aid === 'CNV_JIG_RETURN_HORIZ_01' ||
+    aid === 'CNV_JIG_XFER_CROSS_01' ||
+    mid === 'jig_return_horiz_conveyor' ||
+    mid === 'jig_xfer_cross_conveyor' ||
+    part.traits?.is_return_conveyor ||
+    part.contract?.traits?.is_return_conveyor
+  );
+}
+
+export function getConveyorSideOverhangMm(part, side = 'any') {
+  if (!part) return 0;
+  const acc = normalizeAccessories(part?.accessories, false);
+  const calcSide = (s) => {
+    const troughOn = Boolean(
+      acc.trough?.[s] ||
+      (acc.trough?.on && (!acc.trough.side || acc.trough.side === 'both' || acc.trough.side === s))
+    );
+    const shelfOn = Boolean(
+      acc.shelf?.[s] ||
+      (acc.shelf?.on && (!acc.shelf.side || acc.shelf.side === 'both' || acc.shelf.side === s))
+    );
+    const troughW = troughOn ? Math.min(250, Math.max(60, Number(acc.trough?.width) || 100)) : 0;
+    const shelfW = shelfOn ? Math.min(600, Math.max(150, Number(acc.shelf?.width) || 300)) : 0;
+    let extra = 0;
+    if (troughW > 0) extra += 35 + troughW;
+    if (shelfW > 0) extra += (troughW > 0 ? 12 : 35) + shelfW;
+    return extra;
+  };
+  if (side === 'left' || side === 'right') return calcSide(side);
+  return Math.max(calcSide('left'), calcSide('right'));
+}
+
 /**
  * Tính vị trí thế giới (mm) và hướng pháp tuyến của toàn bộ snap_ports trên Part
  * Đọc chuẩn SI từ Asset Contract JSON (và giữ tương thích ngược 2 cổng mặc định cho cad.html)
@@ -101,22 +139,29 @@ function portsCanMate(a, b) {
  * - Nối góc vuông 90° (perp90 / perp90_side): khi 2 băng tải đặt vuông góc (~90°),
  *   đầu ra băng A áp sát mép sườn băng B (khớp chữ L hoặc chữ T không chồng lấn khung!)
  */
-export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new Set(), snapRadiusMm = 600) {
+export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new Set(), snapRadiusMm = 600, opts = null) {
+  if (snapRadiusMm && typeof snapRadiusMm === 'object') {
+    opts = snapRadiusMm;
+    snapRadiusMm = Number(opts.snapRadiusMm) || 600;
+  }
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
   const myPorts = getPartWorldPorts(candidatePart);
   if (!myPorts.length) return null;
 
   const candIsConv = isConveyorLikePart(candidatePart);
+  const candIsHorizJig = isReturnOrCrossConveyorPart(candidatePart);
   const candRot = normalizeDeg(candidatePart.rotDeg || 0);
 
   let best = null;
   let bestDist = snapRadiusMm;
 
   for (const other of allParts) {
-    if (other.id === candidatePart.id || excludeIds.has(other.id)) continue;
+    if (!other || other.id === candidatePart.id || excludeIds.has(other.id)) continue;
     if ((other.levelId || 'lv-1') !== (candidatePart.levelId || 'lv-1')) continue;
+    if (isVis && !isVis(other)) continue;
 
     const roughDist = Math.hypot(other.x - candidatePart.x, other.y - candidatePart.y);
-    if (roughDist > (other.l + other.w + candidatePart.l + candidatePart.w) * 0.65 + snapRadiusMm + 500) continue;
+    if (roughDist > (other.l + other.w + candidatePart.l + candidatePart.w) * 0.65 + snapRadiusMm + 1200) continue;
 
     const targetPorts = getPartWorldPorts(other);
     if (!targetPorts.length) continue;
@@ -244,9 +289,11 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
           const localAlong = dx * cosO + dy * sinO;
           const localSide = -dx * sinO + dy * cosO;
 
-          if (Math.abs(localAlong) > halfLO - 60) continue;
+          if (Math.abs(localAlong) > (candIsHorizJig ? halfLO + 120 : halfLO - 60)) continue;
           const sideSign = localSide >= 0 ? 1 : -1;
-          const distToRail = Math.abs(Math.abs(localSide) - halfWO);
+          const sideKey = sideSign > 0 ? 'right' : 'left';
+          const effectiveHalfWO = halfWO + getConveyorSideOverhangMm(other, sideKey);
+          const distToRail = Math.abs(Math.abs(localSide) - effectiveHalfWO);
           if (distToRail >= snapRadiusMm) continue;
 
           // Đảm bảo mặt cổng của mp (out hoặc in) quay vuông góc áp sát vào sườn băng other
@@ -260,8 +307,8 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
           if (distToRail < bestDist) {
             bestDist = distToRail;
             const snappedAlong = snapToGrid(localAlong, 100);
-            const targetMpX = other.x + snappedAlong * cosO - (sideSign * halfWO) * sinO;
-            const targetMpY = other.y + snappedAlong * sinO + (sideSign * halfWO) * cosO;
+            const targetMpX = other.x + snappedAlong * cosO - (sideSign * effectiveHalfWO) * sinO;
+            const targetMpY = other.y + snappedAlong * sinO + (sideSign * effectiveHalfWO) * cosO;
             const ox = (mp.localX * cosC - mp.localZ * sinC) * 1000;
             const oy = (mp.localX * sinC + mp.localZ * cosC) * 1000;
 
@@ -292,7 +339,7 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
  * - Rãnh hộp nhỏ dọc băng tải (~10cm, cao độ H - 12mm)
  * - Đỉnh Pallet / Thùng liệu / Kệ (cao độ z + h)
  */
-export function getPartSupportSurfaces(part) {
+export function getPartSupportSurfaces(part, candidatePart = null) {
   if (!part) return [];
   const surfaces = [];
   const baseZ = part.z || 0;
@@ -301,7 +348,7 @@ export function getPartSupportSurfaces(part) {
 
   // 1. Băng tải thẳng: Thái bản / Rãnh 10cm dọc 2 bên + Tầng trên cho Băng tải nằm trên băng tải chính!
   if (isConfigurableConv) {
-    const isRet = aid === 'CNV_JIG_RETURN_01' || Boolean(part.traits?.is_return_conveyor);
+    const isRet = isReturnOrCrossConveyorPart(part);
     const acc = normalizeAccessories(part.accessories, isRet);
     const d = computeConveyorDims(part);
     const xa = -d.halfSpan + 10;
@@ -353,7 +400,8 @@ export function getPartSupportSurfaces(part) {
     // - Trên (+11cm): z=800, h=110 -> mặt băng 0.91m (chuyển liệu / cầu ngang sang chuyền đối diện!)
     // - Dưới (-11cm): z=580, h=110 -> mặt băng 0.69m (treo sát dưới gầm mặt băng chính 11cm!)
     const isAuxSelf = part.deckPos === 'upper' || part.deckPos === 'lower' || Boolean(part.upperDeck);
-    if (!isAuxSelf && baseZ < 400 && (part.h || 800) >= 600 && !isRet) {
+    const candIsRet = candidatePart ? isReturnOrCrossConveyorPart(candidatePart) : false;
+    if (!isAuxSelf && baseZ < 400 && (part.h || 800) >= 600 && !isRet && !candIsRet) {
       const mainTopZ = Math.round(baseZ + (part.h || 800));
       surfaces.push({
         kind: 'aux_conveyor_deck',
@@ -1010,8 +1058,13 @@ function _projectPartAlongAxis(p, originX, originY, ux, uy) {
  * Tự động hít từ tính (trong bán kính snapRadiusMm) vào đúng mép đầu/cuối của bất kỳ
  * băng tải, lò hàn, máy inline hay Lifter nào nằm phía trên, dưới hoặc song song gần đó!
  */
-export function findConveyorEndSnap(convPart, endSign, rawWorldPt, allParts = [], excludeIds = new Set(), snapRadiusMm = 320) {
+export function findConveyorEndSnap(convPart, endSign, rawWorldPt, allParts = [], excludeIds = new Set(), snapRadiusMm = 320, opts = null) {
   if (!convPart || !rawWorldPt) return null;
+  if (snapRadiusMm && typeof snapRadiusMm === 'object') {
+    opts = snapRadiusMm;
+    snapRadiusMm = Number(opts.snapRadiusMm) || 320;
+  }
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
   const rad = degToRad(convPart.rotDeg || 0);
   const ux = Math.cos(rad);
   const uy = Math.sin(rad);
@@ -1027,6 +1080,7 @@ export function findConveyorEndSnap(convPart, endSign, rawWorldPt, allParts = []
   for (const other of allParts) {
     if (!other || other.id === convPart.id || excludeIds.has(other.id)) continue;
     if ((other.levelId || 'lv-1') !== lvId) continue;
+    if (isVis && !isVis(other)) continue;
     if (!_isChainSpanEligible(other)) continue;
 
     const proj = _projectPartAlongAxis(other, convPart.x, convPart.y, ux, uy);
@@ -1207,8 +1261,10 @@ export function computeSelectionSpan(selectedParts = []) {
   const eligible = (selectedParts || []).filter(_isChainSpanEligible);
   if (eligible.length < 1) return null;
 
-  // Chọn trục chủ đạo theo thiết bị dài nhất trong nhóm chọn
+  // Chọn trục chủ đạo theo thiết bị dài nhất trong nhóm chọn, chỉ gộp trong cùng một tầng
   const anchor = [...eligible].sort((a, b) => (b.l || 0) - (a.l || 0))[0];
+  const anchorLvId = anchor.levelId || 'lv-1';
+  const sameLvEligible = eligible.filter(p => (p.levelId || 'lv-1') === anchorLvId);
   const mainRot = normalizeDeg(anchor.rotDeg || 0);
   const rad = degToRad(mainRot);
   const ux = Math.cos(rad);
@@ -1220,7 +1276,7 @@ export function computeSelectionSpan(selectedParts = []) {
   let minV = Infinity, maxV = -Infinity;
   let sumV = 0;
   let maxW = 600;
-  for (const p of eligible) {
+  for (const p of sameLvEligible) {
     const pr = _projectPartAlongAxis(p, anchor.x, anchor.y, ux, uy);
     if (pr.minU < minU) minU = pr.minU;
     if (pr.maxU > maxU) maxU = pr.maxU;
@@ -1232,7 +1288,7 @@ export function computeSelectionSpan(selectedParts = []) {
 
   const lengthMm = Math.max(500, Math.round(maxU - minU));
   const midU = (minU + maxU) * 0.5;
-  const avgV = sumV / eligible.length;
+  const avgV = sumV / sameLvEligible.length;
 
   return {
     x: Math.round(anchor.x + midU * ux + avgV * vx),
@@ -1240,9 +1296,9 @@ export function computeSelectionSpan(selectedParts = []) {
     l: lengthMm,
     w: Math.min(1200, Math.max(400, Math.round(maxW))),
     rotDeg: mainRot,
-    levelId: anchor.levelId || 'lv-1',
+    levelId: anchorLvId,
     zoneId: anchor.zoneId || null,
     lineId: anchor.lineId || null,
-    count: eligible.length
+    count: sameLvEligible.length
   };
 }
