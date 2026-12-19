@@ -880,14 +880,24 @@ export class FactorySimEngine {
       const streamKey = partStream?.streamKey || simLineKey;
       const streamCode = partStream?.streamCode || '';
 
-      const c = getEffectiveContract(part);
+      const isPreHorizJig = isHorizontalReturnConveyor(part) ||
+        (String(part.assetId || '') === 'CNV_JIG_RETURN_01' && ((part.z || 0) + (part.h || 250)) >= 600);
+      const isCorruptHorizAuxDeck = Boolean(
+        isPreHorizJig &&
+        (part.deckPos === 'upper' || part.deckPos === 'lower' || part.upperDeck) &&
+        (part.h || 800) <= 220
+      );
+      const partForGeo = isCorruptHorizAuxDeck
+        ? { ...part, z: 0, h: 800, deckPos: 'floor', upperDeck: false }
+        : part;
+      const c = getEffectiveContract(partForGeo);
       const traits = c.traits || {};
       const lvElevMm = this._getRealLevelElevMm(part.levelId || 'lv-1');
       const aid = c.asset_id || '';
 
       if (traits.conveyor_path) {
         const wps = traits.conveyor_path.waypoints_m;
-        const worldPts = wps.map(wp => this._toWorldPoint(part, wp, lvElevMm));
+        const worldPts = wps.map(wp => this._toWorldPoint(partForGeo, wp, lvElevMm));
         const { cum, total } = this._computePathLengths(worldPts);
 
         const hasStopper = Boolean(traits.stopper) || aid.startsWith('LGC_STOPPER');
@@ -900,10 +910,11 @@ export class FactorySimEngine {
         const isLoader = aid === 'MCH_LOADER_IN_01' || Boolean(traits.auto_input);
         const isUnloader = aid === 'MCH_UNLOADER_OUT_01';
         const isTunnelOven = aid.includes('REFLOW') || aid.includes('CURING') || aid.includes('FLUX_SPRAY') || aid.includes('WAVE_SOLDER') || part.shape === 'oven';
-        const isHorizontalReturn = isHorizontalReturnConveyor(part, c);
+        const isHorizontalReturn = isHorizontalReturnConveyor(partForGeo, c) ||
+          (aid === 'CNV_JIG_RETURN_01' && ((partForGeo.z || 0) + (partForGeo.h || 250)) >= 600);
         const isCrossTransfer = Boolean(aid === 'CNV_JIG_XFER_CROSS_01' || traits.return_style === 'cross_90');
-        const deckPos = part.deckPos || (part.upperDeck ? 'upper' : 'floor');
-        const isUpperDeck = Boolean(deckPos === 'upper' || deckPos === 'lower' || (part.z || 0) >= 400);
+        const deckPos = isHorizontalReturn ? 'floor' : (part.deckPos || (part.upperDeck ? 'upper' : 'floor'));
+        const isUpperDeck = Boolean(!isHorizontalReturn && (deckPos === 'upper' || deckPos === 'lower' || (part.z || 0) >= 400));
         const isReturnConveyor = Boolean(traits.is_return_conveyor || aid === 'CNV_JIG_RETURN_01' || isHorizontalReturn);
         const isManualPush = isManualPushConveyor(part, c);
         const isSemiAuto = isSemiAutoMachinePart(part, c);
@@ -1244,8 +1255,13 @@ export class FactorySimEngine {
         });
       }
 
-      const wp = getPartWorldPorts(part);
-      if (wp.length) portsByPart.set(part.id, wp);
+      const wp = getPartWorldPorts(partForGeo);
+      if (wp.length) {
+        if (lvElevMm) {
+          for (let pi = 0; pi < wp.length; pi++) wp[pi].z += lvElevMm;
+        }
+        portsByPart.set(part.id, wp);
+      }
     }
 
     // 1b. Xây dựng cây cha-con giữa Pallet / Kệ / Xe đẩy (vật mang cấp cha) và các Thùng / Khay đặt lên trên nó
@@ -1457,7 +1473,15 @@ export class FactorySimEngine {
       }
     }
 
-    const getDeckTier = (part) => part?.deckPos || (part?.upperDeck ? 'upper' : 'floor');
+    const getDeckTier = (part) => (
+      isHorizontalReturnConveyor(part) ||
+      (String(part?.assetId || '') === 'CNV_JIG_RETURN_01' && ((part?.z || 0) + (part?.h || 250)) >= 600)
+    ) ? 'floor' : (part?.deckPos || (part?.upperDeck ? 'upper' : 'floor'));
+    const getNodeTopZMm = (nd, lvElevMm) => {
+      const p = nd.part;
+      const isCorrupt = nd.isHorizontalReturn && (p.deckPos === 'upper' || p.deckPos === 'lower' || p.upperDeck) && (p.h || 800) <= 220;
+      return lvElevMm + (isCorrupt ? 800 : ((p.z || 0) + (p.h || 800)));
+    };
 
     // 2b2. Horizontal Jig Return & Cross-Transfer Pre-Link Hardening (Wave 37):
     // (a) Inherit 5S simLineKey if snapped physically onto a line whose tight 5S box clipped the cross/return center.
@@ -1468,7 +1492,7 @@ export class FactorySimEngine {
         const lvIdH = hNode.part.levelId || 'lv-1';
         const deckH = getDeckTier(hNode.part);
         const lvElevH = this._getRealLevelElevMm(lvIdH);
-        const topZH = lvElevH + (hNode.part.z || 0) + (hNode.part.h || 800);
+        const topZH = getNodeTopZMm(hNode, lvElevH);
         const nearH = queryNearbyLevelNodes(
           lvIdH,
           hNode._aabbMinX - 1.6,
@@ -1487,7 +1511,7 @@ export class FactorySimEngine {
           if ((donor.part.levelId || 'lv-1') !== lvIdH) continue;
           const deckD = getDeckTier(donor.part);
           if ((deckH !== 'floor' || deckD !== 'floor') && deckH !== deckD) continue;
-          const topZD = lvElevH + (donor.part.z || 0) + (donor.part.h || 800);
+          const topZD = getNodeTopZMm(donor, lvElevH);
           if (Math.abs(topZD - topZH) > 240) continue;
           const dp0 = donor.worldPts[0];
           const dp1 = donor.worldPts[donor.worldPts.length - 1];
@@ -1543,13 +1567,14 @@ export class FactorySimEngine {
       return false;
     };
 
-    // (b) Pre-2c auto-orientation of CNV_JIG_XFER_CROSS_01 when placed backwards against a main assembly belt's free exit or free head
+    // (b) Pre-2c auto-orientation of perpendicular CNV_JIG_XFER_CROSS_01 / CNV_JIG_RETURN_HORIZ_01
+    // when placed backwards against a main assembly belt's free exit or free head
     for (const crossNode of this.nodes.values()) {
-      if (!crossNode.isCrossTransfer || crossNode.worldPts.length < 2) continue;
+      if ((!crossNode.isCrossTransfer && !crossNode.isHorizontalReturn) || crossNode.worldPts.length < 2) continue;
       const lvC = crossNode.part.levelId || 'lv-1';
       const deckC = getDeckTier(crossNode.part);
       const lvElevC = this._getRealLevelElevMm(lvC);
-      const topZC = lvElevC + (crossNode.part.z || 0) + (crossNode.part.h || 800);
+      const topZC = getNodeTopZMm(crossNode, lvElevC);
       const pIn = crossNode.worldPts[0];
       const pOut = crossNode.worldPts[crossNode.worldPts.length - 1];
       const cDx = pOut.x - pIn.x;
@@ -1574,7 +1599,7 @@ export class FactorySimEngine {
         if ((mainN.simLineKey || '') !== (crossNode.simLineKey || '')) continue;
         const deckM = getDeckTier(mainN.part);
         if ((deckC !== 'floor' || deckM !== 'floor') && deckC !== deckM) continue;
-        const topZM = lvElevC + (mainN.part.z || 0) + (mainN.part.h || 800);
+        const topZM = getNodeTopZMm(mainN, lvElevC);
         if (Math.abs(topZM - topZC) > 240) continue;
 
         const projIn = this._closestDistOnNodeXZ(mainN, pIn.x, pIn.z, 0.0);
@@ -1583,7 +1608,7 @@ export class FactorySimEngine {
 
         const shelfPadM = this._getConvSideOverhangM(mainN.part) + this._getConvSideOverhangM(crossNode.part);
         const touchM = (mainN.part.w || 600) * 0.0005 + shelfPadM + 0.48;
-        const endZoneM = Math.min(1.35, Math.max(0.55, mainN.lengthM * 0.5));
+        const endZoneM = Math.min(2.2, Math.max(0.65, mainN.lengthM * 0.5));
 
         const inTouches = projIn.perpM <= touchM && projIn.perpM + 0.15 < projOut.perpM;
         const outTouches = projOut.perpM <= touchM && projOut.perpM + 0.15 < projIn.perpM;
@@ -1620,7 +1645,7 @@ export class FactorySimEngine {
       const lvR = retNode.part.levelId || 'lv-1';
       const deckR = getDeckTier(retNode.part);
       const lvElevR = this._getRealLevelElevMm(lvR);
-      const topZR = lvElevR + (retNode.part.z || 0) + (retNode.part.h || 800);
+      const topZR = getNodeTopZMm(retNode, lvElevR);
       const rp0 = retNode.worldPts[0];
       const rp1 = retNode.worldPts[retNode.worldPts.length - 1];
       const rDx = rp1.x - rp0.x;
@@ -1652,7 +1677,7 @@ export class FactorySimEngine {
         if ((cand.simLineKey || '') !== (retNode.simLineKey || '')) continue;
         const deckO = getDeckTier(cand.part);
         if ((deckR !== 'floor' || deckO !== 'floor') && deckR !== deckO) continue;
-        const topZO = lvElevR + (cand.part.z || 0) + (cand.part.h || 800);
+        const topZO = getNodeTopZMm(cand, lvElevR);
         if (Math.abs(topZO - topZR) > 240) continue;
 
         if (cand.isLifter) continue;
@@ -1787,7 +1812,7 @@ export class FactorySimEngine {
             if (!bIsConv) continue;
             if ((nodeB.part.levelId || 'lv-1') !== lvIdA) continue;
             const lvElevB = this._getRealLevelElevMm(nodeB.part.levelId || 'lv-1');
-            const bTopZ = lvElevB + (nodeB.part.z || 0) + (nodeB.part.h || 800);
+            const bTopZ = getNodeTopZMm(nodeB, lvElevB);
             const maxDZ90 = (deckA !== 'floor' || deckB !== 'floor') ? 85 : 240;
             if (Math.abs(bTopZ - outP.z) > maxDZ90) continue;
 
@@ -1815,6 +1840,7 @@ export class FactorySimEngine {
 
             // Arrangement B: Side-T Exit Transfer (perp90_side) onto a perpendicular Horizontal Jig / Cross conveyor
             // snapped flush against nodeA's side rail near nodeA's exit end (outP) and flowing outward!
+            let matchedB = false;
             if (!matchedA && (nodeB.isHorizontalReturn || nodeB.isCrossTransfer) && nodeB.worldPts.length >= 2) {
               const bIn = nodeB.worldPts[0];
               const bOut = nodeB.worldPts[nodeB.worldPts.length - 1];
@@ -1826,7 +1852,7 @@ export class FactorySimEngine {
               if (Math.abs(outP.dirX * bTx + outP.dirY * bTz) <= 0.48) {
                 const projInOnA = this._closestDistOnNodeXZ(nodeA, bIn.x, bIn.z, 0.0);
                 const maxRailGapM = (nodeA.part.w || 600) * 0.0005 + shelfPadM + 0.42;
-                const backTolM = Math.min(1.25, Math.max(0.55, nodeA.lengthM * 0.45));
+                const backTolM = Math.min(2.2, Math.max(0.65, nodeA.lengthM * 0.45));
                 const fwdPastOut = (bIn.x - outWX) * outP.dirX + (bIn.z - outWZ) * outP.dirY;
                 if (
                   projInOnA.perpM <= maxRailGapM &&
@@ -1838,7 +1864,43 @@ export class FactorySimEngine {
                   const awayLen = Math.hypot(awayX, awayZ);
                   const flowsOutward = awayLen <= 0.05 || (bTx * (awayX / awayLen) + bTz * (awayZ / awayLen)) >= 0.50;
                   if (flowsOutward) {
+                    matchedB = true;
                     const scoreM = projInOnA.perpM + Math.max(0, nodeA.lengthM - projInOnA.distAlong) * 0.35;
+                    if (scoreM < bestPerpM) {
+                      bestPerpM = scoreM;
+                      bestId = idB;
+                      bestEntryDistM = 0.02;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Arrangement C: Outer L-Corner / T-Bar Return-to-Head Transfer from a perpendicular Horizontal Jig / Cross conveyor
+            // delivering Jigs back into nodeB's inlet (head) when nodeA's outlet extends past nodeB's centerline!
+            if (!matchedA && !matchedB && (nodeA.isHorizontalReturn || nodeA.isCrossTransfer) && nodeB.worldPts.length >= 2) {
+              const bIn = nodeB.worldPts[0];
+              const bOut = nodeB.worldPts[nodeB.worldPts.length - 1];
+              const bDx = bOut.x - bIn.x;
+              const bDz = bOut.z - bIn.z;
+              const bLen = Math.hypot(bDx, bDz) || 1;
+              const bTx = bDx / bLen;
+              const bTz = bDz / bLen;
+              if (Math.abs(outP.dirX * bTx + outP.dirY * bTz) <= 0.48) {
+                const projBInOnA = this._closestDistOnNodeXZ(nodeA, bIn.x, bIn.z, 0.0);
+                const maxRailGapC = (nodeA.part.w || 600) * 0.0005 + shelfPadM + 0.42;
+                const dOutToBIn = Math.hypot(bIn.x - outWX, bIn.z - outWZ);
+                if (
+                  projBInOnA.perpM <= maxRailGapC &&
+                  projBInOnA.distAlong >= Math.min(0.20, nodeA.lengthM * 0.25) &&
+                  dOutToBIn <= Math.max(0.85, (nodeB.part.w || 600) * 0.0005 + 0.65 + shelfPadM)
+                ) {
+                  const awayX = bIn.x - projBInOnA.px;
+                  const awayZ = bIn.z - projBInOnA.pz;
+                  const awayLen = Math.hypot(awayX, awayZ);
+                  const flowsAwayFromA = awayLen <= 0.05 || (bTx * (awayX / awayLen) + bTz * (awayZ / awayLen)) >= 0.50;
+                  if (flowsAwayFromA) {
+                    const scoreM = projBInOnA.perpM + Math.max(0, nodeA.lengthM - projBInOnA.distAlong) * 0.25;
                     if (scoreM < bestPerpM) {
                       bestPerpM = scoreM;
                       bestId = idB;

@@ -561,6 +561,18 @@ export class FactoryStore {
 
   loadProject(projectObj) {
     this.factory = ensureMultiFloorSchema(projectObj);
+    for (const p of this.factory.parts || []) {
+      const aid = String(p?.assetId || '');
+      const isHorizJig = aid === 'CNV_JIG_RETURN_HORIZ_01' || aid === 'CNV_JIG_XFER_CROSS_01' ||
+        p?.moduleId === 'jig_return_horiz_conveyor' || p?.moduleId === 'jig_xfer_cross_conveyor';
+      if (isHorizJig && (p.deckPos === 'upper' || p.deckPos === 'lower' || p.upperDeck) && (p.h || 800) <= 220) {
+        p.deckPos = 'floor';
+        p.upperDeck = false;
+        p.z = 0;
+        p.h = 800;
+        p.supportPartId = null;
+      }
+    }
     this.syncVehicleRoutingFromScene(false);
     this.syncCrowdRoutingFromScene(false);
     this.selectedIds.clear();
