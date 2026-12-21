@@ -183,7 +183,13 @@ export const ASSET_NAMES_I18N = {
   'st-chute-spiral':    { vi: 'Máng trượt rác xoắn ốc', s_vi: 'Máng xoắn ốc', zh: '工业螺旋垃圾滑道', s_zh: '螺旋滑道', en: 'Spiral Waste Chute', s_en: 'Spiral Chute' },
   'st-chute-hdpe':      { vi: 'Ống xả rác nhựa HDPE xếp lồng', s_vi: 'Ống HDPE vàng', zh: 'HDPE模块化套筒垃圾管', s_zh: 'HDPE管道', en: 'Modular HDPE Waste Chute', s_en: 'HDPE Chute' },
   'st-chute-dual':      { vi: 'Ống xả rác đôi phân loại', s_vi: 'Ống đôi phân loại', zh: '双道分类洁净垃圾滑道', s_zh: '双道分类', en: 'Dual Sorted Waste Chutes', s_en: 'Dual Chutes' },
-  'st-chute-exterior':  { vi: 'Ống xả rác áp ngoài tường', s_vi: 'Ống ngoài tường', zh: '外墙附挂式多层垃圾管', s_zh: '外墙管道', en: 'Exterior Wall Waste Chute', s_en: 'Exterior Chute' }
+  'st-chute-exterior':  { vi: 'Ống xả rác áp ngoài tường', s_vi: 'Ống ngoài tường', zh: '外墙附挂式多层垃圾管', s_zh: '外墙管道', en: 'Exterior Wall Waste Chute', s_en: 'Exterior Chute' },
+  // --- Outdoor Inclined Steel Waste Chutes O1–O4 + Polyline 3D Draw (Wave 47) ---
+  'st-chute-out-round':  { vi: 'O1 · Ống trượt thép tròn ngoài trời', s_vi: 'O1 Ống tròn ngoài', zh: 'O1 · 室外圆形钢滑管', s_zh: 'O1 室外圆管', en: 'O1 · Outdoor Round Steel Chute', s_en: 'O1 Outdoor Round' },
+  'st-chute-out-box':    { vi: 'O2 · Ống hộp thép kín ngoài trời', s_vi: 'O2 Ống hộp ngoài', zh: 'O2 · 室外封闭方箱滑道', s_zh: 'O2 室外方管', en: 'O2 · Outdoor Box Steel Chute', s_en: 'O2 Outdoor Box' },
+  'st-chute-out-canopy': { vi: 'O3 · Máng trượt mái vòm ngoài trời', s_vi: 'O3 Máng mái vòm', zh: 'O3 · 室外拱棚防雨滑槽', s_zh: 'O3 拱棚滑槽', en: 'O3 · Outdoor Canopy Slide Trough', s_en: 'O3 Canopy Slide' },
+  'st-chute-out-facade': { vi: 'O4 · Ống nghiêng áp tường đa tầng', s_vi: 'O4 Áp tường chéo', zh: 'O4 · 外墙贴面多层斜管', s_zh: 'O4 贴墙斜管', en: 'O4 · Facade-Parallel Multi-Floor Chute', s_en: 'O4 Facade Chute' },
+  'st-chute-out-draw':   { vi: 'Vẽ tuyến ống trượt ngoài trời (Nét 3D)', s_vi: 'Vẽ tuyến ống 3D', zh: '绘制室外斜管路径 (3D折线)', s_zh: '绘制3D管道', en: 'Draw Outdoor Chute Path (3D Line)', s_en: 'Draw 3D Chute' }
 };
 
 export const TPL_NAMES_I18N = {
@@ -240,6 +246,11 @@ export const TPL_NAMES_I18N = {
   'st-chute-hdpe':      { vi: 'Ống xả rác nhựa HDPE xếp lồng', s_vi: 'Ống HDPE vàng', zh: 'HDPE模块化套筒垃圾管', s_zh: 'HDPE管道', en: 'Modular HDPE Waste Chute', s_en: 'HDPE Chute' },
   'st-chute-dual':      { vi: 'Ống xả rác đôi phân loại', s_vi: 'Ống đôi phân loại', zh: '双道分类洁净垃圾滑道', s_zh: '双道分类', en: 'Dual Sorted Waste Chutes', s_en: 'Dual Chutes' },
   'st-chute-exterior':  { vi: 'Ống xả rác áp ngoài tường', s_vi: 'Ống ngoài tường', zh: '外墙附挂式多层垃圾管', s_zh: '外墙管道', en: 'Exterior Wall Waste Chute', s_en: 'Exterior Chute' },
+  'st-chute-out-round':  { vi: 'O1 · Ống trượt thép tròn ngoài trời', s_vi: 'O1 Ống tròn ngoài', zh: 'O1 · 室外圆形钢滑管', s_zh: 'O1 室外圆管', en: 'O1 · Outdoor Round Steel Chute', s_en: 'O1 Outdoor Round' },
+  'st-chute-out-box':    { vi: 'O2 · Ống hộp thép kín ngoài trời', s_vi: 'O2 Ống hộp ngoài', zh: 'O2 · 室外封闭方箱滑道', s_zh: 'O2 室外方管', en: 'O2 · Outdoor Box Steel Chute', s_en: 'O2 Outdoor Box' },
+  'st-chute-out-canopy': { vi: 'O3 · Máng trượt mái vòm ngoài trời', s_vi: 'O3 Máng mái vòm', zh: 'O3 · 室外拱棚防雨滑槽', s_zh: 'O3 拱棚滑槽', en: 'O3 · Outdoor Canopy Slide Trough', s_en: 'O3 Canopy Slide' },
+  'st-chute-out-facade': { vi: 'O4 · Ống nghiêng áp tường đa tầng', s_vi: 'O4 Áp tường chéo', zh: 'O4 · 外墙贴面多层斜管', s_zh: 'O4 贴墙斜管', en: 'O4 · Facade-Parallel Multi-Floor Chute', s_en: 'O4 Facade Chute' },
+  'st-chute-out-draw':   { vi: 'Vẽ tuyến ống trượt ngoài trời (Nét 3D)', s_vi: 'Vẽ tuyến ống 3D', zh: '绘制室外斜管路径 (3D折线)', s_zh: '绘制3D管道', en: 'Draw Outdoor Chute Path (3D Line)', s_en: 'Draw 3D Chute' },
   'st-door':            { vi: 'Cửa đi 1 cánh', zh: '单开人行门', en: 'Single Access Door' },
   'st-roller-door':     { vi: 'Cửa cuốn lớn xe nâng', zh: '叉车大型卷帘门', en: 'Forklift Roller Door' },
   'st-window':          { vi: 'Cửa sổ kính', zh: '工业玻璃窗', en: 'Glass Window' }

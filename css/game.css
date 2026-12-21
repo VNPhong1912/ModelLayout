@@ -11149,3 +11149,159 @@ html[data-graphics="eco"] .mode-switch.di-mode .mode-slider-thumb {
     animation: none !important;
   }
 }
+
+/* ==================== WAVE 47: OUTDOOR CHUTE POLYLINE NODE EDITOR & FABRICATION BOM ==================== */
+.chute-acc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid var(--line);
+}
+.chute-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chute-btn-row .op-mini-btn.primary {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.58);
+  color: #38bdf8;
+  font-weight: 700;
+}
+.chute-btn-row .op-mini-btn.on {
+  background: rgba(16, 185, 129, 0.20);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #34d399;
+}
+.chute-sec-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.chute-node-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.chute-node-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.32);
+}
+.chute-node-tag {
+  font-size: 11px;
+  font-weight: 800;
+  color: #06b6d4;
+  min-width: 24px;
+}
+.chute-node-row input {
+  width: 68px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.chute-node-row small {
+  font-size: 10.5px;
+  color: var(--muted);
+  flex: 1;
+}
+.chute-bom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.chute-bom-card.status-ok { border-color: rgba(16, 185, 129, 0.45); }
+.chute-bom-card.status-warn { border-color: rgba(245, 158, 11, 0.52); }
+.chute-bom-card.status-bad { border-color: rgba(239, 68, 68, 0.58); }
+.chute-bom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.chute-status-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.chute-status-pill.ok { background: rgba(16, 185, 129, 0.22); color: #34d399; }
+.chute-status-pill.warn { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
+.chute-status-pill.bad { background: rgba(239, 68, 68, 0.22); color: #f87171; }
+.chute-bom-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  font-size: 11px;
+}
+.chute-bom-grid > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chute-bom-grid small { color: var(--muted); font-size: 10.5px; }
+.chute-bom-grid b { font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+.chute-seg-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chute-seg-pill {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.chute-seg-pill.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+.chute-seg-pill.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+.chute-seg-pill.bad { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+
+[data-theme="cream"] .chute-acc-card {
+  background: rgba(124, 104, 82, 0.06);
+}
+[data-theme="cream"] .chute-node-row {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(124, 104, 82, 0.14);
+}
+[data-theme="cream"] .chute-node-tag {
+  color: #0284c7;
+}
+[data-theme="cream"] .chute-bom-card {
+  background: rgba(255, 253, 249, 0.94);
+}
+[data-theme="cream"] .chute-btn-row .op-mini-btn.primary {
+  background: rgba(15, 118, 110, 0.14);
+  border-color: rgba(15, 118, 110, 0.42);
+  color: #0f766e;
+}
+[data-theme="cream"] .chute-btn-row .op-mini-btn.on,
+[data-theme="cream"] .chute-status-pill.ok,
+[data-theme="cream"] .chute-seg-pill.ok {
+  color: #047857;
+}
+[data-theme="cream"] .chute-status-pill.warn,
+[data-theme="cream"] .chute-seg-pill.warn {
+  color: #b45309;
+}
+[data-theme="cream"] .chute-status-pill.bad,
+[data-theme="cream"] .chute-seg-pill.bad {
+  color: #b91c1c;
+}

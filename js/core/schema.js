@@ -47,10 +47,33 @@ export function sanitizeMoiRef(raw) {
   };
 }
 
+/**
+ * Chuẩn hóa đường dẫn đa tuyến 3D của ống trượt rác (`part.chutePath`, đơn vị mm).
+ * Chỉ giữ mảng có từ 2 nút tọa độ hợp lệ trở lên, sao chép sâu thành `{ dx, dy, dz }`.
+ */
+export function sanitizeChutePath(raw) {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const clean = [];
+  for (const pt of raw) {
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    const hasDx = pt.dx !== undefined && pt.dx !== null && Number.isFinite(Number(pt.dx));
+    const hasDy = pt.dy !== undefined && pt.dy !== null && Number.isFinite(Number(pt.dy));
+    const hasDz = pt.dz !== undefined && pt.dz !== null && Number.isFinite(Number(pt.dz));
+    if (!hasDx && !hasDy && !hasDz) continue;
+    clean.push({
+      dx: Math.round(Number(pt.dx) || 0),
+      dy: Math.round(Number(pt.dy) || 0),
+      dz: Math.max(0, Math.round(Number(pt.dz) || 0))
+    });
+  }
+  return clean.length >= 2 ? clean : null;
+}
+
 export function createPartFromTemplate(tpl, overrides = {}) {
   const id = overrides.id || uid('part');
   const seqNum = overrides.seqNum || Math.floor(10 + Math.random() * 89);
   const cleanMoiRef = sanitizeMoiRef(overrides.moiRef ?? tpl?.moiRef);
+  const cleanChutePath = sanitizeChutePath(overrides.chutePath ?? tpl?.chutePath);
   return {
     id,
     tplId: tpl.tplId || 'custom',
@@ -177,6 +200,13 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     ...((overrides.railingStyle || tpl.railingStyle) ? { railingStyle: overrides.railingStyle || tpl.railingStyle } : {}),
     ...((overrides.partitionStyle || tpl.partitionStyle) ? { partitionStyle: overrides.partitionStyle || tpl.partitionStyle } : {}),
     ...((overrides.chuteStyle || tpl.chuteStyle) ? { chuteStyle: overrides.chuteStyle || tpl.chuteStyle } : {}),
+    ...((overrides.chuteDiameterMm !== undefined || tpl.chuteDiameterMm !== undefined)
+      ? { chuteDiameterMm: Math.max(350, Math.min(1000, Math.round(Number(overrides.chuteDiameterMm ?? tpl.chuteDiameterMm) || 600))) }
+      : {}),
+    ...((overrides.autoSupports !== undefined || tpl.autoSupports !== undefined)
+      ? { autoSupports: (overrides.autoSupports ?? tpl.autoSupports) !== false }
+      : {}),
+    ...(cleanChutePath ? { chutePath: cleanChutePath } : {}),
     ...((overrides.intakeDirDeg !== undefined || tpl.intakeDirDeg !== undefined) ? { intakeDirDeg: Number(overrides.intakeDirDeg ?? tpl.intakeDirDeg) || 0 } : {}),
     ...((overrides.dischargeDirDeg !== undefined || tpl.dischargeDirDeg !== undefined) ? { dischargeDirDeg: Number(overrides.dischargeDirDeg ?? tpl.dischargeDirDeg) || 0 } : {}),
     ...((overrides.hasCatchBin !== undefined || tpl.hasCatchBin !== undefined) ? { hasCatchBin: (overrides.hasCatchBin ?? tpl.hasCatchBin) !== false } : {}),
@@ -306,6 +336,32 @@ export function ensureMultiFloorSchema(project) {
       const cleanMoi = sanitizeMoiRef(p.moiRef);
       if (cleanMoi) p.moiRef = cleanMoi;
       else delete p.moiRef;
+    }
+    if (p.shape === 'trash_chute' || p.chuteStyle !== undefined || p.chutePath !== undefined) {
+      if (typeof p.chuteStyle === 'string') {
+        const cleanStyle = p.chuteStyle.trim();
+        if (cleanStyle) p.chuteStyle = cleanStyle;
+      }
+      if (p.chuteDiameterMm !== undefined) {
+        p.chuteDiameterMm = Math.max(350, Math.min(1000, Math.round(Number(p.chuteDiameterMm) || 600)));
+      }
+      if (p.autoSupports !== undefined) {
+        p.autoSupports = p.autoSupports !== false;
+      }
+      if (p.hasCatchBin !== undefined) {
+        p.hasCatchBin = p.hasCatchBin !== false;
+      }
+      if (p.intakeDirDeg !== undefined) {
+        p.intakeDirDeg = Number(p.intakeDirDeg) || 0;
+      }
+      if (p.dischargeDirDeg !== undefined) {
+        p.dischargeDirDeg = Number(p.dischargeDirDeg) || 0;
+      }
+      if (p.chutePath !== undefined) {
+        const cleanPath = sanitizeChutePath(p.chutePath);
+        if (cleanPath) p.chutePath = cleanPath;
+        else delete p.chutePath;
+      }
     }
     if (p.shape === 'pallet' || p.shape === 'pallet_empty' || p.shape === 'tote') {
       p.stackable = true;

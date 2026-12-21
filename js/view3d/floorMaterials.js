@@ -479,35 +479,59 @@ export class FloorMaterialSystem {
           isElevatorPart(p);
         // Thang máy khoét đúng lòng giếng cabin; Cầu trượt xả rác khoét đúng cổ ống / miệng nạp
         const chuteStyle = isChute ? (p.chuteStyle || 'inclined_tube') : '';
+        const isOutdoorChute = isChute && (
+          chuteStyle === 'outdoor_round' ||
+          chuteStyle === 'outdoor_box' ||
+          chuteStyle === 'outdoor_canopy' ||
+          chuteStyle === 'outdoor_facade'
+        );
+        if (isOutdoorChute && p.cutsUpperSlab !== true) continue;
         const isSlopedChute = isChute && (chuteStyle === 'inclined_tube' || chuteStyle === 'open_u_trough');
-        const chuteLocalOffX = isChute
-          ? (chuteStyle === 'open_u_trough'
+        const hasChutePath = isChute && Array.isArray(p.chutePath) && p.chutePath.length >= 2;
+        const outdoorHalf = isOutdoorChute
+          ? Math.max(420, Math.round((Number(p.chuteDiameterMm) || 600) * 0.72))
+          : 0;
+        let chuteLocalOffX = 0;
+        let chuteLocalOffY = 0;
+        if (isChute) {
+          if (hasChutePath) {
+            chuteLocalOffX = Number(p.chutePath[0]?.dx) || 0;
+            chuteLocalOffY = Number(p.chutePath[0]?.dy) || 0;
+          } else if (isOutdoorChute) {
+            chuteLocalOffX = -(Number(p.l) || 4200) * 0.40;
+          } else {
+            chuteLocalOffX = chuteStyle === 'open_u_trough'
               ? -(Number(p.l) || 3200) * 0.30
               : chuteStyle === 'inclined_tube'
                 ? -(Number(p.l) || 2800) * 0.28
-                : 0)
-          : 0;
+                : 0;
+          }
+        }
         const hl = isElev
           ? Math.max(900, p.l * 0.415)
           : isChute
-            ? (isSlopedChute
-                ? Math.max(440, Math.min(720, p.l * 0.34))
-                : chuteStyle === 'dual_sorted'
-                  ? Math.max(520, Math.min(820, p.l * 0.44))
-                  : chuteStyle === 'spiral_chute'
-                    ? Math.max(680, Math.min(920, p.l * 0.46))
-                    : Math.max(380, Math.min(560, p.l * 0.38)))
+            ? (isOutdoorChute
+                ? outdoorHalf
+                : isSlopedChute
+                  ? Math.max(440, Math.min(720, p.l * 0.34))
+                  : chuteStyle === 'dual_sorted'
+                    ? Math.max(520, Math.min(820, p.l * 0.44))
+                    : chuteStyle === 'spiral_chute'
+                      ? Math.max(680, Math.min(920, p.l * 0.46))
+                      : Math.max(380, Math.min(560, p.l * 0.38)))
             : p.l * 0.5;
         const hw = isElev
           ? Math.max(1000, p.w * 0.445)
           : isChute
-            ? (chuteStyle === 'spiral_chute'
-                ? Math.max(680, Math.min(920, p.w * 0.46))
-                : Math.max(380, Math.min(600, p.w * 0.42)))
+            ? (isOutdoorChute
+                ? outdoorHalf
+                : chuteStyle === 'spiral_chute'
+                  ? Math.max(680, Math.min(920, p.w * 0.46))
+                  : Math.max(380, Math.min(600, p.w * 0.42)))
             : p.w * 0.5;
         const rad0 = degToRad(p.rotDeg || 0);
-        const cxWorld = p.x + chuteLocalOffX * Math.cos(rad0);
-        const cyWorld = p.y + chuteLocalOffX * Math.sin(rad0);
+        const cxWorld = p.x + chuteLocalOffX * Math.cos(rad0) - chuteLocalOffY * Math.sin(rad0);
+        const cyWorld = p.y + chuteLocalOffX * Math.sin(rad0) + chuteLocalOffY * Math.cos(rad0);
         const inX = cxWorld >= slab.x - hl && cxWorld <= slab.x + slab.w + hl;
         const inY = cyWorld >= slab.y - hw && cyWorld <= slab.y + slab.d + hw;
         if (!inX || !inY) continue;

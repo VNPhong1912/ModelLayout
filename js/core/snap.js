@@ -2236,6 +2236,271 @@ export function resolveTrashChuteSpan(part, levels = []) {
 }
 
 /**
+ * Kiểm tra kiểu dáng ống trượt rác thuộc nhóm ống thép ngoài trời (O1–O4).
+ */
+export function isOutdoorChuteStyle(style) {
+  return (
+    style === 'outdoor_round' ||
+    style === 'outdoor_box' ||
+    style === 'outdoor_canopy' ||
+    style === 'outdoor_facade'
+  );
+}
+
+/**
+ * Nội suy tuyến tính cao độ Z (mm) dọc theo chiều dài cung 2D của đa tuyến ống trượt.
+ * Bảo toàn hình dạng khóa tọa độ đầu vào (`dx`/`dy` -> `dz`, `x`/`y` -> `z`).
+ */
+export function interpolateChutePathZ(xyPointsMm = [], topDzMm = 4500, botDzMm = 1020) {
+  if (!Array.isArray(xyPointsMm) || xyPointsMm.length === 0) return [];
+  const topZ = Number.isFinite(Number(topDzMm)) ? Number(topDzMm) : 4500;
+  const botZ = Number.isFinite(Number(botDzMm)) ? Number(botDzMm) : 1020;
+  const n = xyPointsMm.length;
+  const coords = xyPointsMm.map((pt) => {
+    const isObj = Boolean(pt && typeof pt === 'object' && !Array.isArray(pt));
+    const hasDelta = isObj && ('dx' in pt || 'dy' in pt);
+    const hasXY = isObj && ('x' in pt || 'y' in pt);
+    const px = Number(hasDelta ? pt.dx : pt?.x) || 0;
+    const py = Number(hasDelta ? pt.dy : pt?.y) || 0;
+    return { pt: isObj ? pt : null, hasDelta, hasXY, px, py };
+  });
+
+  const cumDist = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    cumDist[i] = cumDist[i - 1] + Math.hypot(coords[i].px - coords[i - 1].px, coords[i].py - coords[i - 1].py);
+  }
+  const totalDist = cumDist[n - 1] || 0;
+
+  return coords.map((c, i) => {
+    const frac = totalDist > 1 ? (cumDist[i] / totalDist) : (i / Math.max(1, n - 1));
+    const zVal = Math.round(topZ + (botZ - topZ) * frac);
+    const out = c.pt ? { ...c.pt } : {};
+    if (c.hasDelta) {
+      out.dx = c.px;
+      out.dy = c.py;
+      out.dz = zVal;
+      if (c.hasXY) out.z = zVal;
+    } else {
+      out.x = c.px;
+      out.y = c.py;
+      out.z = zVal;
+    }
+    return out;
+  });
+}
+
+/**
+ * Tạo tuyến đa điểm 3D mặc định (mm, hệ cục bộ `{ dx, dy, dz }`) cho ống trượt rác theo nhịp tầng và kiểu dáng.
+ */
+export function buildDefaultChutePathMm(part, levels = []) {
+  const { totalSpanMm } = resolveTrashChuteSpan(part, levels);
+  const L = Math.max(1200, Number(part?.l) || 3600);
+  const style = part?.chuteStyle || 'outdoor_round';
+  const botZ = part?.hasCatchBin === false ? 480 : 1020;
+  const topZ = totalSpanMm + 750;
+
+  if (
+    style === 'outdoor_round' ||
+    style === 'outdoor_box' ||
+    style === 'outdoor_canopy' ||
+    style === 'inclined_tube' ||
+    style === 'open_u_trough'
+  ) {
+    return [
+      { dx: Math.round(-L * 0.40), dy: 0, dz: Math.round(topZ) },
+      { dx: Math.round(-L * 0.24), dy: 0, dz: Math.round(topZ - 260) },
+      { dx: Math.round(L * 0.26), dy: 0, dz: botZ }
+    ];
+  }
+
+  if (style === 'outdoor_facade') {
+    return [
+      { dx: Math.round(-L * 0.36), dy: 0, dz: Math.round(totalSpanMm + 680) },
+      { dx: Math.round(L * 0.32), dy: 0, dz: botZ }
+    ];
+  }
+
+  return [
+    { dx: 0, dy: 0, dz: Math.round(totalSpanMm + 700) },
+    { dx: 0, dy: 0, dz: botZ }
+  ];
+}
+
+/**
+ * Phân tích hình học 3D, độ dốc trọng lực, góc bẻ cua và bảng vật tư (BOM) cho đa tuyến ống trượt (đầu vào mm).
+ */
+export function analyzeChutePath(pointsMm = [], opts = {}) {
+  const diameterMm = Math.max(350, Math.min(1000, Math.round(Number(opts?.diameterMm) || 600)));
+  const style = opts?.chuteStyle || opts?.style || 'outdoor_round';
+  const sectionLabel =
+    style === 'outdoor_box'
+      ? `${diameterMm}×${diameterMm} mm`
+      : (style === 'outdoor_canopy' || style === 'open_u_trough')
+        ? `U-${diameterMm} mm`
+        : `Ø${diameterMm} mm`;
+
+  const pts = Array.isArray(pointsMm)
+    ? pointsMm
+        .filter(p => p && typeof p === 'object' && !Array.isArray(p))
+        .map(p => ({
+          x: Number(p.dx ?? p.x) || 0,
+          y: Number(p.dy ?? p.y) || 0,
+          z: Number(p.dz ?? p.z) || 0
+        }))
+    : [];
+
+  if (pts.length < 2) {
+    return {
+      valid: false,
+      nodeCount: pts.length,
+      totalLengthM: 0,
+      horizRunM: 0,
+      vertDropM: 0,
+      minSlopeDeg: 0,
+      maxSlopeDeg: 0,
+      maxBendDeg: 0,
+      overallStatus: 'bad',
+      segments: [],
+      bends: [],
+      bom: {
+        diameterMm,
+        sectionLabel,
+        moduleCount: 0,
+        flangeCount: 0,
+        elbowCount: 0,
+        supportCount: 0,
+        maxSupportHeightM: 0
+      }
+    };
+  }
+
+  const segments = [];
+  let rawTotalLengthM = 0;
+  let rawHorizRunM = 0;
+  let minSlopeRaw = Infinity;
+  let maxSlopeRaw = -Infinity;
+  let hasBadSeg = false;
+  let hasWarnSeg = false;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dxM = (b.x - a.x) * 0.001;
+    const dyM = (b.y - a.y) * 0.001;
+    const dropM = (a.z - b.z) * 0.001;
+    const horizM = Math.hypot(dxM, dyM);
+    const lengthM = Math.hypot(horizM, dropM);
+    const slopeDeg = (Math.atan2(dropM, Math.max(0.0001, horizM)) * 180) / Math.PI;
+    const status = (dropM < -0.02 || slopeDeg < 25) ? 'bad' : (slopeDeg < 35 ? 'warn' : 'ok');
+    const midDzMm = Math.round((a.z + b.z) * 0.5);
+
+    if (status === 'bad') hasBadSeg = true;
+    else if (status === 'warn') hasWarnSeg = true;
+
+    rawTotalLengthM += lengthM;
+    rawHorizRunM += horizM;
+    if (slopeDeg < minSlopeRaw) minSlopeRaw = slopeDeg;
+    if (slopeDeg > maxSlopeRaw) maxSlopeRaw = slopeDeg;
+
+    segments.push({
+      index: i,
+      lengthM: Math.round(lengthM * 1000) / 1000,
+      horizM: Math.round(horizM * 1000) / 1000,
+      dropM: Math.round(dropM * 1000) / 1000,
+      slopeDeg: Math.round(slopeDeg * 100) / 100,
+      status,
+      midDzMm
+    });
+  }
+
+  const bends = [];
+  let maxBendRaw = 0;
+  let hasSharpBend = false;
+
+  for (let i = 1; i < pts.length - 1; i++) {
+    const v1x = pts[i].x - pts[i - 1].x;
+    const v1y = pts[i].y - pts[i - 1].y;
+    const v2x = pts[i + 1].x - pts[i].x;
+    const v2y = pts[i + 1].y - pts[i].y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+
+    let bendDeg = 0;
+    if (l1 > 1 && l2 > 1) {
+      const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+      bendDeg = (Math.acos(dot) * 180) / Math.PI;
+    }
+    const sharp = bendDeg > 60;
+    if (sharp) hasSharpBend = true;
+    if (bendDeg > maxBendRaw) maxBendRaw = bendDeg;
+
+    bends.push({
+      nodeIndex: i,
+      bendDeg: Math.round(bendDeg * 100) / 100,
+      sharp
+    });
+  }
+
+  const totalLengthM = Math.round(rawTotalLengthM * 1000) / 1000;
+  const horizRunM = Math.round(rawHorizRunM * 1000) / 1000;
+  const vertDropM = Math.round((pts[0].z - pts[pts.length - 1].z) * 0.001 * 1000) / 1000;
+  const overallStatus = (hasBadSeg || hasSharpBend) ? 'bad' : (hasWarnSeg ? 'warn' : 'ok');
+
+  const moduleCount = Math.max(1, Math.ceil((rawTotalLengthM - 1e-6) / 1.8));
+  const flangeCount = moduleCount + 1;
+  const elbowCount = bends.length + 1;
+
+  let supportCount = 0;
+  let maxSupportHeightMm = 0;
+  if (opts?.autoSupports !== false) {
+    for (let i = 1; i < pts.length - 1; i++) {
+      if (pts[i].z >= 1300) {
+        supportCount += 1;
+        if (pts[i].z > maxSupportHeightMm) maxSupportHeightMm = pts[i].z;
+      }
+    }
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i].horizM >= 2.2) {
+        supportCount += 1;
+        if (segments[i].midDzMm > maxSupportHeightMm) maxSupportHeightMm = segments[i].midDzMm;
+      }
+    }
+    if (supportCount === 0 && rawHorizRunM >= 1.5) {
+      supportCount = 1;
+      for (let i = 0; i < segments.length; i++) {
+        if (segments[i].midDzMm > maxSupportHeightMm) maxSupportHeightMm = segments[i].midDzMm;
+      }
+    }
+  }
+  const maxSupportHeightM = supportCount > 0
+    ? Math.round((Math.max(0, maxSupportHeightMm) * 0.001) * 10) / 10
+    : 0;
+
+  return {
+    valid: true,
+    nodeCount: pts.length,
+    totalLengthM,
+    horizRunM,
+    vertDropM,
+    minSlopeDeg: Math.round(minSlopeRaw * 100) / 100,
+    maxSlopeDeg: Math.round(maxSlopeRaw * 100) / 100,
+    maxBendDeg: Math.round(maxBendRaw * 100) / 100,
+    overallStatus,
+    segments,
+    bends,
+    bom: {
+      diameterMm,
+      sectionLabel,
+      moduleCount,
+      flangeCount,
+      elbowCount,
+      supportCount,
+      maxSupportHeightM
+    }
+  };
+}
+
+/**
  * Trích xuất các đoạn chắn vật lý trong không gian thế giới (đơn vị: mét - m)
  * cho Lan can (railing), Vách ngăn (partition / partition_door chừa ô cửa 0.94m),
  * và Tay vịn hai bên cầu thang + mép kín chiếu nghỉ (khớp hình học 3D scene3d.js).

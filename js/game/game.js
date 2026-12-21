@@ -87,6 +87,10 @@ import {
   isOfficeDeskRowPart,
   isTrashChutePart,
   resolveTrashChuteSpan,
+  isOutdoorChuteStyle,
+  interpolateChutePathZ,
+  buildDefaultChutePathMm,
+  analyzeChutePath,
   findArchitecturalMagneticSnap,
   getStairGeometryMetrics,
   pointInSlab2D,
@@ -211,6 +215,16 @@ const st = {
   wallLengthTyped: '',   // Bộ đệm gõ số mét trực tiếp khi vẽ tường
   vehRouteId: null,      // ID xe đang vẽ lộ trình dẫn hướng
   vehRoutePts: [],       // [{ x, y }, ...] các điểm dẫn hướng cho xe nâng / AGV
+  chuteDrawPartId: null, // ID ống trượt đang vẽ lại tuyến (null = tạo ống mới)
+  chuteDrawStyle: 'outdoor_round',
+  chuteDrawDiameterMm: 600,
+  chuteDrawBaseLvId: 'lv-1',
+  chuteDrawTopLvId: null,
+  chuteDrawBaseElevMm: 0,
+  chuteDrawTopDzMm: 4350,
+  chuteDrawBotDzMm: 1020,
+  chuteDrawPts: [],      // [{ x, y }, ...] các điểm thế giới mm khi vẽ tuyến ống trượt 3D
+  chuteNodeDrag: null,   // { partId, nodeIdx, origDz } khi kéo nút điều khiển xanh trên ống trượt 3D
   preferredTierIndex: null, // Tầng ưu tiên khi bấm phím T trên xe đẩy / kệ nhiều tầng
   lastPointer: null,     // { x, y, altKey } lưu vị trí con trỏ gần nhất để cập nhật tức thì khi bấm T / R
   batchPlan: null        // Kế hoạch rải Nhiều OP (OPR_BATCH_MULTI_01) theo băng tải
@@ -3158,6 +3172,187 @@ function finishVehRouteDraft(commit = true) {
   }
 }
 
+function resolveChuteDrawSpanConfig(existingPart = null) {
+  const sortedLvs = [...(store.factory.levels || [])].sort((a, b) => (Number(a.elevation) || 0) - (Number(b.elevation) || 0));
+  let baseLv = sortedLvs[0] || { id: 'lv-1', elevation: 0 };
+  let topLv = null;
+  if (existingPart) {
+    baseLv = sortedLvs.find(l => l.id === (existingPart.levelId || baseLv.id)) || baseLv;
+    if (existingPart.targetLevelId) {
+      const cand = sortedLvs.find(l => l.id === existingPart.targetLevelId && (Number(l.elevation) || 0) > (Number(baseLv.elevation) || 0) + 400);
+      if (cand) topLv = cand;
+    }
+    if (!topLv && sortedLvs.length > 1) {
+      topLv = sortedLvs.find(l => (Number(l.elevation) || 0) > (Number(baseLv.elevation) || 0) + 400) || null;
+    }
+  } else if (sortedLvs.length > 1) {
+    const actLv = sortedLvs.find(l => l.id === store.activeLevelId) || sortedLvs[0];
+    if ((Number(actLv.elevation) || 0) > (Number(sortedLvs[0].elevation) || 0) + 400) {
+      baseLv = sortedLvs[0];
+      topLv = actLv;
+    } else {
+      baseLv = actLv;
+      topLv = sortedLvs.find(l => (Number(l.elevation) || 0) > (Number(baseLv.elevation) || 0) + 400) || null;
+    }
+  }
+  const baseElevMm = Number(baseLv?.elevation) || 0;
+  const spanMm = topLv ? Math.max(1800, (Number(topLv.elevation) || 0) - baseElevMm) : Math.max(1800, Number(existingPart?.h) || 3600);
+  const botDzMm = existingPart?.hasCatchBin === false ? 480 : 1020;
+  const topDzMm = Math.round(spanMm + 750);
+  return {
+    baseLvId: baseLv?.id || 'lv-1',
+    topLvId: topLv?.id || null,
+    baseElevMm,
+    topDzMm,
+    botDzMm
+  };
+}
+
+function updateChutePathPreview(hoverPtMm = null) {
+  const xyPts = hoverPtMm ? [...st.chuteDrawPts, hoverPtMm] : [...st.chuteDrawPts];
+  if (!xyPts.length) {
+    scene3d.setChuteDraftOverlay?.([]);
+    hint(t('chute_draw_start_hint'));
+    return;
+  }
+  const pts3d = xyPts.length >= 2
+    ? interpolateChutePathZ(xyPts, st.chuteDrawTopDzMm, st.chuteDrawBotDzMm)
+    : [{ x: xyPts[0].x, y: xyPts[0].y, z: st.chuteDrawTopDzMm }];
+  scene3d.setChuteDraftOverlay?.(pts3d, {
+    baseElevMm: st.chuteDrawBaseElevMm,
+    style: st.chuteDrawStyle,
+    diameterMm: st.chuteDrawDiameterMm,
+    autoSupports: true
+  });
+  if (pts3d.length >= 2) {
+    const info = analyzeChutePath(pts3d, {
+      style: st.chuteDrawStyle,
+      diameterMm: st.chuteDrawDiameterMm,
+      autoSupports: true
+    });
+    const lastSeg = info.segments[info.segments.length - 1];
+    const slopeTxt = lastSeg ? Math.round(lastSeg.slopeDeg) : Math.round(info.minSlopeDeg);
+    const statusTxt = info.overallStatus === 'bad'
+      ? t('chute_slope_bad')
+      : (info.overallStatus === 'warn' ? t('chute_slope_warn') : t('chute_slope_ok'));
+    hint(t('chute_draw_hint', {
+      n: st.chuteDrawPts.length,
+      len: info.totalLengthM.toFixed(1),
+      slope: slopeTxt,
+      status: statusTxt
+    }));
+  } else {
+    hint(t('chute_draw_start_hint'));
+  }
+}
+
+function startChutePathDraft(existingPart = null, styleOverride = null) {
+  if (!guardNotViewOnlyShare()) return;
+  stopPlacing();
+  closeTrayContext();
+  hideSelToolbar();
+  hideAccPanel();
+  const cfg = resolveChuteDrawSpanConfig(existingPart);
+  st.mode = 'drawChutePath';
+  st.chuteDrawPartId = existingPart?.id || null;
+  st.chuteDrawStyle = styleOverride || existingPart?.chuteStyle || 'outdoor_round';
+  st.chuteDrawDiameterMm = Number(existingPart?.chuteDiameterMm) || (st.chuteDrawStyle === 'outdoor_canopy' ? 700 : st.chuteDrawStyle === 'outdoor_box' ? 650 : 600);
+  st.chuteDrawBaseLvId = cfg.baseLvId;
+  st.chuteDrawTopLvId = cfg.topLvId;
+  st.chuteDrawBaseElevMm = cfg.baseElevMm;
+  st.chuteDrawTopDzMm = cfg.topDzMm;
+  st.chuteDrawBotDzMm = cfg.botDzMm;
+  st.chuteDrawPts = [];
+  scene3d.setChuteDraftOverlay?.([]);
+  hint(t('chute_draw_start_hint'));
+}
+
+function finishChutePathDraft(commit = true) {
+  const editId = st.chuteDrawPartId;
+  const pts = [...st.chuteDrawPts];
+  const style = st.chuteDrawStyle || 'outdoor_round';
+  const diamMm = st.chuteDrawDiameterMm || 600;
+  const baseLvId = st.chuteDrawBaseLvId || 'lv-1';
+  const topLvId = st.chuteDrawTopLvId || null;
+  const topDzMm = st.chuteDrawTopDzMm || 4350;
+  const botDzMm = st.chuteDrawBotDzMm || 1020;
+
+  st.mode = 'idle';
+  st.chuteDrawPartId = null;
+  st.chuteDrawPts = [];
+  scene3d.setChuteDraftOverlay?.([]);
+  scene3d.controls.enabled = true;
+  hint(null);
+
+  if (!commit || pts.length < 2) return;
+
+  const pts3d = interpolateChutePathZ(pts, topDzMm, botDzMm);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const pt of pts3d) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const cx = Math.round((minX + maxX) * 0.5);
+  const cy = Math.round((minY + maxY) * 0.5);
+  const spanL = Math.max(1400, Math.round((maxX - minX) + 1200));
+  const spanW = Math.max(1200, Math.round((maxY - minY) + 1200));
+  const chutePath = pts3d.map(pt => ({
+    dx: Math.round(pt.x - cx),
+    dy: Math.round(pt.y - cy),
+    dz: Math.max(250, Math.round(pt.z))
+  }));
+
+  let finalPart = null;
+  if (editId) {
+    store.updatePart(editId, {
+      x: cx,
+      y: cy,
+      rotDeg: 0,
+      l: spanL,
+      w: spanW,
+      levelId: baseLvId,
+      targetLevelId: topLvId,
+      chuteStyle: style,
+      chuteDiameterMm: diamMm,
+      chutePath
+    }, true);
+    finalPart = store.factory.parts.find(p => p.id === editId) || null;
+  } else {
+    const allCatalog = store.getAllCatalog();
+    const baseTpl = allCatalog.find(x => x.tplId === 'st-chute-out-round')
+      || allCatalog.find(x => x.shape === 'trash_chute');
+    if (baseTpl) {
+      finalPart = store.addPart(baseTpl, {
+        x: cx,
+        y: cy,
+        z: 0,
+        rotDeg: 0,
+        l: spanL,
+        w: spanW,
+        levelId: baseLvId,
+        targetLevelId: topLvId,
+        chuteStyle: style,
+        chuteDiameterMm: diamMm,
+        cutsUpperSlab: false,
+        hasCatchBin: true,
+        autoSupports: true,
+        chutePath
+      });
+    }
+  }
+
+  if (finalPart) {
+    const info = analyzeChutePath(chutePath, { style, diameterMm: diamMm, autoSupports: finalPart.autoSupports !== false });
+    store.selectedIds = new Set([finalPart.id]);
+    store.emit('selection');
+    updateSelToolbar();
+    openAccPanelAt(finalPart);
+    toast(t('chute_draw_saved_toast', { n: chutePath.length, len: info.totalLengthM.toFixed(1) }));
+  }
+}
+
 function delete3DRouteHit(routeHit) {
   if (!routeHit) return false;
   if (routeHit.kind === 'veh_route' && routeHit.partId) {
@@ -3630,13 +3825,23 @@ function updateSelToolbar() {
           spiral_chute: { l: 1800, w: 1800, cut: true },
           modular_hdpe: { l: 1300, w: 1300, cut: true },
           dual_sorted: { l: 1800, w: 1200, cut: true },
-          exterior_wall: { l: 1400, w: 1100, cut: false }
+          exterior_wall: { l: 1400, w: 1100, cut: false },
+          outdoor_round: { l: 4200, w: 1500, cut: false },
+          outdoor_box: { l: 4400, w: 1600, cut: false },
+          outdoor_canopy: { l: 4600, w: 1500, cut: false },
+          outdoor_facade: { l: 3600, w: 1200, cut: false }
         };
         const sp = sizePresets[val];
-        if (sp) {
+        const hasCustomPath = Array.isArray(target.chutePath) && target.chutePath.length >= 2;
+        if (sp && !hasCustomPath) {
           target.l = sp.l;
           target.w = sp.w;
           target.cutsUpperSlab = sp.cut;
+        } else if (sp && isOutdoorChuteStyle(val)) {
+          target.cutsUpperSlab = false;
+        }
+        if (accPanel && !accPanel.classList.contains('hidden')) {
+          renderAccPanel(target);
         }
       }
       store.emit('geometry');
@@ -3670,6 +3875,10 @@ function updateSelToolbar() {
               ]
             : isArchChute
               ? [
+                  ['outdoor_round', t('style_chute_out_round')],
+                  ['outdoor_box', t('style_chute_out_box')],
+                  ['outdoor_canopy', t('style_chute_out_canopy')],
+                  ['outdoor_facade', t('style_chute_out_facade')],
                   ['inclined_tube', t('style_chute_inclined')],
                   ['vertical_duct', t('style_chute_vertical')],
                   ['open_u_trough', t('style_chute_u_trough')],
@@ -3719,6 +3928,7 @@ function updateSelToolbar() {
       <button type="button" id="btnChuteDischargeDir" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
       <button type="button" id="btnChuteCutSlab" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
       <button type="button" id="btnChuteCatchBin" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+      <button type="button" id="btnChuteDrawPath" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
     `;
     singleBody.appendChild(chuteCtrlRow);
     chuteCtrlRow.querySelector('#selChuteTopLv')?.addEventListener('change', (ev) => {
@@ -3756,6 +3966,11 @@ function updateSelToolbar() {
       store.updatePart(curSel[0].id, { hasCatchBin: !cur }, true);
       updateSelToolbar();
     });
+    chuteCtrlRow.querySelector('#btnChuteDrawPath')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      startChutePathDraft(curSel[0]);
+    });
   }
   if (chuteCtrlRow) {
     chuteCtrlRow.classList.toggle('hidden', !isArchChute);
@@ -3766,6 +3981,7 @@ function updateSelToolbar() {
       const btnOut = chuteCtrlRow.querySelector('#btnChuteDischargeDir');
       const btnCut = chuteCtrlRow.querySelector('#btnChuteCutSlab');
       const btnBin = chuteCtrlRow.querySelector('#btnChuteCatchBin');
+      const btnDraw = chuteCtrlRow.querySelector('#btnChuteDrawPath');
       if (lblTop) lblTop.textContent = t('prop_chute_top_level');
       if (selTop) {
         const sortedLvs = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
@@ -3794,6 +4010,11 @@ function updateSelToolbar() {
       if (btnBin) {
         btnBin.textContent = `${t('prop_chute_catch_bin')}: ${binOn ? 'ON' : 'OFF'}`;
         btnBin.classList.toggle('active', binOn);
+      }
+      if (btnDraw) {
+        const hasPath = Array.isArray(p.chutePath) && p.chutePath.length >= 2;
+        btnDraw.textContent = `✎ ${hasPath ? t('chute_btn_redraw_path') : t('chute_btn_draw_path')}`;
+        btnDraw.classList.toggle('active', hasPath);
       }
     }
   }
@@ -6215,6 +6436,11 @@ document.getElementById('traySearch').addEventListener('input', (e) => {
 function onCardPointerDown(e, tpl) {
   if (!ready || e.button !== 0) return;
   e.preventDefault();
+  if (tpl?.isChuteDrawTool) {
+    closeTrayContext();
+    startChutePathDraft(null, tpl.chuteStyle || 'outdoor_round');
+    return;
+  }
   const startX = e.clientX, startY = e.clientY;
   let dragging = false;
 
@@ -6494,13 +6720,35 @@ stage.addEventListener('pointerdown', (e) => {
   }
 
   // Ghi nhận điểm đầu của Chuột phải (nếu kéo >= 5px -> Orbit xoay 3D bình thường; nếu nhấp ngắn < 5px -> mở bảng)
-  if (e.button === 2 && st.mode === 'idle' && st.mode !== 'drawVehPath' && !isBuildToolActive()) {
+  if (e.button === 2 && st.mode === 'idle' && st.mode !== 'drawVehPath' && st.mode !== 'drawChutePath' && !isBuildToolActive()) {
     st.rclick = { x: e.clientX, y: e.clientY, t: performance.now() };
   }
 
   if (e.button === 0 && st.mode === 'idle') {
     closeTrayContext();
     hideAccPanel();
+  }
+
+  // 0a. Đang vẽ tuyến ống trượt rác ngoài trời theo nét 3D ('drawChutePath')
+  if (st.mode === 'drawChutePath') {
+    scene3d.controls.enabled = false;
+    if (e.button === 2) {
+      finishChutePathDraft(st.chuteDrawPts.length >= 2);
+      return;
+    }
+    if (e.button === 0) {
+      const gp = rectPointAtElev(e.clientX, e.clientY, st.chuteDrawBaseElevMm) || groundPointAt(e.clientX, e.clientY);
+      if (gp) {
+        const sp = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+        const last = st.chuteDrawPts[st.chuteDrawPts.length - 1];
+        const nextPt = (!last || e.altKey) ? sp : applyOrthoPoint(last, sp);
+        if (!last || Math.hypot(nextPt.x - last.x, nextPt.y - last.y) >= 200) {
+          st.chuteDrawPts.push(nextPt);
+          updateChutePathPreview(null);
+        }
+      }
+      return;
+    }
   }
 
   // 0. Đang vẽ đường dẫn hướng cho Xe nâng / AGV ('drawVehPath')
@@ -6674,6 +6922,24 @@ stage.addEventListener('pointerdown', (e) => {
   // LƯU Ý: Ngoài chế độ Cài đặt Sửa Sàn / Vạch (buildTool === null), KHÓA hoàn toàn Sàn & Vạch 5S để kéo thả thiết bị không bị dính nhầm!
   if (st.mode === 'idle' && e.button === 0) {
     clearTimeout(st.holdTimer);
+    // Ưu tiên 0: Kéo nút điều khiển 3D màu xanh ngọc trên tuyến ống trượt rác vẽ nét (chutePath)
+    const chuteNodeHit = scene3d.pickChuteNodeAt?.(e.clientX, e.clientY);
+    if (chuteNodeHit) {
+      const hostChute = store.factory.parts.find(p => p.id === chuteNodeHit.partId);
+      if (hostChute && Array.isArray(hostChute.chutePath) && hostChute.chutePath[chuteNodeHit.nodeIdx]) {
+        scene3d.controls.enabled = false;
+        store.snapshot();
+        st.mode = 'dragChuteNode';
+        st.chuteNodeDrag = {
+          partId: hostChute.id,
+          nodeIdx: chuteNodeHit.nodeIdx,
+          origDz: Number(hostChute.chutePath[chuteNodeHit.nodeIdx].dz) || 1000
+        };
+        hideSelToolbar();
+        hint(`↔ Đang kéo nút P${chuteNodeHit.nodeIdx + 1} của tuyến ống 3D (Giữ Alt: di chuyển tự do)`);
+        return;
+      }
+    }
     // Ưu tiên 1: Kéo tay nắm 2 đầu băng tải thẳng để co giãn trực tiếp + HÍT TỪ TÍNH vào mép băng tải / lò hàn / máy!
     const convEndHit = scene3d.pickConvEndHandleAt?.(e.clientX, e.clientY);
     if (convEndHit) {
@@ -6915,6 +7181,39 @@ window.addEventListener('pointermove', (e) => {
     } else if (e.buttons) {
       hideFloorStackCallout();
     }
+    return;
+  }
+
+  if (st.mode === 'drawChutePath') {
+    const gp = rectPointAtElev(e.clientX, e.clientY, st.chuteDrawBaseElevMm) || groundPointAt(e.clientX, e.clientY);
+    if (gp) {
+      const sp = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      const last = st.chuteDrawPts[st.chuteDrawPts.length - 1];
+      const nextPt = (!last || e.altKey) ? sp : applyOrthoPoint(last, sp);
+      updateChutePathPreview(nextPt);
+    }
+    return;
+  }
+
+  if (st.mode === 'dragChuteNode' && st.chuteNodeDrag) {
+    const nd = st.chuteNodeDrag;
+    const hostChute = store.factory.parts.find(p => p.id === nd.partId);
+    if (!hostChute || !Array.isArray(hostChute.chutePath) || !hostChute.chutePath[nd.nodeIdx]) return;
+    const baseElevMm = store.getLevelElevationMm(hostChute.levelId || 'lv-1');
+    const gp = rectPointAtElev(e.clientX, e.clientY, baseElevMm + nd.origDz) || groundPointAt(e.clientX, e.clientY);
+    if (!gp) return;
+    const loc = worldToPartLocal2D(hostChute, gp.x, gp.y);
+    const nextDx = e.altKey ? Math.round(loc.lx) : snapToGrid(loc.lx, 100);
+    const nextDy = e.altKey ? Math.round(loc.lz) : snapToGrid(loc.lz, 100);
+    const nextPath = hostChute.chutePath.map((pt, idx) => (idx === nd.nodeIdx ? { ...pt, dx: nextDx, dy: nextDy } : { ...pt }));
+    store.updatePart(hostChute.id, { chutePath: nextPath }, false);
+    const info = analyzeChutePath(nextPath, {
+      style: hostChute.chuteStyle || 'outdoor_round',
+      diameterMm: hostChute.chuteDiameterMm || 600,
+      autoSupports: hostChute.autoSupports !== false
+    });
+    const stTxt = info.overallStatus === 'bad' ? t('chute_slope_bad') : (info.overallStatus === 'warn' ? t('chute_slope_warn') : t('chute_slope_ok'));
+    hint(`↔ P${nd.nodeIdx + 1} · ${info.totalLengthM.toFixed(1)}m · min ${Math.round(info.minSlopeDeg)}° (${stTxt})`);
     return;
   }
 
@@ -7462,6 +7761,32 @@ window.addEventListener('pointerup', (e) => {
     return;
   }
 
+  if (st.mode === 'drawChutePath') {
+    return;
+  }
+
+  if (st.mode === 'dragChuteNode' && st.chuteNodeDrag) {
+    const nd = st.chuteNodeDrag;
+    const hostChute = store.factory.parts.find(p => p.id === nd.partId);
+    st.chuteNodeDrag = null;
+    st.mode = 'idle';
+    scene3d.controls.enabled = true;
+    hint(null);
+    if (hostChute && Array.isArray(hostChute.chutePath) && hostChute.chutePath.length >= 2) {
+      let maxAbsX = 700, maxAbsY = 600;
+      for (const pt of hostChute.chutePath) {
+        maxAbsX = Math.max(maxAbsX, Math.abs(Number(pt.dx) || 0) + 700);
+        maxAbsY = Math.max(maxAbsY, Math.abs(Number(pt.dy) || 0) + 700);
+      }
+      store.updatePart(hostChute.id, { l: Math.max(1400, Math.round(maxAbsX * 2)), w: Math.max(1200, Math.round(maxAbsY * 2)) }, false);
+      updateSelToolbar();
+      if (accPanel && !accPanel.classList.contains('hidden')) {
+        renderAccPanel(hostChute);
+      }
+    }
+    return;
+  }
+
   if (st.mode === 'drawVehPath') {
     const gp = groundPointAt(e.clientX, e.clientY);
     if (gp && st.vehRoutePts.length) {
@@ -7826,6 +8151,17 @@ window.addEventListener('keydown', (e) => {
       }
     }
     return;
+  }
+
+  if (st.mode === 'drawChutePath') {
+    if (e.key === 'Enter') { e.preventDefault(); finishChutePathDraft(true); return; }
+    if (k === 'escape') { e.preventDefault(); finishChutePathDraft(false); return; }
+    if (e.key === 'Backspace' && st.chuteDrawPts.length > 0) {
+      e.preventDefault();
+      st.chuteDrawPts.pop();
+      updateChutePathPreview(null);
+      return;
+    }
   }
 
   if (st.mode === 'drawVehPath') {
@@ -11330,6 +11666,258 @@ function renderAccPanel(part) {
         renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
       });
     }
+    if (isTrashChutePart(part)) {
+      const levelsArr = store.factory.levels || [];
+      const curStyle = part.chuteStyle || 'inclined_tube';
+      const curDiam = Number(part.chuteDiameterMm) || (curStyle === 'outdoor_canopy' ? 700 : curStyle === 'outdoor_box' ? 650 : 600);
+      const hasCustomPath = Array.isArray(part.chutePath) && part.chutePath.length >= 2;
+      const buildSmoothDefPath = () => {
+        const rawDef = buildDefaultChutePathMm(part, levelsArr);
+        if (rawDef.length >= 2) {
+          return interpolateChutePathZ(rawDef, Number(rawDef[0].dz) || 4350, Number(rawDef[rawDef.length - 1].dz) || 1020);
+        }
+        return rawDef;
+      };
+      const evalPath = hasCustomPath ? part.chutePath : buildSmoothDefPath();
+      const analysis = analyzeChutePath(evalPath, {
+        style: curStyle,
+        diameterMm: curDiam,
+        autoSupports: part.autoSupports !== false
+      });
+
+      const cfgCard = document.createElement('div');
+      cfgCard.className = 'chute-acc-card';
+
+      // 1. Kiểu vỏ ống trượt (O1–O4 ngoài trời + C1–C7 trong nhà)
+      const styleRow = document.createElement('div');
+      styleRow.className = 'acc-prop-row';
+      const styleLbl = document.createElement('label');
+      styleLbl.textContent = t('prop_arch_style');
+      const styleSel = document.createElement('select');
+      const styleOpts = [
+        ['outdoor_round', t('style_chute_out_round')],
+        ['outdoor_box', t('style_chute_out_box')],
+        ['outdoor_canopy', t('style_chute_out_canopy')],
+        ['outdoor_facade', t('style_chute_out_facade')],
+        ['inclined_tube', t('style_chute_inclined')],
+        ['vertical_duct', t('style_chute_vertical')],
+        ['open_u_trough', t('style_chute_u_trough')],
+        ['spiral_chute', t('style_chute_spiral')],
+        ['modular_hdpe', t('style_chute_hdpe')],
+        ['dual_sorted', t('style_chute_dual')],
+        ['exterior_wall', t('style_chute_exterior')]
+      ];
+      styleSel.innerHTML = styleOpts.map(([v, lbl]) => `<option value="${_escRes(v)}">${_escRes(lbl)}</option>`).join('');
+      styleSel.value = curStyle;
+      styleSel.addEventListener('change', () => {
+        const nextStyle = styleSel.value;
+        const patch = { chuteStyle: nextStyle };
+        if (isOutdoorChuteStyle(nextStyle)) patch.cutsUpperSlab = false;
+        store.updatePart(part.id, patch, true);
+        const fresh = store.factory.parts.find(x => x.id === part.id) || part;
+        updateSelToolbar();
+        renderAccPanel(fresh);
+      });
+      styleRow.appendChild(styleLbl);
+      styleRow.appendChild(styleSel);
+      cfgCard.appendChild(styleRow);
+
+      // 2. Đường kính / tiết diện tiêu chuẩn đặt hàng (mm)
+      const diamRow = document.createElement('div');
+      diamRow.className = 'acc-prop-row';
+      const diamLbl = document.createElement('label');
+      diamLbl.textContent = t('chute_lbl_diameter');
+      const diamSeg = document.createElement('div');
+      diamSeg.className = 'acc-seg-mini';
+      const diamOpts = [500, 600, 650, 700, 800];
+      let nearestDiam = diamOpts[0];
+      for (const dv of diamOpts) {
+        if (Math.abs(curDiam - dv) < Math.abs(curDiam - nearestDiam)) nearestDiam = dv;
+      }
+      for (const dVal of diamOpts) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `acc-seg-btn${dVal === nearestDiam ? ' on' : ''}`;
+        b.textContent = `${dVal}`;
+        b.addEventListener('click', () => {
+          store.updatePart(part.id, { chuteDiameterMm: dVal }, true);
+          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+        });
+        diamSeg.appendChild(b);
+      }
+      diamRow.appendChild(diamLbl);
+      diamRow.appendChild(diamSeg);
+      cfgCard.appendChild(diamRow);
+
+      // 3. Công tắc Trụ đỡ thép + Thùng đón có mái che
+      const togRow = document.createElement('div');
+      togRow.className = 'chute-btn-row';
+      const suppOn = part.autoSupports !== false;
+      const binOn = part.hasCatchBin !== false;
+      const mkTog = (label, on, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `op-mini-btn${on ? ' on' : ''}`;
+        b.textContent = `${label}: ${on ? 'ON' : 'OFF'}`;
+        b.addEventListener('click', onClick);
+        return b;
+      };
+      togRow.appendChild(mkTog(t('chute_lbl_supports'), suppOn, () => {
+        store.updatePart(part.id, { autoSupports: !suppOn }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      }));
+      togRow.appendChild(mkTog(t('prop_chute_catch_bin'), binOn, () => {
+        store.updatePart(part.id, { hasCatchBin: !binOn }, true);
+        updateSelToolbar();
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      }));
+      cfgCard.appendChild(togRow);
+
+      // 4. Thanh công cụ vẽ tuyến ống 3D & điều khiển điểm nút
+      const actRow = document.createElement('div');
+      actRow.className = 'chute-btn-row';
+      const btnDraw = document.createElement('button');
+      btnDraw.type = 'button';
+      btnDraw.className = 'op-mini-btn primary';
+      btnDraw.textContent = `✎ ${hasCustomPath ? t('chute_btn_redraw_path') : t('chute_btn_draw_path')}`;
+      btnDraw.addEventListener('click', () => startChutePathDraft(part));
+      actRow.appendChild(btnDraw);
+
+      if (!hasCustomPath) {
+        const btnEditNodes = document.createElement('button');
+        btnEditNodes.type = 'button';
+        btnEditNodes.className = 'op-mini-btn';
+        btnEditNodes.textContent = t('chute_btn_edit_nodes');
+        btnEditNodes.addEventListener('click', () => {
+          const defPath = buildSmoothDefPath();
+          store.updatePart(part.id, { chutePath: defPath }, true);
+          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+        });
+        actRow.appendChild(btnEditNodes);
+      } else {
+        const btnAutoSlope = document.createElement('button');
+        btnAutoSlope.type = 'button';
+        btnAutoSlope.className = 'op-mini-btn';
+        btnAutoSlope.textContent = t('chute_btn_auto_slope');
+        btnAutoSlope.addEventListener('click', () => {
+          const topZ = Number(part.chutePath[0]?.dz) || 4350;
+          const botZ = Number(part.chutePath[part.chutePath.length - 1]?.dz) || 1020;
+          const smoothed = interpolateChutePathZ(part.chutePath, topZ, botZ);
+          store.updatePart(part.id, { chutePath: smoothed }, true);
+          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+        });
+        actRow.appendChild(btnAutoSlope);
+
+        const btnReset = document.createElement('button');
+        btnReset.type = 'button';
+        btnReset.className = 'op-mini-btn danger';
+        btnReset.textContent = t('chute_btn_reset_std');
+        btnReset.addEventListener('click', () => {
+          store.updatePart(part.id, { chutePath: null }, true);
+          updateSelToolbar();
+          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+        });
+        actRow.appendChild(btnReset);
+      }
+      cfgCard.appendChild(actRow);
+
+      // 5. Bảng chỉnh cao độ Z từng điểm nút (chỉ hiện khi có tuyến polyline)
+      if (hasCustomPath) {
+        const nTitle = document.createElement('div');
+        nTitle.className = 'chute-sec-title';
+        nTitle.textContent = t('chute_lbl_nodes_title');
+        cfgCard.appendChild(nTitle);
+
+        const nList = document.createElement('div');
+        nList.className = 'chute-node-list';
+        part.chutePath.forEach((pt, idx) => {
+          const nr = document.createElement('div');
+          nr.className = 'chute-node-row';
+          const tag = document.createElement('span');
+          tag.className = 'chute-node-tag';
+          tag.textContent = `P${idx + 1}`;
+          const zInp = document.createElement('input');
+          zInp.type = 'number';
+          zInp.step = '0.1';
+          zInp.min = '0.3';
+          zInp.max = '40';
+          zInp.value = ((Number(pt.dz) || 0) * 0.001).toFixed(2);
+          zInp.addEventListener('change', () => {
+            const nextDz = Math.max(300, Math.min(40000, Math.round((parseFloat(zInp.value) || 1) * 1000)));
+            const nextPath = part.chutePath.map((n, j) => (j === idx ? { ...n, dz: nextDz } : { ...n }));
+            store.updatePart(part.id, { chutePath: nextPath }, true);
+            renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+          });
+          const unit = document.createElement('small');
+          unit.textContent = 'm (Z)';
+          nr.appendChild(tag);
+          nr.appendChild(zInp);
+          nr.appendChild(unit);
+
+          if (idx < part.chutePath.length - 1 && part.chutePath.length < 10) {
+            const btnIns = document.createElement('button');
+            btnIns.type = 'button';
+            btnIns.className = 'op-mini-btn';
+            btnIns.title = t('chute_btn_add_mid');
+            btnIns.textContent = '+';
+            btnIns.addEventListener('click', () => {
+              const a = part.chutePath[idx];
+              const b = part.chutePath[idx + 1];
+              const mid = {
+                dx: Math.round(((Number(a.dx) || 0) + (Number(b.dx) || 0)) * 0.5),
+                dy: Math.round(((Number(a.dy) || 0) + (Number(b.dy) || 0)) * 0.5),
+                dz: Math.round(((Number(a.dz) || 0) + (Number(b.dz) || 0)) * 0.5)
+              };
+              const nextPath = [...part.chutePath];
+              nextPath.splice(idx + 1, 0, mid);
+              store.updatePart(part.id, { chutePath: nextPath }, true);
+              renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+            });
+            nr.appendChild(btnIns);
+          }
+          if (part.chutePath.length > 2) {
+            const btnDel = document.createElement('button');
+            btnDel.type = 'button';
+            btnDel.className = 'op-mini-btn danger';
+            btnDel.textContent = '×';
+            btnDel.addEventListener('click', () => {
+              const nextPath = part.chutePath.filter((_, j) => j !== idx);
+              store.updatePart(part.id, { chutePath: nextPath }, true);
+              renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+            });
+            nr.appendChild(btnDel);
+          }
+          nList.appendChild(nr);
+        });
+        cfgCard.appendChild(nList);
+      }
+
+      // 6. Bảng Bóc Tách Đặt Hàng Gia Công (Fabrication BOM) + Cảnh báo độ dốc trọng lực
+      const bomCard = document.createElement('div');
+      bomCard.className = `chute-bom-card status-${analysis.overallStatus}`;
+      const statusLabel = analysis.overallStatus === 'bad'
+        ? t('chute_slope_bad')
+        : (analysis.overallStatus === 'warn' ? t('chute_slope_warn') : t('chute_slope_ok'));
+      const segBadgesHtml = analysis.segments.map(sg =>
+        `<span class="chute-seg-pill ${sg.status}">#${sg.index + 1}: ${sg.lengthM.toFixed(1)}m · ${Math.round(sg.slopeDeg)}°</span>`
+      ).join('');
+      bomCard.innerHTML = `
+        <div class="chute-bom-head">
+          <span>${_escRes(t('chute_lbl_bom_title'))}</span>
+          <span class="chute-status-pill ${analysis.overallStatus}">${_escRes(statusLabel)}</span>
+        </div>
+        <div class="chute-bom-grid">
+          <div><small>${_escRes(t('chute_bom_len'))}</small><b>${analysis.totalLengthM.toFixed(2)} m · ${_escRes(analysis.bom.sectionLabel)}</b></div>
+          <div><small>${_escRes(t('chute_bom_mods'))}</small><b>${analysis.bom.moduleCount} đoạn (${analysis.bom.flangeCount} bích) · ${analysis.bom.elbowCount} co</b></div>
+          <div><small>${_escRes(t('chute_bom_supp'))}</small><b>${analysis.bom.supportCount} trụ (max ${analysis.bom.maxSupportHeightM.toFixed(1)}m)</b></div>
+          <div><small>${_escRes(t('chute_bom_mat'))}</small><b>${_escRes(t('chute_bom_mat_val'))}</b></div>
+        </div>
+        <div class="chute-seg-pills">${segBadgesHtml}</div>
+      `;
+      cfgCard.appendChild(bomCard);
+      box.appendChild(cfgCard);
+    }
+
     if (isTestEquipmentPart(part)) {
       addPropInput(t('acc_lbl_handling_s'), 'number', part.handlingTimeSec || 1.2, { min: 0.2, max: 60, step: 0.1 }, (v) => {
         const sec = Math.max(0.2, Math.min(60, Number(v) || 1.2));

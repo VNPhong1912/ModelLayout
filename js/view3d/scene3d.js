@@ -13,6 +13,8 @@ import {
   isPartitionDoorPart,
   isTrashChutePart,
   resolveTrashChuteSpan,
+  isOutdoorChuteStyle,
+  analyzeChutePath,
   getStairGeometryMetrics,
   getBarrierWallSegmentsWorldM
 } from '../core/snap.js';
@@ -50,7 +52,9 @@ function _getArchPool(THREE) {
     unitBox.userData = { ...(unitBox.userData || {}), _sharedCached: true };
     const unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
     unitCyl.userData = { ...(unitCyl.userData || {}), _sharedCached: true };
-    pool = { unitBox, unitCyl, mats: new Map() };
+    const unitSphere = new THREE.SphereGeometry(0.5, 14, 10);
+    unitSphere.userData = { ...(unitSphere.userData || {}), _sharedCached: true };
+    pool = { unitBox, unitCyl, unitSphere, mats: new Map() };
     _archResCache.set(THREE, pool);
   }
   return pool;
@@ -159,7 +163,13 @@ function _buildArchMaterials(THREE, pool, tex, isThumb = false) {
     hdpeYellow: mat('chute_hdpe_yellow', { color: 0xf0b914, roughness: 0.42, metalness: 0.06 }),
     hdpeCharcoal: mat('chute_hdpe_charcoal', { color: 0x374151, roughness: 0.50, metalness: 0.14 }),
     binGreen: mat('chute_bin_green', { color: 0x2f8548, roughness: 0.44, metalness: 0.10 }),
-    binAmber: mat('chute_bin_amber', { color: 0xc2863a, roughness: 0.44, metalness: 0.10 })
+    binAmber: mat('chute_bin_amber', { color: 0xc2863a, roughness: 0.44, metalness: 0.10 }),
+    canopyRoof: mat('chute_canopy_roof', { color: 0x64748b, roughness: 0.44, metalness: 0.64 }),
+    concretePad: mat('chute_concrete_pad', { color: 0x9ca3af, roughness: 0.88, metalness: 0.04 }),
+    nodeCyan: mat('chute_node_cyan', { color: 0x06b6d4, emissive: 0x0891b2, emissiveIntensity: 0.48, roughness: 0.28, metalness: 0.15 }),
+    draftOk: mat('chute_draft_ok', { color: 0x10b981, emissive: 0x059669, emissiveIntensity: 0.35, transparent: true, opacity: 0.78, roughness: 0.35 }),
+    draftWarn: mat('chute_draft_warn', { color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.35, transparent: true, opacity: 0.80, roughness: 0.35 }),
+    draftBad: mat('chute_draft_bad', { color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 0.38, transparent: true, opacity: 0.82, roughness: 0.35 })
   };
 }
 
@@ -206,6 +216,17 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
     m.position.set(px, py, pz);
     if (rotZ) m.rotation.z = rotZ;
     m.castShadow = state === 'full' && !isThumb;
+    m.receiveShadow = state === 'full' && !isThumb;
+    m.userData.partId = partId;
+    target.add(m);
+    if (canPick && pickList) pickList.push(m);
+    return m;
+  };
+  const addSphere = (d, px, py, pz, matObj, fallbackHex, target = g, cast = true) => {
+    const m = new THREE.Mesh(pool.unitSphere, resolveMat(matObj, fallbackHex));
+    m.scale.set(Math.max(0.008, d), Math.max(0.008, d), Math.max(0.008, d));
+    m.position.set(px, py, pz);
+    m.castShadow = cast && state === 'full' && !isThumb;
     m.receiveShadow = state === 'full' && !isThumb;
     m.userData.partId = partId;
     target.add(m);
@@ -705,6 +726,158 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       if (ry) m.rotation.y = ry;
       return m;
     };
+    const addCylRot = (d, h, px, py, pz, matObj, fallbackHex, target = g, rx = 0, ry = 0, rz = 0) => {
+      const m = addCyl(d, h, px, py, pz, matObj, fallbackHex, target, rz);
+      if (rx) m.rotation.x = rx;
+      if (ry) m.rotation.y = ry;
+      return m;
+    };
+    const addBollard = (parent, bx, bz) => {
+      addBox(0.20, 0.035, 0.20, bx, 0.018, bz, lib.steelDark, '#334155', parent);
+      addCyl(0.11, 0.84, bx, 0.44, bz, lib.yellow, '#eab308', parent);
+      addCyl(0.116, 0.14, bx, 0.72, bz, lib.gasket, '#1f2937', parent);
+    };
+    const addOutdoorBinBay = (parent, bx, bz, yawRad = 0, isMeshBin = false, withCanopy = true) => {
+      const bayGrp = new THREE.Group();
+      bayGrp.position.set(bx, 0, bz);
+      bayGrp.rotation.y = yawRad;
+      // Tấm bê tông nền bãi tập kết thùng rác ngoài trời
+      addBox(2.05, 0.06, 1.65, 0, 0.03, 0, lib.concretePad, '#9ca3af', bayGrp, 0, false);
+      if (isMeshBin) {
+        addCatchBin(bayGrp, 0, 0, 1.32, 0.96, 0.78, lib.wireMesh, '#64748b', true);
+      } else {
+        // Thùng skip thép công nghiệp xanh đậm có gân tăng cứng
+        addCatchBin(bayGrp, 0, 0, 1.42, 1.02, 0.80, lib.binGreen, '#2f8548', false);
+        addBox(1.46, 0.055, 0.04, 0, 0.56, -0.52, lib.steelDark, '#334155', bayGrp);
+        addBox(1.46, 0.055, 0.04, 0, 0.56, 0.52, lib.steelDark, '#334155', bayGrp);
+      }
+      if (withCanopy) {
+        const cw = 1.98;
+        const cd = 1.56;
+        const ch = 1.78;
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            addBox(0.065, ch, 0.065, sx * (cw * 0.46), ch * 0.5, sz * (cd * 0.44), lib.steelDark, '#334155', bayGrp);
+          }
+        }
+        addBox(cw * 0.92, 0.055, 0.055, 0, ch - 0.03, -cd * 0.44, lib.steelDark, '#334155', bayGrp);
+        addBox(cw * 0.92, 0.055, 0.055, 0, ch - 0.03, cd * 0.44, lib.steelDark, '#334155', bayGrp);
+        addBoxRot(cw + 0.14, 0.055, cd + 0.22, 0, ch + 0.05, 0, lib.canopyRoof, '#64748b', bayGrp, 0.10, 0, 0);
+        // Đường sóng tôn mái che
+        for (let ri = -3; ri <= 3; ri++) {
+          addBoxRot(0.035, 0.03, cd + 0.18, ri * (cw * 0.14), ch + 0.08, 0, lib.aluSilver, '#94a3b8', bayGrp, 0.10, 0, 0, false);
+        }
+      }
+      addBollard(bayGrp, 0.94, -0.68);
+      addBollard(bayGrp, 0.94, 0.68);
+      parent.add(bayGrp);
+    };
+    const addOutdoorSupportColumn = (parent, sx, topY, sz, spanW = 0.65, yawRad = 0, kind = 'aframe') => {
+      if (topY < 0.35) return;
+      const supGrp = new THREE.Group();
+      supGrp.position.set(sx, 0, sz);
+      supGrp.rotation.y = yawRad;
+      const halfZ = Math.max(0.28, spanW * 0.56);
+      if (kind === 'bracket') {
+        // Tay công-xôn bắt sát mặt đứng tường ngoài (O4)
+        addBox(0.54, 0.18, 0.04, 0, topY, -0.54, lib.steelDark, '#334155', supGrp);
+        addBox(0.07, 0.08, 0.60, -0.18, topY, -0.26, lib.steelDark, '#334155', supGrp);
+        addBox(0.07, 0.08, 0.60, 0.18, topY, -0.26, lib.steelDark, '#334155', supGrp);
+        addBoxRot(0.06, 0.06, 0.62, 0, topY - 0.24, -0.32, lib.galvFrame, '#94a3b8', supGrp, -0.68, 0, 0);
+      } else {
+        // Bệ bê tông + chân trụ thép ngoài trời (chữ A / giàn hộp / khung cổng)
+        addBox(0.46, 0.12, halfZ * 2 + 0.36, 0, 0.06, 0, lib.concretePad, '#9ca3af', supGrp, 0, false);
+        const legH = Math.max(0.25, topY - 0.10);
+        const splay = kind === 'truss' ? 0.0 : 0.12;
+        addBox(0.095, legH, 0.095, 0, 0.10 + legH * 0.5, -halfZ - splay * 0.35, lib.steelDark, '#334155', supGrp);
+        addBox(0.095, legH, 0.095, 0, 0.10 + legH * 0.5, halfZ + splay * 0.35, lib.steelDark, '#334155', supGrp);
+        addBox(0.14, 0.09, halfZ * 2 + 0.22, 0, topY, 0, lib.steelDark, '#334155', supGrp);
+        const tieLevels = kind === 'truss' ? Math.max(2, Math.floor(legH / 1.05)) : 1;
+        for (let ti = 1; ti <= tieLevels; ti++) {
+          const ty = 0.12 + (ti / (tieLevels + 0.4)) * legH;
+          addBox(0.06, 0.06, halfZ * 2 + 0.08, 0, ty, 0, lib.galvFrame, '#94a3b8', supGrp);
+          if (kind === 'truss' && ti > 1) {
+            const prevY = 0.12 + ((ti - 1) / (tieLevels + 0.4)) * legH;
+            const diagLen = Math.hypot(halfZ * 1.85, ty - prevY);
+            const diagAng = Math.atan2(ty - prevY, halfZ * 1.85);
+            addBoxRot(0.045, 0.045, diagLen, 0, (ty + prevY) * 0.5, 0, lib.galvFrame, '#94a3b8', supGrp, diagAng, 0, 0);
+          }
+        }
+      }
+      parent.add(supGrp);
+    };
+    const addChuteSegment3D = (parent, p0M, p1M, profStyle, diamM) => {
+      const dir = new THREE.Vector3().subVectors(p1M, p0M);
+      const segLen = dir.length();
+      if (segLen < 0.08) return;
+      const fwd = dir.clone().normalize();
+      const refUp = Math.abs(fwd.y) > 0.985 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+      // Cơ sở trực chuẩn thuận tay phải (x × y = z, det = +1) để trục +Z dọc thân ống & +Y luôn hướng lên trời!
+      const right = new THREE.Vector3().crossVectors(refUp, fwd).normalize();
+      const upPerp = new THREE.Vector3().crossVectors(fwd, right).normalize();
+      const basis = new THREE.Matrix4().makeBasis(right, upPerp, fwd);
+
+      const segGrp = new THREE.Group();
+      segGrp.position.copy(p0M).add(p1M).multiplyScalar(0.5);
+      segGrp.quaternion.setFromRotationMatrix(basis);
+
+      if (profStyle === 'outdoor_box') {
+        // O2: Ống hộp vuông kín mạ kẽm + bích nối bulông + cửa thăm chống kẹt bên hông
+        addBox(diamM, diamM, segLen + 0.04, 0, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
+        const modCnt = Math.max(1, Math.round(segLen / 1.65));
+        for (let mi = 0; mi <= modCnt; mi++) {
+          const lz = ((mi / modCnt) - 0.5) * segLen;
+          addBox(diamM + 0.095, diamM + 0.095, 0.055, 0, 0, lz, lib.steelDark, '#334155', segGrp);
+          addBox(diamM + 0.055, diamM + 0.055, 0.072, 0, 0, lz, lib.gasket, '#1f2937', segGrp);
+        }
+        if (segLen >= 1.45) {
+          const hatchCnt = Math.max(1, Math.floor(segLen / 2.2));
+          for (let hi = 0; hi < hatchCnt; hi++) {
+            const hz = ((hi + 0.5) / hatchCnt - 0.5) * segLen;
+            addBox(0.045, diamM * 0.56, 0.56, diamM * 0.5 + 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp);
+            addBox(0.06, 0.14, 0.05, diamM * 0.5 + 0.045, 0, hz + 0.22, lib.steelDark, '#334155', segGrp);
+            addBox(0.045, diamM * 0.56, 0.56, -diamM * 0.5 - 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp);
+          }
+        }
+      } else if (profStyle === 'outdoor_canopy' || profStyle === 'open_u_trough') {
+        // O3: Máng chữ U thép không gỉ + mái vòm tôn cong che mưa 5 múi + khung gân vòm
+        const tw = Math.max(0.55, diamM);
+        const wallH = Math.max(0.28, tw * 0.44);
+        addBox(tw, 0.05, segLen + 0.04, 0, -wallH * 0.5, 0, lib.inox, '#cbd5e1', segGrp);
+        addBox(0.045, wallH, segLen + 0.04, -tw * 0.5 + 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
+        addBox(0.045, wallH, segLen + 0.04, tw * 0.5 - 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
+        if (profStyle === 'outdoor_canopy') {
+          const archR = tw * 0.56;
+          const facets = 5;
+          const stepA = Math.PI / facets;
+          for (let fi = 0; fi < facets; fi++) {
+            const a = -Math.PI * 0.5 + (fi + 0.5) * stepA;
+            const fx = Math.sin(a) * archR;
+            const fy = wallH * 0.45 + Math.cos(a) * archR * 0.72;
+            const chordW = archR * stepA * 1.12;
+            addBoxRot(chordW, 0.036, segLen + 0.08, fx, fy, 0, lib.canopyRoof, '#64748b', segGrp, 0, 0, -a);
+          }
+          const ribCnt = Math.max(2, Math.round(segLen / 1.35));
+          for (let ri = 0; ri <= ribCnt; ri++) {
+            const rz = ((ri / ribCnt) - 0.5) * segLen;
+            addBox(tw + 0.12, 0.045, 0.045, 0, wallH * 0.48, rz, lib.steelDark, '#334155', segGrp);
+            addBox(tw * 0.62, 0.04, 0.045, 0, wallH * 0.45 + archR * 0.74, rz, lib.steelDark, '#334155', segGrp);
+          }
+        }
+        // Dải vạch cảnh báo vàng-đen ở miệng xả cuối máng
+        addBox(tw + 0.05, 0.06, 0.24, 0, -wallH * 0.5 - 0.01, segLen * 0.5 - 0.14, lib.hazard, '#eab308', segGrp);
+      } else {
+        // O1 / O4 / Ống tròn bích kín mạ kẽm ngoài trời (mô-đun 1.55m nối bích + gioăng EPDM)
+        addCylRot(diamM, segLen + 0.04, 0, 0, 0, lib.inox, '#cbd5e1', segGrp, Math.PI * 0.5, 0, 0);
+        const modCnt = Math.max(1, Math.round(segLen / 1.55));
+        for (let mi = 0; mi <= modCnt; mi++) {
+          const lz = ((mi / modCnt) - 0.5) * segLen;
+          addCylRot(diamM + 0.11, 0.052, 0, 0, lz, lib.steelDark, '#334155', segGrp, Math.PI * 0.5, 0, 0);
+          addCylRot(diamM + 0.065, 0.072, 0, 0, lz, lib.gasket, '#1f2937', segGrp, Math.PI * 0.5, 0, 0);
+        }
+      }
+      parent.add(segGrp);
+    };
 
     const addCatchBin = (parent, bx, bz, bw, bd, bh, bodyMat, hexCol, isWireCage = false) => {
       const wheelR = 0.075;
@@ -762,7 +935,275 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       addBox(L + 0.35, 0.06, W + 0.35, 0, 0.03, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
     }
 
-    if (style === 'inclined_tube') {
+    const diamM = Math.max(0.38, Math.min(0.95, (Number(part.chuteDiameterMm) || (style === 'outdoor_canopy' ? 700 : style === 'outdoor_box' ? 650 : 600)) * MM_TO_M));
+    const autoSupp = part.autoSupports !== false;
+    const isCustomPolyline =
+      (Array.isArray(part.chutePath) && part.chutePath.length >= 2) ||
+      (isThumb && Boolean(part.isChuteDrawTool));
+
+    if (isCustomPolyline) {
+      // Tuyến ống trượt 3D vẽ bằng nét (Polyline Chute — giữ nguyên đường nét khi đổi kiểu vỏ O1/O2/O3/O4!)
+      const rawPath = (Array.isArray(part.chutePath) && part.chutePath.length >= 2)
+        ? part.chutePath
+        : [
+            { dx: -1650, dy: -450, dz: 3650 },
+            { dx: -250, dy: -450, dz: 2350 },
+            { dx: 1250, dy: 450, dz: 1050 }
+          ];
+      const ptsM = rawPath.map(pt => new THREE.Vector3(
+        (Number(pt.dx) || 0) * MM_TO_M,
+        Math.max(0.28, (Number(pt.dz) || 0) * MM_TO_M),
+        (Number(pt.dy) || 0) * MM_TO_M
+      ));
+
+      // 1. Dựng từng đoạn ống 3D theo đúng mặt cắt O1 / O2 / O3 / O4
+      for (let i = 0; i < ptsM.length - 1; i++) {
+        addChuteSegment3D(g, ptsM[i], ptsM[i + 1], style, diamM);
+        // Trụ thép đỡ trung gian cho đoạn vươn ngang dài >= 2.2m
+        if (autoSupp) {
+          const horizRun = Math.hypot(ptsM[i + 1].x - ptsM[i].x, ptsM[i + 1].z - ptsM[i].z);
+          if (horizRun >= 2.2) {
+            const mx = (ptsM[i].x + ptsM[i + 1].x) * 0.5;
+            const my = (ptsM[i].y + ptsM[i + 1].y) * 0.5 - diamM * 0.44;
+            const mz = (ptsM[i].z + ptsM[i + 1].z) * 0.5;
+            const segYaw = -Math.atan2(ptsM[i + 1].z - ptsM[i].z, ptsM[i + 1].x - ptsM[i].x);
+            addOutdoorSupportColumn(
+              g, mx, my, mz, diamM, segYaw,
+              style === 'outdoor_box' ? 'truss' : (style === 'outdoor_facade' ? 'bracket' : 'aframe')
+            );
+          }
+        }
+      }
+
+      // 2. Dựng khớp co khuỷu (elbow) + trụ đỡ thép tại mọi điểm gãy khúc nội bộ
+      for (let i = 1; i < ptsM.length - 1; i++) {
+        const pt = ptsM[i];
+        if (style === 'outdoor_box' || style === 'outdoor_canopy') {
+          addBox(diamM * 1.12, diamM * 1.12, diamM * 1.12, pt.x, pt.y, pt.z, lib.galvFrame, '#94a3b8');
+          addBox(diamM * 1.18, diamM * 0.14, diamM * 1.18, pt.x, pt.y + diamM * 0.52, pt.z, lib.steelDark, '#334155');
+        } else {
+          addSphere(diamM * 1.08, pt.x, pt.y, pt.z, lib.inox, '#cbd5e1');
+        }
+        if (autoSupp && pt.y >= 1.05) {
+          const segYaw = -Math.atan2(ptsM[i + 1].z - ptsM[i].z, ptsM[i + 1].x - ptsM[i].x);
+          addOutdoorSupportColumn(
+            g, pt.x, pt.y - diamM * 0.45, pt.z, diamM, segYaw,
+            style === 'outdoor_box' ? 'truss' : (style === 'outdoor_facade' ? 'bracket' : 'aframe')
+          );
+        }
+      }
+
+      // 3. Miệng nạp đầu trên (cổ xuyên tường chống mưa + mái hắt nước)
+      const pFirst = ptsM[0];
+      const pSecond = ptsM[1];
+      const startYaw = -Math.atan2(pSecond.z - pFirst.z, pSecond.x - pFirst.x);
+      if (!omitUpperIntakes) {
+        const inGrp = new THREE.Group();
+        inGrp.position.set(pFirst.x, pFirst.y, pFirst.z);
+        inGrp.rotation.y = startYaw;
+        addBox(0.14, diamM + 0.36, diamM + 0.36, -0.05, 0, 0, lib.steelDark, '#334155', inGrp);
+        addBoxRot(0.68, 0.05, diamM + 0.42, 0.22, diamM * 0.56 + 0.12, 0, lib.canopyRoof, '#64748b', inGrp, 0, 0, -0.22);
+        addBox(0.32, diamM * 0.86, diamM * 0.86, -0.18, 0.02, 0, lib.inox, '#cbd5e1', inGrp);
+        g.add(inGrp);
+      }
+
+      // 4. Đầu xả dưới cùng + cổ cong chống mưa hắt + bãi thùng rác có mái che & cọc chống va
+      const pLast = ptsM[ptsM.length - 1];
+      const pPrev = ptsM[ptsM.length - 2];
+      const endYaw = -Math.atan2(pLast.z - pPrev.z, pLast.x - pPrev.x);
+      const outGrp = new THREE.Group();
+      outGrp.position.set(pLast.x, 0, pLast.z);
+      outGrp.rotation.y = endYaw + dischargeRad;
+      const dropMouthY = Math.max(0.55, pLast.y);
+      if (style === 'outdoor_box') {
+        addBox(diamM * 0.96, 0.42, diamM * 0.96, 0, dropMouthY - 0.14, 0, lib.galvFrame, '#94a3b8', outGrp);
+        addBox(diamM * 1.04, 0.07, diamM * 1.04, 0, dropMouthY - 0.32, 0, lib.hazard, '#eab308', outGrp);
+      } else {
+        addSphere(diamM * 1.04, 0, dropMouthY, 0, lib.inox, '#cbd5e1', outGrp);
+        addCyl(diamM * 0.94, 0.42, 0.04, dropMouthY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+      }
+      if (hasCatchBin) {
+        addOutdoorBinBay(outGrp, 0.12, 0, 0, style === 'outdoor_canopy', style !== 'outdoor_box');
+      } else if (autoSupp && dropMouthY > 0.65) {
+        addOutdoorSupportColumn(outGrp, 0, dropMouthY - 0.25, 0, diamM, 0, 'aframe');
+      }
+      g.add(outGrp);
+
+      // 5. Nút điều khiển 3D màu xanh ngọc (cho phép kéo sửa trực tiếp trên 3D khi chọn ống hoặc trong thẻ ảnh vẽ tuyến)
+      const showNodes = Boolean(opts.showChuteNodes) || (isThumb && Boolean(part.isChuteDrawTool));
+      if (showNodes) {
+        const nodePickList = opts.chuteNodePickables || null;
+        for (let i = 0; i < ptsM.length; i++) {
+          const pt = ptsM[i];
+          const nodeMesh = new THREE.Mesh(pool.unitSphere, lib.nodeCyan);
+          const nd = isThumb ? 0.42 : 0.34;
+          nodeMesh.scale.set(nd, nd, nd);
+          nodeMesh.position.set(pt.x, pt.y + diamM * 0.56 + 0.14, pt.z);
+          nodeMesh.castShadow = false;
+          nodeMesh.receiveShadow = false;
+          nodeMesh.userData.partId = partId;
+          nodeMesh.userData.chuteNodeHandle = { partId, nodeIdx: i };
+          g.add(nodeMesh);
+          if (canPick && nodePickList) nodePickList.push(nodeMesh);
+          // Tia gióng đứng nối nút xanh xuống thân ống
+          addCyl(0.032, diamM * 0.56 + 0.12, pt.x, pt.y + (diamM * 0.56 + 0.12) * 0.5, pt.z, lib.nodeCyan, '#06b6d4');
+        }
+      }
+      return g;
+    }
+
+    if (style === 'outdoor_round') {
+      // O1: Ống trượt thép tròn ngoài trời (bích kín + trụ chữ A + mái che thùng skip xanh + cọc chống va)
+      const topX = -L * 0.38;
+      const botX = L * 0.24;
+      const topY = totalH + 0.62;
+      const botY = hasCatchBin ? 1.18 : 0.56;
+      const pTop = new THREE.Vector3(topX, topY, 0);
+      const pBot = new THREE.Vector3(botX, botY, 0);
+
+      if (!omitUpperIntakes) {
+        // Mặt bích xuyên tường chống thấm + mái hắt mưa trên đầu ống
+        addBox(0.16, diamM + 0.44, diamM + 0.46, topX - 0.14, topY, 0, lib.steelDark, '#334155');
+        addBox(0.32, diamM * 0.94, diamM * 0.94, topX - 0.02, topY, 0, lib.inox, '#cbd5e1');
+        addBoxRot(0.76, 0.055, diamM + 0.56, topX + 0.16, topY + diamM * 0.58 + 0.14, 0, lib.canopyRoof, '#64748b', g, 0, 0, -0.24);
+      }
+
+      addChuteSegment3D(g, pTop, pBot, 'outdoor_round', diamM);
+
+      if (autoSupp) {
+        const supX = topX * 0.35 + botX * 0.65;
+        const supY = topY * 0.35 + botY * 0.65 - diamM * 0.46;
+        addOutdoorSupportColumn(g, supX, supY, 0, diamM, 0, 'aframe');
+      }
+
+      // Cổ cong xả đáy đổ thẳng vào thùng rác dưới mái che
+      const outGrp = new THREE.Group();
+      outGrp.position.set(botX, 0, 0);
+      outGrp.rotation.y = dischargeRad;
+      addSphere(diamM * 1.05, 0, botY, 0, lib.inox, '#cbd5e1', outGrp);
+      addCyl(diamM * 0.92, 0.38, 0.06, botY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+      if (hasCatchBin) {
+        addOutdoorBinBay(outGrp, 0.10, 0, 0, false, true);
+      }
+      g.add(outGrp);
+    } else if (style === 'outdoor_box') {
+      // O2: Ống hộp thép kín ngoài trời (cửa thăm chống kẹt + sàn thao tác lan can vàng + khung giàn thép hộp)
+      const topX = -L * 0.36;
+      const botX = L * 0.26;
+      const topY = totalH + 0.56;
+      const botY = hasCatchBin ? 1.12 : 0.54;
+      const pTop = new THREE.Vector3(topX, topY, 0);
+      const pBot = new THREE.Vector3(botX, botY, 0);
+
+      if (!omitUpperIntakes) {
+        // Sàn thao tác ngoài tường + lan can an toàn vàng + hộp nạp kín mưa
+        addBox(1.18, 0.09, Math.max(1.38, W * 0.92), topX - 0.18, totalH - 0.02, 0, lib.steelTread, '#8f9aa8');
+        addBoxRot(0.08, 0.08, 0.92, topX - 0.42, totalH - 0.38, -0.52, lib.steelDark, '#334155', g, 0, 0, 0.72);
+        addBoxRot(0.08, 0.08, 0.92, topX - 0.42, totalH - 0.38, 0.52, lib.steelDark, '#334155', g, 0, 0, 0.72);
+        addUpperGuard(g, topX - 0.18, totalH, 0, 1.12, Math.max(1.30, W * 0.88), lib.yellow, '#eab308', false);
+        addBox(0.56, diamM + 0.22, diamM + 0.22, topX - 0.06, topY, 0, lib.galvFrame, '#94a3b8');
+        addBox(0.08, diamM + 0.32, diamM + 0.32, topX - 0.34, topY, 0, lib.steelDark, '#334155');
+      }
+
+      addChuteSegment3D(g, pTop, pBot, 'outdoor_box', diamM);
+
+      if (autoSupp) {
+        const supX = topX * 0.42 + botX * 0.58;
+        const supY = topY * 0.42 + botY * 0.58 - diamM * 0.48;
+        addOutdoorSupportColumn(g, supX, supY, 0, diamM, 0, 'truss');
+      }
+
+      const outGrp = new THREE.Group();
+      outGrp.position.set(botX, 0, 0);
+      outGrp.rotation.y = dischargeRad;
+      addBox(diamM * 0.96, 0.40, diamM * 0.96, 0.04, botY - 0.15, 0, lib.galvFrame, '#94a3b8', outGrp);
+      addBox(diamM * 1.04, 0.075, diamM * 1.04, 0.04, botY - 0.34, 0, lib.hazard, '#eab308', outGrp);
+      if (hasCatchBin) {
+        addOutdoorBinBay(outGrp, 0.14, 0, 0, false, false);
+      }
+      g.add(outGrp);
+    } else if (style === 'outdoor_canopy') {
+      // O3: Máng trượt thép chữ U có mái vòm tôn cong che mưa + 2 khung cổng thép + thùng lưới ngoài trời
+      const topX = -L * 0.38;
+      const botX = L * 0.26;
+      const topY = totalH + 0.44;
+      const botY = hasCatchBin ? 1.04 : 0.46;
+      const pTop = new THREE.Vector3(topX, topY, 0);
+      const pBot = new THREE.Vector3(botX, botY, 0);
+
+      if (!omitUpperIntakes) {
+        addBox(0.18, diamM + 0.46, diamM + 0.46, topX - 0.12, topY + 0.14, 0, lib.steelDark, '#334155');
+        addBox(0.36, 0.05, diamM, topX - 0.02, topY - diamM * 0.22, 0, lib.inox, '#cbd5e1');
+      }
+
+      addChuteSegment3D(g, pTop, pBot, 'outdoor_canopy', diamM);
+
+      if (autoSupp) {
+        const s1X = topX * 0.58 + botX * 0.42;
+        const s1Y = topY * 0.58 + botY * 0.42 - diamM * 0.34;
+        const s2X = topX * 0.18 + botX * 0.82;
+        const s2Y = topY * 0.18 + botY * 0.82 - diamM * 0.34;
+        addOutdoorSupportColumn(g, s1X, s1Y, 0, diamM, 0, 'aframe');
+        addOutdoorSupportColumn(g, s2X, s2Y, 0, diamM, 0, 'aframe');
+      }
+
+      const outGrp = new THREE.Group();
+      outGrp.position.set(botX, 0, 0);
+      outGrp.rotation.y = dischargeRad;
+      if (hasCatchBin) {
+        addOutdoorBinBay(outGrp, 0.24, 0, 0, true, false);
+      }
+      g.add(outGrp);
+    } else if (style === 'outdoor_facade') {
+      // O4: Ống trượt thép tròn nghiêng áp sát mặt đứng tường đa tầng (gom nhánh nạp T2/T3 không lấn lối xe nâng)
+      const pipeZ = 0.24;
+      const topX = -L * 0.36;
+      const botX = L * 0.30;
+      const topY = totalH + 0.68;
+      const botY = hasCatchBin ? 1.16 : 0.54;
+      const pTop = new THREE.Vector3(topX, topY, pipeZ);
+      const pBot = new THREE.Vector3(botX, botY, pipeZ);
+
+      addChuteSegment3D(g, pTop, pBot, 'outdoor_round', diamM);
+
+      // Tay công-xôn thép đỡ bắt dọc mặt ngoài vách tường
+      if (autoSupp) {
+        const brkCnt = Math.max(2, Math.floor(Math.hypot(botX - topX, topY - botY) / 1.8));
+        for (let bi = 0; bi <= brkCnt; bi++) {
+          const frac = bi / brkCnt;
+          const bx = topX + (botX - topX) * frac;
+          const by = topY + (botY - topY) * frac;
+          addOutdoorSupportColumn(g, bx, by, pipeZ, diamM, 0, 'bracket');
+        }
+      }
+
+      // Nhánh cửa nạp kín xuyên vào mặt trong tường tại TỪNG tầng đi qua (T2, T3...)
+      if (!omitUpperIntakes) {
+        for (const iy of intakeYs) {
+          const tFrac = Math.max(0, Math.min(0.95, (topY - (iy + 0.72)) / Math.max(0.5, topY - botY)));
+          const ix = topX + (botX - topX) * tFrac;
+          const inGrp = new THREE.Group();
+          inGrp.position.set(ix, iy + 0.72, pipeZ);
+          inGrp.rotation.y = intakeRad;
+          addSphere(diamM * 1.04, 0, 0, 0, lib.inox, '#cbd5e1', inGrp);
+          addBoxRot(diamM * 0.88, diamM * 0.76, 0.62, 0, 0.14, -diamM * 0.48 - 0.18, lib.galvFrame, '#94a3b8', inGrp, 0.22, 0, 0);
+          addBox(diamM + 0.18, diamM + 0.16, 0.08, 0, 0.20, -diamM * 0.5 - 0.44, lib.steelDark, '#334155', inGrp);
+          addBox(diamM * 0.80, diamM * 0.62, 0.05, 0, 0.20, -diamM * 0.5 - 0.49, lib.yellow, '#eab308', inGrp);
+          g.add(inGrp);
+        }
+      }
+
+      // Cổ xả đáy cong đổ thẳng vào thùng rác có mái che áp sát tường
+      const outGrp = new THREE.Group();
+      outGrp.position.set(botX, 0, pipeZ);
+      outGrp.rotation.y = dischargeRad;
+      addSphere(diamM * 1.04, 0, botY, 0, lib.inox, '#cbd5e1', outGrp);
+      addCyl(diamM * 0.90, 0.36, 0.04, botY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+      if (hasCatchBin) {
+        addOutdoorBinBay(outGrp, 0.08, 0.12, 0, false, true);
+      }
+      g.add(outGrp);
+    } else if (style === 'inclined_tube') {
       const topX = -L * 0.28;
       const botX = L * 0.24;
       const topMouthY = totalH - 0.10;
@@ -1147,6 +1588,60 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
   const L = Math.max(0.7, (Number(part?.l) || 1400) * MM_TO_M);
   const W = Math.max(0.7, (Number(part?.w) || 1200) * MM_TO_M);
   const intakeRad = -degToRad(Number(part?.intakeDirDeg) || 0);
+  const diamM = Math.max(0.38, Math.min(0.95, (Number(part?.chuteDiameterMm) || 600) * MM_TO_M));
+
+  if (Array.isArray(part?.chutePath) && part.chutePath.length >= 2) {
+    // Miệng nạp tầng trên đặt đúng điểm đầu tuyến ống vẽ nét (chutePath[0])
+    const p0 = part.chutePath[0];
+    const p1 = part.chutePath[1];
+    const px = (Number(p0.dx) || 0) * MM_TO_M;
+    const pz = (Number(p0.dy) || 0) * MM_TO_M;
+    const startYaw = -Math.atan2((Number(p1.dy) || 0) - (Number(p0.dy) || 0), (Number(p1.dx) || 0) - (Number(p0.dx) || 0));
+    const inGrp = new THREE.Group();
+    inGrp.position.set(px, 0, pz);
+    inGrp.rotation.y = startYaw;
+    addBox(0.14, diamM + 0.36, diamM + 0.36, -0.05, 0.72, 0, lib.steelDark, '#334155', inGrp);
+    addBoxRot(0.68, 0.05, diamM + 0.42, 0.22, 0.72 + diamM * 0.56 + 0.12, 0, lib.canopyRoof, '#64748b', inGrp, 0, 0, -0.22);
+    addBox(0.36, diamM * 0.86, diamM * 0.86, -0.18, 0.72, 0, lib.inox, '#cbd5e1', inGrp);
+    addBox(0.06, diamM * 0.62, diamM * 0.72, -0.37, 0.74, 0, lib.yellow, '#eab308', inGrp);
+    g.add(inGrp);
+    return g;
+  }
+
+  if (style === 'outdoor_round' || style === 'outdoor_box' || style === 'outdoor_canopy') {
+    const topX = style === 'outdoor_box' ? -L * 0.36 : -L * 0.38;
+    if (style === 'outdoor_box') {
+      addBox(1.18, 0.09, Math.max(1.38, W * 0.92), topX - 0.18, -0.02, 0, lib.steelTread, '#8f9aa8');
+      addUpperGuard(g, topX - 0.18, 0, 1.12, Math.max(1.30, W * 0.88), lib.yellow, '#eab308', false);
+      addBox(0.56, diamM + 0.22, diamM + 0.22, topX - 0.06, 0.56, 0, lib.galvFrame, '#94a3b8');
+      addBox(0.08, diamM + 0.32, diamM + 0.32, topX - 0.34, 0.56, 0, lib.steelDark, '#334155');
+    } else if (style === 'outdoor_canopy') {
+      addBox(0.18, diamM + 0.46, diamM + 0.46, topX - 0.12, 0.58, 0, lib.steelDark, '#334155');
+      addBox(0.36, 0.05, diamM, topX - 0.02, 0.22, 0, lib.inox, '#cbd5e1');
+      addBox(0.06, diamM * 0.64, diamM * 0.76, topX - 0.22, 0.58, 0, lib.yellow, '#eab308');
+    } else {
+      addBox(0.16, diamM + 0.44, diamM + 0.46, topX - 0.14, 0.62, 0, lib.steelDark, '#334155');
+      addBox(0.32, diamM * 0.94, diamM * 0.94, topX - 0.02, 0.62, 0, lib.inox, '#cbd5e1');
+      addBoxRot(0.76, 0.055, diamM + 0.56, topX + 0.16, 0.62 + diamM * 0.58 + 0.14, 0, lib.canopyRoof, '#64748b', g, 0, 0, -0.24);
+    }
+    return g;
+  }
+
+  if (style === 'outdoor_facade') {
+    const pipeZ = 0.24;
+    const topX = -L * 0.36;
+    const botX = L * 0.30;
+    const tFrac = isTop ? 0 : 0.42;
+    const ix = topX + (botX - topX) * tFrac;
+    const inGrp = new THREE.Group();
+    inGrp.position.set(ix, 0.72, pipeZ);
+    inGrp.rotation.y = intakeRad;
+    addBoxRot(diamM * 0.88, diamM * 0.76, 0.62, 0, 0.14, -diamM * 0.48 - 0.18, lib.galvFrame, '#94a3b8', inGrp, 0.22, 0, 0);
+    addBox(diamM + 0.18, diamM + 0.16, 0.08, 0, 0.20, -diamM * 0.5 - 0.44, lib.steelDark, '#334155', inGrp);
+    addBox(diamM * 0.80, diamM * 0.62, 0.05, 0, 0.20, -diamM * 0.5 - 0.49, lib.yellow, '#eab308', inGrp);
+    g.add(inGrp);
+    return g;
+  }
 
   if (style === 'inclined_tube') {
     const topX = -L * 0.28;
@@ -1611,6 +2106,7 @@ export class FactoryScene3D {
     this.structHandlePickables = [];
     this.railDevicePickables = [];
     this.convEndHandlePickables = [];
+    this.chuteNodePickables = [];
     this.routePickables = [];
     this._hoveredRouteKey = null;
     this._stripeTexCache = new Map();
@@ -3540,6 +4036,7 @@ export class FactoryScene3D {
     this.pickables = this.pickables.filter(m => !changedSet.has(m?.userData?.partId));
     this.railDevicePickables = this.railDevicePickables.filter(m => !changedSet.has(m?.userData?.partId));
     this.convEndHandlePickables = this.convEndHandlePickables.filter(m => !changedSet.has(m?.userData?.convEndHandle?.partId));
+    this.chuteNodePickables = (this.chuteNodePickables || []).filter(m => !changedSet.has(m?.userData?.chuteNodeHandle?.partId));
 
     const hasIsolate = Boolean(this.store.isolateTarget);
     const rebuiltItems = [];
@@ -3658,6 +4155,7 @@ export class FactoryScene3D {
     this.structHandlePickables = [];
     this.railDevicePickables = [];
     this.convEndHandlePickables = [];
+    this.chuteNodePickables = [];
   }
 
   _getOrCreateLevelGroup(levelId = 'lv-1') {
@@ -4267,6 +4765,83 @@ export class FactoryScene3D {
     this._disposeOverlayGroup(this.routeDraftGroup);
     if (points.length) {
       this._drawPolylineRoute(this.routeDraftGroup, points, elevMm, 0x38bdf8, false);
+    }
+    this.requestRender();
+  }
+
+  /**
+   * Hiển thị đường ống trượt rác 3D xem trước trực tiếp (màu Xanh/Vàng/Đỏ theo độ dốc trọng lực thực tế).
+   * Dùng toàn bộ unitBox/unitCyl/unitSphere & material _sharedCached nên 0 cấp phát GPU khi rê chuột 60 FPS!
+   */
+  setChuteDraftOverlay(worldPointsMm = [], opts = {}) {
+    if (!this.routeDraftGroup || !this.THREE) return;
+    this._disposeOverlayGroup(this.routeDraftGroup);
+    if (!Array.isArray(worldPointsMm) || !worldPointsMm.length) {
+      this.requestRender();
+      return;
+    }
+    const THREE = this.THREE;
+    const pool = _getArchPool(THREE);
+    const lib = _buildArchMaterials(THREE, pool, null, false);
+    const baseElevMm = Number(opts.baseElevMm) || 0;
+    const diamM = Math.max(0.38, Math.min(0.95, (Number(opts.diameterMm) || 600) * MM_TO_M));
+    const isBox = opts.style === 'outdoor_box';
+    const ptsM = worldPointsMm.map(pt => new THREE.Vector3(
+      (Number(pt.x) || 0) * MM_TO_M,
+      Math.max(0.15, ((Number(pt.z) || 0) + baseElevMm) * MM_TO_M),
+      (Number(pt.y) || 0) * MM_TO_M
+    ));
+    const analysis = ptsM.length >= 2 ? analyzeChutePath(worldPointsMm, opts) : null;
+
+    // 1. Nút điểm & tia gióng thẳng đứng xuống nền tầng xả
+    for (let i = 0; i < ptsM.length; i++) {
+      const pt = ptsM[i];
+      const sp = new THREE.Mesh(pool.unitSphere, lib.nodeCyan);
+      const sd = i === 0 || i === ptsM.length - 1 ? 0.36 : 0.28;
+      sp.scale.set(sd, sd, sd);
+      sp.position.copy(pt);
+      this.routeDraftGroup.add(sp);
+
+      const dropH = Math.max(0.05, pt.y - baseElevMm * MM_TO_M);
+      const leg = new THREE.Mesh(pool.unitCyl, lib.nodeCyan);
+      leg.scale.set(0.04, dropH, 0.04);
+      leg.position.set(pt.x, baseElevMm * MM_TO_M + dropH * 0.5, pt.z);
+      this.routeDraftGroup.add(leg);
+    }
+
+    // 2. Đoạn ống xem trước tô màu theo độ dốc từng đoạn
+    if (ptsM.length >= 2) {
+      for (let i = 0; i < ptsM.length - 1; i++) {
+        const p0 = ptsM[i];
+        const p1 = ptsM[i + 1];
+        const dir = new THREE.Vector3().subVectors(p1, p0);
+        const segLen = dir.length();
+        if (segLen < 0.05) continue;
+        const segInfo = analysis?.segments?.[i];
+        const mat = segInfo?.status === 'bad'
+          ? lib.draftBad
+          : (segInfo?.status === 'warn' ? lib.draftWarn : lib.draftOk);
+        const fwd = dir.clone().normalize();
+        const refUp = Math.abs(fwd.y) > 0.985 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+        const right = new THREE.Vector3().crossVectors(refUp, fwd).normalize();
+        const upPerp = new THREE.Vector3().crossVectors(fwd, right).normalize();
+        const basis = new THREE.Matrix4().makeBasis(right, upPerp, fwd);
+
+        const segGrp = new THREE.Group();
+        segGrp.position.copy(p0).add(p1).multiplyScalar(0.5);
+        segGrp.quaternion.setFromRotationMatrix(basis);
+        if (isBox) {
+          const m = new THREE.Mesh(pool.unitBox, mat);
+          m.scale.set(diamM, diamM, segLen);
+          segGrp.add(m);
+        } else {
+          const m = new THREE.Mesh(pool.unitCyl, mat);
+          m.scale.set(diamM, segLen, diamM);
+          m.rotation.x = Math.PI * 0.5;
+          segGrp.add(m);
+        }
+        this.routeDraftGroup.add(segGrp);
+      }
     }
     this.requestRender();
   }
@@ -5128,6 +5703,7 @@ export class FactoryScene3D {
     addList(this.structHandlePickables);
     addList(this.railDevicePickables);
     addList(this.convEndHandlePickables);
+    addList(this.chuteNodePickables);
     addList(this.routePickables);
     addList(this.floorPickerPickables);
 
@@ -5217,6 +5793,7 @@ export class FactoryScene3D {
           node.userData?.railDevice ||
           node.userData?.isMountedAcc ||
           node.userData?.convEndHandle ||
+          node.userData?.chuteNodeHandle ||
           node.userData?.isFloatingLabel
         ) {
           return;
@@ -5819,6 +6396,12 @@ export class FactoryScene3D {
       const omitUpperIntakes = isTrashChutePart(part) &&
         part.id !== '__ghost__' &&
         resolveTrashChuteSpan(part, levelsArr).intakeLevels.length > 0;
+      const showChuteNodes = isTrashChutePart(part) &&
+        part.id !== '__ghost__' &&
+        isSel &&
+        this.store?.selectedIds?.size === 1 &&
+        Array.isArray(part.chutePath) &&
+        part.chutePath.length >= 2;
       const archMesh = buildArchitecturalPartMesh(THREE, part, {
         state,
         isSel,
@@ -5826,6 +6409,8 @@ export class FactoryScene3D {
         pickables: this.pickables,
         levels: levelsArr,
         omitUpperIntakes,
+        showChuteNodes,
+        chuteNodePickables: this.chuteNodePickables,
         getMat: (c, st, sel, op) => this._getMat(c, st, sel, op)
       });
       g.add(archMesh);
@@ -6035,6 +6620,26 @@ export class FactoryScene3D {
       const pLv = this.resolveHitVisualLevelId(h.object, p);
       if (slabOcc && slabOcc.levelId !== pLv && slabOcc.distance + 0.025 < h.distance) continue;
       return ch;
+    }
+    return null;
+  }
+
+  pickChuteNodeAt(clientX, clientY) {
+    if (this.mode !== 'three' || !this.camera || !this.chuteNodePickables?.length || this.store?.floorPickerOpen) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera({ x: ndcX, y: ndcY }, this.camera);
+    const hits = this.raycaster.intersectObjects(this.chuteNodePickables, false);
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      if (!this._isObjectChainVisible(h.object)) continue;
+      const nh = h.object?.userData?.chuteNodeHandle;
+      if (!nh?.partId) continue;
+      const p = this.store?.getPart?.(nh.partId);
+      if (!p || !Array.isArray(p.chutePath) || nh.nodeIdx < 0 || nh.nodeIdx >= p.chutePath.length) continue;
+      return nh;
     }
     return null;
   }
