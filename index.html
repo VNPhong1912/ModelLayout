@@ -51,6 +51,7 @@
             <button type="button" id="btnOpenProjectJson"><i data-ico="upload"></i> <span data-i18n="proj_open_json">Mở dự án (.json)</span></button>
             <input type="file" id="inpProjectJsonFile" accept=".json,.factory.json,application/json" class="hidden" />
             <div class="pop-sep" data-share-hide-viewonly="1"></div>
+            <button type="button" id="btnMenuBlueprintUnderlay"><i data-ico="layers"></i> <span data-i18n="ul_menu_open">Nền bản vẽ 2D (PNG/DXF/DWG)</span></button>
             <button type="button" id="btnOpenImport"><i data-ico="upload"></i> <span data-i18n="import_cad">Nhập CAD / 3D</span></button>
             <button type="button" id="btnExport"><i data-ico="download"></i> <span data-i18n="export_dxf">Xuất DXF</span></button>
             <button type="button" id="btnMenuRecord">
@@ -802,6 +803,100 @@
       <div id="accRows" class="acc-rows"></div>
     </aside>
 
+    <!-- Bảng Nền Bản Vẽ 2D theo tầng (Lớp phủ sàn độc lập — tối giản không chú thích thừa) -->
+    <aside id="underlayPanel" class="underlay-panel hidden" role="dialog" aria-label="2D Blueprint Underlay">
+      <div class="ul-head">
+        <div class="ul-title"><i data-ico="layers" class="ico sm"></i> <span data-i18n="ul_panel_title">Nền bản vẽ 2D</span></div>
+        <button type="button" class="round-btn sm" id="btnCloseUnderlay" title="Esc"><i data-ico="x"></i></button>
+      </div>
+
+      <div class="ul-floor-row">
+        <label for="selUlFloor" data-i18n="ul_lbl_floor">Tầng áp dụng</label>
+        <select id="selUlFloor"></select>
+        <span id="lblUlDims" class="ul-dims-pill">—</span>
+      </div>
+
+      <div class="ul-tabs" role="tablist">
+        <button type="button" id="ulTabPng" class="ul-tab active" data-ul-tab="png" role="tab">
+          <span class="ul-rec-dot" aria-hidden="true"></span>
+          <span data-i18n="ul_tab_png">Ảnh PNG/JPG</span>
+        </button>
+        <button type="button" id="ulTabDxf" class="ul-tab" data-ul-tab="dxf" role="tab">
+          <span data-i18n="ul_tab_dxf">Vector .DXF</span>
+        </button>
+        <button type="button" id="ulTabDwg" class="ul-tab" data-ul-tab="dwg" role="tab">
+          <span data-i18n="ul_tab_dwg">Tệp .DWG</span>
+        </button>
+      </div>
+
+      <!-- Tab 1: Ảnh PNG / JPG / WebP + Ctrl+V -->
+      <div id="ulPanePng" class="ul-drop-box">
+        <div class="ul-btn-row">
+          <button type="button" id="btnUlPickImg" class="ul-btn primary" data-i18n-title="ul_png_desc"><i data-ico="upload" class="ico xs"></i> <span data-i18n="ul_btn_pick_img">Chọn ảnh PNG/JPG</span></button>
+          <kbd class="ul-kbd" title="Ctrl+V">Ctrl+V</kbd>
+          <input type="file" id="inpUlImg" accept="image/png,image/jpeg,image/webp,image/bmp" class="hidden" />
+        </div>
+        <div class="ul-btn-row">
+          <button type="button" id="btnUlInvertCad" class="ul-btn" aria-pressed="false"><span data-i18n="ul_btn_invert">Đảo nền đen CAD</span></button>
+          <button type="button" id="btnUlKnockout" class="ul-btn" aria-pressed="false"><span data-i18n="ul_btn_knockout">Lọc trong suốt</span></button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Vector .DXF -->
+      <div id="ulPaneDxf" class="ul-drop-box hidden">
+        <div class="ul-prop-row">
+          <label for="selUlDxfUnit" data-i18n="ul_lbl_dxf_unit">Đơn vị DXF</label>
+          <select id="selUlDxfUnit">
+            <option value="auto" data-i18n="ul_unit_auto">Tự nhận (INSUNITS)</option>
+            <option value="mm">mm (1:1)</option>
+            <option value="cm">cm (×10)</option>
+            <option value="m">m (×1000)</option>
+            <option value="inch">inch (×25.4)</option>
+          </select>
+        </div>
+        <div class="ul-btn-row">
+          <button type="button" id="btnUlPickDxf" class="ul-btn primary" data-i18n-title="ul_dxf_desc"><i data-ico="upload" class="ico xs"></i> <span data-i18n="ul_btn_pick_dxf">Chọn tệp .DXF</span></button>
+          <input type="file" id="inpUlDxf" accept=".dxf" class="hidden" />
+        </div>
+        <div id="ulDxfLayersBox" class="ul-layers-box hidden"></div>
+      </div>
+
+      <!-- Tab 3: Tệp .DWG -->
+      <div id="ulPaneDwg" class="ul-drop-box warn hidden">
+        <div class="ul-btn-row">
+          <button type="button" id="btnUlPickDwg" class="ul-btn primary" data-i18n-title="ul_dwg_desc"><i data-ico="upload" class="ico xs"></i> <span data-i18n="ul_btn_pick_dwg">Chọn tệp .DWG</span></button>
+          <input type="file" id="inpUlDwg" accept=".dwg" class="hidden" />
+          <button type="button" id="btnUlJumpPng" class="ul-btn"><span data-i18n="ul_btn_use_png">Chuyển sang Ảnh PNG</span></button>
+        </div>
+        <div id="ulDwgNotice" class="ul-notice hidden"></div>
+      </div>
+
+      <div id="ulEmptyState" class="ul-empty-state" data-i18n="ul_no_layer">Chưa có nền bản vẽ ở tầng này</div>
+
+      <div id="ulControlsBox" class="ul-controls-box hidden">
+        <div class="ul-prop-row">
+          <label for="rngUlOpacity" data-i18n="ul_lbl_opacity">Độ mờ nền</label>
+          <input type="range" id="rngUlOpacity" min="10" max="100" step="2" value="82" />
+          <span id="lblUlOpacity" class="ul-val-tag">82%</span>
+        </div>
+
+        <div class="ul-btn-grid">
+          <button type="button" id="btnUlCal2Pt" class="ul-btn"><i data-ico="ruler" class="ico xs"></i> <span data-i18n="ul_btn_cal2pt">Căn tỷ lệ 2 điểm</span></button>
+          <button type="button" id="btnUlRot90" class="ul-btn"><i data-ico="rotate" class="ico xs"></i> <span data-i18n="ul_btn_rot90">Xoay 90°</span></button>
+          <button type="button" id="btnUlMove" class="ul-btn"><i data-ico="move" class="ico xs"></i> <span data-i18n="ul_btn_move">Dịch nền</span></button>
+          <button type="button" id="btnUlLock" class="ul-btn on" aria-pressed="true"><span data-i18n="ul_btn_lock">Khóa nền</span></button>
+          <button type="button" id="btnUlSnap" class="ul-btn on" aria-pressed="true"><i data-ico="grid" class="ico xs"></i> <span data-i18n="ul_btn_snap">Bắt điểm nền</span></button>
+          <button type="button" id="btnUlAutoSlab" class="ul-btn"><i data-ico="plus" class="ico xs"></i> <span data-i18n="ul_btn_auto_slab">Tạo sàn theo nền</span></button>
+        </div>
+
+        <div class="ul-footer-row">
+          <button type="button" id="btnUlVisible" class="ul-btn on" aria-pressed="true"><i data-ico="eye" class="ico xs"></i> <span data-i18n="ul_btn_visible">Hiện nền</span></button>
+          <button type="button" id="btnUlHidePresent" class="ul-btn on" aria-pressed="true"><span data-i18n="ul_btn_hide_present">Ẩn khi trình chiếu</span></button>
+          <button type="button" id="btnUlDelete" class="ul-btn danger"><i data-ico="trash" class="ico xs"></i> <span data-i18n="ul_btn_delete">Xóa nền tầng này</span></button>
+        </div>
+      </div>
+    </aside>
+
     <div id="placeHint" class="place-hint hidden"></div>
 
     <!-- Thanh gọn nổi nhẹ khi ĐANG VẼ (sau khi bấm nút Vẽ và thu gọn bảng Mặt bằng) -->
@@ -1016,8 +1111,10 @@
               <button type="button" id="btnTypeSlabSize" class="btool-sub">
                 <i data-ico="ruler"></i> <span data-i18n="custom_size">Nhập kích thước</span>
               </button>
+              <button type="button" id="btnLayoutBlueprintUnderlay" class="btool-sub">
+                <i data-ico="layers"></i> <span data-i18n="ul_menu_open">Nền bản vẽ 2D (PNG/DXF/DWG)</span>
+              </button>
             </div>
-            <div class="layout-edit-tip" data-i18n="dblclick_edit_tip">Mẹo: Nhấp đúp chuột trái trực tiếp lên Sàn, Tường hoặc Vạch 5S để sửa</div>
           </div>
 
           <!-- Cấu hình Vẽ Vạch 5S / Lối đi Vàng -->
@@ -1088,7 +1185,6 @@
                 <i data-ico="ruler"></i> <span data-i18n="custom_size">Nhập kích thước</span>
               </button>
             </div>
-            <div class="layout-edit-tip" data-i18n="dblclick_edit_tip">Mẹo: Nhấp đúp chuột trái trực tiếp lên Sàn, Tường hoặc Vạch 5S để sửa</div>
           </div>
         </div>
       </div>

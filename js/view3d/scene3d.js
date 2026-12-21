@@ -34,6 +34,7 @@ import {
 import { computeVisibleBounds } from './visibility.js';
 import { LibraryModelCache } from './modelCache.js';
 import { FloorMaterialSystem } from './floorMaterials.js';
+import { buildUnderlayObject3D, disposeUnderlayObject3D } from './blueprintUnderlay.js';
 import { getStudioPbrTextures } from './pbrStudioTextures.js';
 import { getParametricModuleForPart } from '../parts/registry.js';
 import { BELT_CONVEYOR_1M_MODULE, mergeConveyorStaticMeshes } from '../parts/beltConveyor1m.js';
@@ -1941,6 +1942,14 @@ export class FactoryScene3D {
     this.controls.rotateSpeed = 0.90;
     this.controls.zoomSpeed = 1.08;
     this.controls.panSpeed = 0.92;
+    if (this.THREE?.MOUSE) {
+      this.controls.mouseButtons = {
+        LEFT: this.THREE.MOUSE.PAN,
+        MIDDLE: this.THREE.MOUSE.PAN,
+        RIGHT: this.THREE.MOUSE.ROTATE
+      };
+    }
+    this.controls.screenSpacePanning = false;
     this.controls.maxPolarAngle = Math.PI * 0.492;
     this.controls.minDistance = 1.6;
     this.controls.maxDistance = 520.0;
@@ -4136,6 +4145,12 @@ export class FactoryScene3D {
     this._renderedSelMarkingId = null;
     this._renderedSelPathId = null;
     this.activeFloorGuideGroup = null;
+    if (this._blueprintUnderlayGroups) {
+      for (const uGrp of this._blueprintUnderlayGroups.values()) {
+        disposeUnderlayObject3D(uGrp);
+      }
+      this._blueprintUnderlayGroups.clear();
+    }
     this.levelLayerGroups?.clear?.();
     this.workshopLayerGroups?.clear?.();
     this._disposeOverlayGroup(this.floorPickerGroup);
@@ -4841,6 +4856,203 @@ export class FactoryScene3D {
           segGrp.add(m);
         }
         this.routeDraftGroup.add(segGrp);
+      }
+    }
+    this.requestRender();
+  }
+
+  /**
+   * Đồng bộ lớp phủ Nền Bản Vẽ 2D (PNG / DXF / DWG Underlay) độc lập theo từng tầng.
+   * Không thêm vào pickables, không tham gia mô phỏng, tự giải phóng GPU texture/geometry cũ.
+   */
+  setBlueprintUnderlays(entriesMap, opts = {}) {
+    this._blueprintUnderlayData = entriesMap instanceof Map ? entriesMap : new Map();
+    this._blueprintUnderlayOpts = {
+      isPresent: Boolean(opts.isPresent),
+      isDarkTheme: opts.isDarkTheme !== undefined ? Boolean(opts.isDarkTheme) : (this._visualTheme === 'dark')
+    };
+    this._rebuildBlueprintUnderlays({ syncSpatial: true });
+    this.requestRender();
+  }
+
+  _rebuildBlueprintUnderlays({ syncSpatial = false } = {}) {
+    if (!this._blueprintUnderlayGroups) this._blueprintUnderlayGroups = new Map();
+    for (const oldGrp of this._blueprintUnderlayGroups.values()) {
+      disposeUnderlayObject3D(oldGrp);
+    }
+    this._blueprintUnderlayGroups.clear();
+
+    if (!this.THREE || this.mode !== 'three' || !this.rootGroup) return;
+    if (!this._blueprintUnderlayData || this._blueprintUnderlayData.size === 0) return;
+
+    const isPresent = Boolean(this._blueprintUnderlayOpts?.isPresent || this._presentationActive);
+    const isDarkTheme = this._blueprintUnderlayOpts?.isDarkTheme !== undefined
+      ? Boolean(this._blueprintUnderlayOpts.isDarkTheme)
+      : (this._visualTheme === 'dark');
+    const maxAnisotropy = this.renderer?.capabilities?.getMaxAnisotropy
+      ? Math.min(4, this.renderer.capabilities.getMaxAnisotropy())
+      : 4;
+
+    for (const [lvId, entry] of this._blueprintUnderlayData.entries()) {
+      if (!entry || entry.visible === false) continue;
+      if (isPresent && entry.hideInPresent !== false) continue;
+
+      const uGrp = buildUnderlayObject3D(
+        this.THREE,
+        { ...entry, levelId: lvId },
+        {
+          isDarkTheme,
+          maxAnisotropy,
+          onTextureReady: () => this.requestRender()
+        }
+      );
+      if (entry.kind === 'dxf') {
+        const dxfHex = isDarkTheme ? 0x0ea5e9 : 0x0f172a;
+        uGrp.traverse?.((obj) => {
+          if (obj.isLineSegments && obj.material?.color) obj.material.color.setHex(dxfHex);
+        });
+      }
+      const lvElevMm = this.store?.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(lvId)
+        : (this.store?.getLevelElevationMm ? this.store.getLevelElevationMm(lvId) : 0);
+      uGrp.position.y = (Number(lvElevMm) || 0) * MM_TO_M + 0.015;
+
+      const lvGrp = this._getOrCreateLevelGroup(lvId);
+      lvGrp.add(uGrp);
+      this._blueprintUnderlayGroups.set(lvId, uGrp);
+
+      if (syncSpatial) {
+        const st = this._spatialLvState?.get(lvId);
+        const curOp = st
+          ? st.curOp
+          : ((this.store?.getLevelDisplayMode?.(lvId) === 'hidden') ? 0 : 1);
+        if (curOp < 0.992) {
+          this._setLevelPickerOpacityFast(lvGrp, curOp, { skipWorkshopSubgroups: true, force: true });
+        }
+      }
+    }
+  }
+
+  updateBlueprintUnderlayTransform(levelId, xMm, yMm, rotDeg = 0) {
+    const uGrp = this._blueprintUnderlayGroups?.get(levelId);
+    if (!uGrp) return false;
+    uGrp.position.x = (Number(xMm) || 0) * MM_TO_M;
+    uGrp.position.z = (Number(yMm) || 0) * MM_TO_M;
+    uGrp.rotation.y = -degToRad(Number(rotDeg) || 0);
+    this.requestRender();
+    return true;
+  }
+
+  updateBlueprintUnderlayOpacity(levelId, opacity) {
+    const uGrp = this._blueprintUnderlayGroups?.get(levelId);
+    if (!uGrp) return false;
+    const op = Math.max(0.05, Math.min(1, Number(opacity) || 0.82));
+    uGrp.traverse?.((obj) => {
+      if (obj.material && !Array.isArray(obj.material)) {
+        obj.material.opacity = op;
+        if (obj.material.userData) obj.material.userData.baseOpacity = op;
+      }
+    });
+    this.requestRender();
+    return true;
+  }
+
+  /**
+   * Di chuyển khung nhìn theo độ lệch pixel màn hình (dùng cho kéo nhấn con lăn chuột giữa kể cả khi đang vẽ tường/lối đi).
+   */
+  panByScreenDelta(deltaX, deltaY) {
+    const dx = Number(deltaX) || 0;
+    const dy = Number(deltaY) || 0;
+    if (!dx && !dy) return;
+    if (this.mode !== 'three' || !this.camera || !this.controls || !this.THREE) {
+      const panScale = (this.fbDist || 22000) * 0.0014;
+      const yaw = this.fbYaw || 0;
+      this.camTargetMm.x -= (dx * Math.cos(yaw) + dy * Math.sin(yaw)) * panScale;
+      this.camTargetMm.y -= (-dx * Math.sin(yaw) + dy * Math.cos(yaw)) * panScale;
+      this.requestRender();
+      return;
+    }
+
+    const THREE = this.THREE;
+    if (!this._panTmpRight) this._panTmpRight = new THREE.Vector3();
+    if (!this._panTmpUp) this._panTmpUp = new THREE.Vector3();
+    if (!this._panTmpOffset) this._panTmpOffset = new THREE.Vector3();
+    if (!this._panTmpEye) this._panTmpEye = new THREE.Vector3();
+
+    const cam = this.camera;
+    const elW = Math.max(1, this.canvas?.clientWidth || 1200);
+    const elH = Math.max(1, this.canvas?.clientHeight || 800);
+    const panSpeed = Number(this.controls.panSpeed) || 0.92;
+
+    let distX = 0;
+    let distY = 0;
+    if (cam.isPerspectiveCamera) {
+      this._panTmpEye.copy(cam.position).sub(this.controls.target);
+      const targetDist = this._panTmpEye.length() * Math.tan(((cam.fov || 45) * 0.5) * Math.PI / 180);
+      distX = (2 * dx * targetDist * panSpeed) / elH;
+      distY = (2 * dy * targetDist * panSpeed) / elH;
+    } else if (cam.isOrthographicCamera) {
+      const z = Math.max(1e-4, cam.zoom || 1);
+      distX = (dx * (cam.right - cam.left) * panSpeed) / z / elW;
+      distY = (dy * (cam.top - cam.bottom) * panSpeed) / z / elH;
+    } else {
+      return;
+    }
+
+    cam.updateMatrix();
+    this._panTmpRight.setFromMatrixColumn(cam.matrix, 0);
+    if (this.controls.screenSpacePanning !== false) {
+      this._panTmpUp.setFromMatrixColumn(cam.matrix, 1);
+    } else {
+      this._panTmpUp.crossVectors(cam.up, this._panTmpRight);
+    }
+
+    this._panTmpOffset.copy(this._panTmpRight).multiplyScalar(-distX).addScaledVector(this._panTmpUp, distY);
+    cam.position.add(this._panTmpOffset);
+    this.controls.target.add(this._panTmpOffset);
+    cam.updateMatrixWorld();
+
+    this.camTargetMm.x = this.controls.target.x / MM_TO_M;
+    this.camTargetMm.y = this.controls.target.z / MM_TO_M;
+    this.camTargetMm.z = this.controls.target.y / MM_TO_M;
+    this._notifyCameraChange?.();
+    this.requestRender();
+  }
+
+  /**
+   * Hiển thị mốc điểm A–B hiệu chuẩn tỷ lệ 2 điểm trên mặt sàn tầng đang chọn (dùng pool _sharedCached).
+   */
+  setUnderlayCalibrationOverlay(ptsMm = [], elevMm = 0) {
+    if (!this.routeDraftGroup || !this.THREE) return;
+    this._disposeOverlayGroup(this.routeDraftGroup);
+    if (!Array.isArray(ptsMm) || !ptsMm.length) {
+      this.requestRender();
+      return;
+    }
+    const THREE = this.THREE;
+    const pool = _getArchPool(THREE);
+    const lib = _buildArchMaterials(THREE, pool, null, false);
+    const yM = (Number(elevMm) || 0) * MM_TO_M + 0.08;
+    const ptsM = ptsMm.map(pt => new THREE.Vector3((Number(pt.x) || 0) * MM_TO_M, yM, (Number(pt.y) || 0) * MM_TO_M));
+
+    for (let i = 0; i < ptsM.length; i++) {
+      const sp = new THREE.Mesh(pool.unitSphere, lib.nodeCyan);
+      sp.scale.set(0.32, 0.32, 0.32);
+      sp.position.copy(ptsM[i]);
+      this.routeDraftGroup.add(sp);
+    }
+    if (ptsM.length >= 2) {
+      const p0 = ptsM[0];
+      const p1 = ptsM[1];
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz);
+      if (len >= 0.05) {
+        const bar = new THREE.Mesh(pool.unitBox, lib.nodeCyan);
+        bar.scale.set(0.08, 0.04, len);
+        bar.position.set((p0.x + p1.x) * 0.5, yM, (p0.z + p1.z) * 0.5);
+        bar.rotation.y = Math.atan2(dx, dz);
+        this.routeDraftGroup.add(bar);
       }
     }
     this.requestRender();
@@ -5608,6 +5820,9 @@ export class FactoryScene3D {
     this.rootGroup.updateMatrixWorld(true);
     this._batchWorkshopStaticMeshes();
 
+    // 5a2. Dựng lại lớp phủ Nền Bản Vẽ 2D theo tầng (tách biệt hoàn toàn khỏi batch tĩnh & pickables)
+    this._rebuildBlueprintUnderlays();
+
     // 5b & 5c. Lớp phủ 3D Tách lớp & Đồng bộ vị trí/độ mờ không gian mượt 60 FPS
     this._rebuildFloorPickerOverlay();
     const keepPickerAnimated = Boolean(this._spatialRaf || (this.store.floorPickerOpen && this._spatialLvState?.size > 0));
@@ -5770,6 +5985,7 @@ export class FactoryScene3D {
           node === this.floorPickerGroup ||
           node === this.upperAnchorGroup ||
           node === this.snapAnchorRingGroup ||
+          node.userData?.isBlueprintUnderlay ||
           node.userData?.isElevatorPortal ||
           node.userData?.isChutePortal
         ) {
@@ -9918,14 +10134,28 @@ export class FactoryScene3D {
       try {
         const mod = await import('../lib/GLTFExporter.js');
         const exporter = new mod.GLTFExporter();
-        const glbBuffer = await new Promise((resolve, reject) => {
-          exporter.parse(
-            this.rootGroup,
-            (result) => resolve(result),
-            (err) => reject(err),
-            { binary: true }
-          );
-        });
+        const hiddenUnderlays = [];
+        if (this._blueprintUnderlayGroups?.size) {
+          for (const uGrp of this._blueprintUnderlayGroups.values()) {
+            if (uGrp && uGrp.visible) {
+              uGrp.visible = false;
+              hiddenUnderlays.push(uGrp);
+            }
+          }
+        }
+        let glbBuffer;
+        try {
+          glbBuffer = await new Promise((resolve, reject) => {
+            exporter.parse(
+              this.rootGroup,
+              (result) => resolve(result),
+              (err) => reject(err),
+              { binary: true }
+            );
+          });
+        } finally {
+          for (const uGrp of hiddenUnderlays) uGrp.visible = true;
+        }
         return {
           blob: new Blob([glbBuffer], { type: 'model/gltf-binary' }),
           ext: 'glb'

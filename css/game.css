@@ -10165,6 +10165,7 @@ body.share-view-locked #btnShareImportFcad {
 .tray.tray-context-mode,
 .acc-panel,
 .acc-panel.ctx-pos,
+.underlay-panel,
 .sel-toolbar,
 .arch-edit-pop,
 .prod-board,
@@ -10197,6 +10198,7 @@ body.share-view-locked #btnShareImportFcad {
 [data-theme="dark"] .tray.tray-context-mode,
 [data-theme="dark"] .acc-panel,
 [data-theme="dark"] .acc-panel.ctx-pos,
+[data-theme="dark"] .underlay-panel,
 [data-theme="dark"] .sel-toolbar,
 [data-theme="dark"] .arch-edit-pop,
 [data-theme="dark"] .prod-board,
@@ -10222,6 +10224,7 @@ body.share-view-locked #btnShareImportFcad {
 [data-theme="cream"] .tray.tray-context-mode,
 [data-theme="cream"] .acc-panel,
 [data-theme="cream"] .acc-panel.ctx-pos,
+[data-theme="cream"] .underlay-panel,
 [data-theme="cream"] .sel-toolbar,
 [data-theme="cream"] .arch-edit-pop,
 [data-theme="cream"] .prod-board,
@@ -11304,4 +11307,353 @@ html[data-graphics="eco"] .mode-switch.di-mode .mode-slider-thumb {
 [data-theme="cream"] .chute-status-pill.bad,
 [data-theme="cream"] .chute-seg-pill.bad {
   color: #b91c1c;
+}
+
+/* ==================== WAVE 48: 2D BLUEPRINT FLOOR UNDERLAY PANEL ==================== */
+.underlay-panel.hidden {
+  display: none !important;
+}
+.underlay-panel {
+  position: fixed;
+  top: 72px;
+  right: 16px;
+  z-index: 44;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 22px 52px -14px rgba(0, 0, 0, 0.55), 0 6px 18px rgba(0, 0, 0, 0.32);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #f1f5f9;
+}
+.underlay-panel .ul-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  cursor: move;
+}
+.underlay-panel .ul-kbd {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.30);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+}
+[data-theme="cream"] .underlay-panel .ul-kbd {
+  background: #ffffff;
+  color: #4b4036;
+  border-color: rgba(124, 104, 82, 0.28);
+}
+.underlay-panel .ul-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.underlay-panel .ul-sub {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+  line-height: 1.35;
+}
+.underlay-panel .ul-floor-row,
+.underlay-panel .ul-prop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.underlay-panel .ul-floor-row label,
+.underlay-panel .ul-prop-row label {
+  color: #94a3b8;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.underlay-panel select {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex: 1;
+}
+.underlay-panel input[type="range"] {
+  flex: 1;
+  accent-color: #2dd4bf;
+}
+.underlay-panel .ul-dims-pill,
+.underlay-panel .ul-val-tag {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.14);
+  color: #2dd4bf;
+  white-space: nowrap;
+}
+.underlay-panel .ul-tabs {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 0.88fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.underlay-panel .ul-tab {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.underlay-panel .ul-tab.active {
+  background: rgba(45, 212, 191, 0.16);
+  border-color: rgba(45, 212, 191, 0.55);
+  color: #5eead4;
+}
+.underlay-panel .ul-rec-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+}
+.underlay-panel .ul-drop-box {
+  border: 1px solid rgba(45, 212, 191, 0.30);
+  border-radius: 11px;
+  padding: 8px 9px;
+  background: rgba(45, 212, 191, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.underlay-panel .ul-drop-box.warn {
+  border-color: rgba(251, 191, 36, 0.52);
+  background: rgba(245, 158, 11, 0.10);
+}
+.underlay-panel .ul-drop-desc {
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+.underlay-panel .ul-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.underlay-panel .ul-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.underlay-panel .ul-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+.underlay-panel .ul-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.underlay-panel .ul-btn:hover {
+  border-color: rgba(45, 212, 191, 0.65);
+  color: #5eead4;
+}
+.underlay-panel .ul-btn.primary {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+.underlay-panel .ul-btn.on {
+  background: rgba(45, 212, 191, 0.18);
+  border-color: rgba(45, 212, 191, 0.62);
+  color: #5eead4;
+  font-weight: 700;
+}
+.underlay-panel .ul-btn.danger {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.38);
+}
+.underlay-panel .ul-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: #f87171;
+}
+.underlay-panel .ul-empty-state {
+  text-align: center;
+  padding: 10px 8px;
+  font-size: 11.5px;
+  color: #94a3b8;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+}
+.underlay-panel .ul-controls-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.underlay-panel .ul-notice {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+.underlay-panel .ul-layers-box {
+  max-height: 112px;
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+}
+.underlay-panel .ul-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.55);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.underlay-panel .ul-layer-chip input {
+  accent-color: #2dd4bf;
+  margin: 0;
+}
+
+/* Cream (Light) Theme overrides for #underlayPanel */
+[data-theme="cream"] .underlay-panel {
+  color: #1f1a15;
+  box-shadow: 0 18px 46px -14px rgba(56, 42, 26, 0.22), 0 4px 14px rgba(56, 42, 26, 0.08);
+}
+[data-theme="cream"] .underlay-panel .ul-head {
+  border-bottom-color: rgba(124, 104, 82, 0.18);
+}
+[data-theme="cream"] .underlay-panel .ul-sub,
+[data-theme="cream"] .underlay-panel .ul-floor-row label,
+[data-theme="cream"] .underlay-panel .ul-prop-row label,
+[data-theme="cream"] .underlay-panel .ul-empty-state {
+  color: #6b5e50;
+}
+[data-theme="cream"] .underlay-panel select {
+  background: #ffffff;
+  color: #1f1a15;
+  border-color: rgba(124, 104, 82, 0.28);
+}
+[data-theme="cream"] .underlay-panel .ul-dims-pill,
+[data-theme="cream"] .underlay-panel .ul-val-tag {
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+}
+[data-theme="cream"] .underlay-panel .ul-tabs {
+  background: #f4eee3;
+  border-color: rgba(124, 104, 82, 0.18);
+}
+[data-theme="cream"] .underlay-panel .ul-tab {
+  color: #6b5e50;
+}
+[data-theme="cream"] .underlay-panel .ul-tab.active {
+  background: #ffffff;
+  border-color: #0f766e;
+  color: #0f766e;
+}
+[data-theme="cream"] .underlay-panel .ul-drop-box {
+  border-color: rgba(15, 118, 110, 0.45);
+  background: rgba(15, 118, 110, 0.07);
+}
+[data-theme="cream"] .underlay-panel .ul-drop-box.warn {
+  border-color: rgba(180, 83, 9, 0.45);
+  background: rgba(245, 158, 11, 0.09);
+}
+[data-theme="cream"] .underlay-panel .ul-drop-desc {
+  color: #4b4036;
+}
+[data-theme="cream"] .underlay-panel .ul-controls-box,
+[data-theme="cream"] .underlay-panel .ul-empty-state {
+  background: #f4eee3;
+  border-color: rgba(124, 104, 82, 0.18);
+}
+[data-theme="cream"] .underlay-panel .ul-btn {
+  background: #ffffff;
+  color: #1f1a15;
+  border-color: rgba(124, 104, 82, 0.24);
+}
+[data-theme="cream"] .underlay-panel .ul-btn:hover {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+[data-theme="cream"] .underlay-panel .ul-btn.primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+[data-theme="cream"] .underlay-panel .ul-btn.on {
+  background: rgba(15, 118, 110, 0.13);
+  border-color: #0f766e;
+  color: #0f766e;
+}
+[data-theme="cream"] .underlay-panel .ul-btn.danger {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.32);
+}
+[data-theme="cream"] .underlay-panel .ul-notice {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(180, 83, 9, 0.35);
+  color: #92400e;
+}
+[data-theme="cream"] .underlay-panel .ul-layer-chip {
+  background: #ffffff;
+  color: #1f1a15;
+  border-color: rgba(124, 104, 82, 0.24);
 }

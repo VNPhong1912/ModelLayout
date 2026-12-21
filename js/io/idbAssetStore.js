@@ -10,6 +10,7 @@ const STORE_GLBS = 'custom_glbs';
 const STORE_PARTS = 'custom_parts';
 const STORE_DRAFTS = 'project_drafts';
 const IDB_GLB_PREFIX = 'idb://glb/';
+const IDB_UNDERLAY_PREFIX = '__underlay__:';
 
 const _memStores = {
   [STORE_GLBS]: new Map(),
@@ -615,6 +616,167 @@ export async function clearProjectDraftIdb(key = 'autosave') {
   }
 
   return { ok: true, key: draftKey };
+}
+
+function _normalizeUnderlayLevelId(levelId) {
+  const clean = String(levelId || 'lv-1').trim();
+  return clean || 'lv-1';
+}
+
+function _underlayKeyRange() {
+  if (typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function') {
+    return IDBKeyRange.bound(IDB_UNDERLAY_PREFIX, `${IDB_UNDERLAY_PREFIX}\uffff`, false, false);
+  }
+  return null;
+}
+
+/**
+ * Lưu bản vẽ nền 2D (Blueprint Underlay) theo tầng vào store `project_drafts`
+ * với tiền tố khóa `__underlay__:` (không xung đột bản nháp dự án, giữ nguyên DB_VERSION = 1).
+ */
+export async function saveUnderlayIdb(levelId, record) {
+  const lvId = _normalizeUnderlayLevelId(levelId);
+  const storageKey = `${IDB_UNDERLAY_PREFIX}${lvId}`;
+  const updatedAt = Date.now();
+  const baseRec = record && typeof record === 'object' ? record : {};
+  const payload = { ...baseRec, levelId: lvId, updatedAt };
+
+  const db = await _getDb();
+  if (db) {
+    try {
+      const tx = db.transaction([STORE_DRAFTS], 'readwrite');
+      tx.objectStore(STORE_DRAFTS).put(payload, storageKey);
+      await _txDone(tx);
+      return { ok: true, durable: true, key: storageKey, levelId: lvId };
+    } catch (err) {
+      if (err?.name === 'QuotaExceededError') {
+        return { ok: false, durable: false, key: storageKey, levelId: lvId, error: err.message || 'IndexedDB quota exceeded' };
+      }
+      if (err?.name === 'DataCloneError') {
+        try {
+          const cleanPayload = _cloneJsonSafe(payload);
+          const retryTx = db.transaction([STORE_DRAFTS], 'readwrite');
+          retryTx.objectStore(STORE_DRAFTS).put(cleanPayload, storageKey);
+          await _txDone(retryTx);
+          return { ok: true, durable: true, key: storageKey, levelId: lvId };
+        } catch (retryErr) {
+          if (retryErr?.name === 'QuotaExceededError') {
+            return { ok: false, durable: false, key: storageKey, levelId: lvId, error: retryErr.message || 'IndexedDB quota exceeded' };
+          }
+        }
+      }
+      _useMemoryFallback = true;
+    }
+  }
+
+  const safePayload = _cloneJsonSafe(payload);
+  _memStores[STORE_DRAFTS].set(storageKey, safePayload);
+  return { ok: true, durable: false, key: storageKey, levelId: lvId };
+}
+
+/**
+ * Đọc toàn bộ bản vẽ nền 2D đang lưu (các khóa bắt đầu bằng `__underlay__:`).
+ */
+export async function loadAllUnderlaysIdb() {
+  const db = await _getDb();
+  if (db) {
+    try {
+      const tx = db.transaction([STORE_DRAFTS], 'readonly');
+      const draftsStore = tx.objectStore(STORE_DRAFTS);
+      const range = _underlayKeyRange();
+      const [keys, vals] = await Promise.all([
+        _reqToPromise(range ? draftsStore.getAllKeys(range) : draftsStore.getAllKeys()),
+        _reqToPromise(range ? draftsStore.getAll(range) : draftsStore.getAll())
+      ]);
+      const out = [];
+      if (Array.isArray(keys) && Array.isArray(vals)) {
+        for (let i = 0; i < keys.length; i++) {
+          const k = String(keys[i] ?? '');
+          if (!k.startsWith(IDB_UNDERLAY_PREFIX)) continue;
+          const val = vals[i];
+          if (!val || typeof val !== 'object') continue;
+          const cloned = _cloneJsonSafe(val);
+          if (!cloned.levelId) cloned.levelId = k.slice(IDB_UNDERLAY_PREFIX.length) || 'lv-1';
+          out.push(cloned);
+        }
+      }
+      return out;
+    } catch (_) {
+      // Dự phòng đọc từ Map trong RAM
+    }
+  }
+
+  const out = [];
+  for (const [k, val] of _memStores[STORE_DRAFTS].entries()) {
+    if (typeof k !== 'string' || !k.startsWith(IDB_UNDERLAY_PREFIX)) continue;
+    if (!val || typeof val !== 'object') continue;
+    const cloned = _cloneJsonSafe(val);
+    if (!cloned.levelId) cloned.levelId = k.slice(IDB_UNDERLAY_PREFIX.length) || 'lv-1';
+    out.push(cloned);
+  }
+  return out;
+}
+
+/**
+ * Xóa bản vẽ nền 2D của một tầng cụ thể khỏi store `project_drafts`.
+ */
+export async function deleteUnderlayIdb(levelId) {
+  const lvId = _normalizeUnderlayLevelId(levelId);
+  const storageKey = `${IDB_UNDERLAY_PREFIX}${lvId}`;
+  _memStores[STORE_DRAFTS].delete(storageKey);
+
+  const db = await _getDb();
+  if (db) {
+    try {
+      const tx = db.transaction([STORE_DRAFTS], 'readwrite');
+      tx.objectStore(STORE_DRAFTS).delete(storageKey);
+      await _txDone(tx);
+    } catch (_) {
+      // Đã dọn bộ nhớ dự phòng phía trên
+    }
+  }
+
+  return { ok: true, key: storageKey, levelId: lvId };
+}
+
+/**
+ * Xóa toàn bộ các khóa bản vẽ nền 2D (`__underlay__:*`) mà không chạm tới bản nháp dự án.
+ */
+export async function clearAllUnderlaysIdb() {
+  let memDeleted = 0;
+  for (const k of Array.from(_memStores[STORE_DRAFTS].keys())) {
+    if (typeof k === 'string' && k.startsWith(IDB_UNDERLAY_PREFIX)) {
+      _memStores[STORE_DRAFTS].delete(k);
+      memDeleted++;
+    }
+  }
+
+  let dbDeleted = 0;
+  const db = await _getDb();
+  if (db) {
+    try {
+      const readTx = db.transaction([STORE_DRAFTS], 'readonly');
+      const readStore = readTx.objectStore(STORE_DRAFTS);
+      const range = _underlayKeyRange();
+      const allKeys = await _reqToPromise(range ? readStore.getAllKeys(range) : readStore.getAllKeys());
+      const matchingKeys = Array.isArray(allKeys)
+        ? allKeys.filter((k) => typeof k === 'string' && k.startsWith(IDB_UNDERLAY_PREFIX))
+        : [];
+      if (matchingKeys.length > 0) {
+        const writeTx = db.transaction([STORE_DRAFTS], 'readwrite');
+        const writeStore = writeTx.objectStore(STORE_DRAFTS);
+        for (const k of matchingKeys) {
+          writeStore.delete(k);
+          dbDeleted++;
+        }
+        await _txDone(writeTx);
+      }
+    } catch (_) {
+      // Đã dọn bộ nhớ dự phòng phía trên
+    }
+  }
+
+  return { ok: true, deletedCount: Math.max(memDeleted, dbDeleted) };
 }
 
 /**
