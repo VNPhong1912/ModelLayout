@@ -1,0 +1,36 @@
+{
+  "asset_id": "MCH_CLAMSHELL_ICT_01",
+  "group_id": 6,
+  "name": "ICT vỏ sò",
+  "display_name": "ICT vỏ sò",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.52,
+      0.305,
+      0.475
+    ],
+    "color": "#1e3a5f"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [
+    "lid_pivot",
+    "status_led"
+  ],
+  "traits": {
+    "test_machine": true,
+    "offline_default": true,
+    "stackable_on_surface": true,
+    "processor": {
+      "cycle_time_s": 5.0,
+      "output_stage": "TEST_OK",
+      "requires_operator": true
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_CLAMSHELL_ICT_01.glb"
+}

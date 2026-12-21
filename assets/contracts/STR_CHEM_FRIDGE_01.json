@@ -1,0 +1,26 @@
+{
+  "asset_id": "STR_CHEM_FRIDGE_01",
+  "group_id": 8,
+  "name": "Tủ hóa chất & kem",
+  "display_name": "Tủ hóa chất & kem",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.9,
+      1.62,
+      0.544
+    ],
+    "color": "#eab308"
+  },
+  "clearance_m": {
+    "front": 0.65,
+    "back": 0.15,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "storage": true
+  },
+  "mesh_url": "./assets/glb/STR_CHEM_FRIDGE_01.glb"
+}

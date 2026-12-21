@@ -1,0 +1,44 @@
+{
+  "asset_id": "FAC_OFFICE_DESK_01",
+  "group_id": 10,
+  "name": "Bàn làm việc đơn",
+  "display_name": "Bàn làm việc đơn",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.4,
+      0.915,
+      0.931
+    ],
+    "color": "#c7ab87"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.05,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "workbench": true,
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          0.0,
+          0.75,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "FAC_OFFICE_PC_01",
+          "FAC_OFFICE_DUAL_PC_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_DESK_01.glb"
+}

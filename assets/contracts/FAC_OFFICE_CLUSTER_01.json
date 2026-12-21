@@ -1,0 +1,44 @@
+{
+  "asset_id": "FAC_OFFICE_CLUSTER_01",
+  "group_id": 10,
+  "name": "Cụm bàn văn phòng đôi",
+  "display_name": "Cụm bàn văn phòng đôi",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.4,
+      1.15,
+      1.721
+    ],
+    "color": "#e2e8f0"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.45,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "workbench": true,
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          0.0,
+          0.75,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "FAC_OFFICE_PC_01",
+          "FAC_OFFICE_DUAL_PC_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_CLUSTER_01.glb"
+}

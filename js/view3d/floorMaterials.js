@@ -8,7 +8,7 @@
 // 5. Tự động khoét lỗ thông sàn (Stairwell Cutout) tại đầu cầu thang tầng dưới đi lên!
 // ==========================================================================
 
-import { degToRad } from '../core/snap.js';
+import { degToRad, getSlabPolys, pointInRing2D, isTrashChutePart, resolveTrashChuteSpan } from '../core/snap.js';
 import { isElevatorPart } from '../core/assetContract.js';
 
 const MM = 0.001;
@@ -27,6 +27,7 @@ export class FloorMaterialSystem {
     this.patternCache = new Map(); // surface|color -> { mapCanvas, normalCanvas, roughCanvas, matProps }
     this.slabMatCache = new Map(); // cacheKey -> { material, mapTex, normTex, roughTex }
     this._sideMats = null;
+    this._rimMats = null;
   }
 
   _buildBasePattern(surface, hexColor) {
@@ -321,6 +322,17 @@ export class FloorMaterialSystem {
     return isSelected ? this._sideMats.selected : this._sideMats.normal;
   }
 
+  _getRimMaterial(isSelected = false) {
+    const THREE = this.THREE;
+    if (!this._rimMats) {
+      this._rimMats = {
+        normal: _tagSharedGpu(new THREE.LineBasicMaterial({ color: 0x334155 })),
+        selected: _tagSharedGpu(new THREE.LineBasicMaterial({ color: 0x38bdf8 }))
+      };
+    }
+    return isSelected ? this._rimMats.selected : this._rimMats.normal;
+  }
+
   dispose() {
     for (const entry of this.slabMatCache.values()) {
       this._disposeSlabCacheEntry(entry);
@@ -334,6 +346,14 @@ export class FloorMaterialSystem {
         m.dispose?.();
       }
       this._sideMats = null;
+    }
+    if (this._rimMats) {
+      for (const m of Object.values(this._rimMats)) {
+        if (!m) continue;
+        if (m.userData) m.userData._sharedCached = false;
+        m.dispose?.();
+      }
+      this._rimMats = null;
     }
   }
 
@@ -366,7 +386,7 @@ export class FloorMaterialSystem {
       repY = Math.max(1, (Number(slab?.d) || 0) / Math.max(50, periodY));
     }
 
-    const cacheKey = `${surface}|${String(hexColor).toLowerCase()}|${repX.toFixed(4)}|${repY.toFixed(4)}|${isSelected ? 1 : 0}|${isExtrudedMmUV ? 1 : 0}`;
+    const cacheKey = `${surface}|${String(hexColor).toLowerCase()}|${repX.toFixed(2)}|${repY.toFixed(2)}|${isSelected ? 1 : 0}|${isExtrudedMmUV ? 1 : 0}`;
     if (this.slabMatCache.has(cacheKey)) {
       const hit = this.slabMatCache.get(cacheKey);
       this.slabMatCache.delete(cacheKey);
@@ -427,6 +447,7 @@ export class FloorMaterialSystem {
     const THREE = this.THREE;
     const thickM = (slab.thickness || 160) * MM;
     const yTopM = visualElevationMm * MM;
+    const isRaisedLanding = (Number(slab.z) || 0) > 350;
 
     // Tìm các cầu thang & thang máy chở hàng ở tầng thấp hơn có đỉnh/giếng thang vươn tới tầng này để khoét lỗ thông sàn
     const holes = [];
@@ -436,10 +457,13 @@ export class FloorMaterialSystem {
         const p = allParts[i];
         if (!p) continue;
         const sh = p.shape;
+        const isChute = isTrashChutePart(p);
         if (
           sh !== 'stairs' &&
           sh !== 'stairs_l' &&
+          sh !== 'stairs_u' &&
           sh !== 'elevator' &&
+          !(isChute && p.cutsUpperSlab !== false) &&
           !p.cutsUpperSlab &&
           p.assetId !== 'FAC_FREIGHT_ELEVATOR_01' &&
           !p.traits?.elevator &&
@@ -447,16 +471,39 @@ export class FloorMaterialSystem {
         ) {
           continue;
         }
+        if (isChute && p.cutsUpperSlab === false) continue;
         const isElev =
           sh === 'elevator' ||
           p.assetId === 'FAC_FREIGHT_ELEVATOR_01' ||
           Boolean(p.traits?.elevator || p.contract?.traits?.elevator) ||
           isElevatorPart(p);
-        // Thang máy khoét đúng lòng giếng cabin (để 4 trụ khung thép tì chắc chắn lên mép sàn tầng trên)
-        const hl = isElev ? Math.max(900, p.l * 0.415) : p.l * 0.5;
-        const hw = isElev ? Math.max(1000, p.w * 0.445) : p.w * 0.5;
-        const inX = p.x >= slab.x - hl && p.x <= slab.x + slab.w + hl;
-        const inY = p.y >= slab.y - hw && p.y <= slab.y + slab.d + hw;
+        // Thang máy khoét đúng lòng giếng cabin; Cầu trượt xả rác khoét đúng cổ ống / miệng nạp
+        const chuteStyle = isChute ? (p.chuteStyle || 'inclined_tube') : '';
+        const isSlopedChute = isChute && (chuteStyle === 'inclined_tube' || chuteStyle === 'open_u_trough');
+        const chuteLocalOffX = isSlopedChute ? -(Number(p.l) || 2800) * 0.28 : 0;
+        const hl = isElev
+          ? Math.max(900, p.l * 0.415)
+          : isChute
+            ? (isSlopedChute
+                ? Math.max(420, Math.min(700, p.l * 0.22))
+                : chuteStyle === 'dual_sorted'
+                  ? Math.max(520, Math.min(820, p.l * 0.44))
+                  : chuteStyle === 'spiral_chute'
+                    ? Math.max(680, Math.min(920, p.l * 0.46))
+                    : Math.max(360, Math.min(540, p.l * 0.36)))
+            : p.l * 0.5;
+        const hw = isElev
+          ? Math.max(1000, p.w * 0.445)
+          : isChute
+            ? (chuteStyle === 'spiral_chute'
+                ? Math.max(680, Math.min(920, p.w * 0.46))
+                : Math.max(360, Math.min(580, p.w * 0.40)))
+            : p.w * 0.5;
+        const rad0 = degToRad(p.rotDeg || 0);
+        const cxWorld = p.x + chuteLocalOffX * Math.cos(rad0);
+        const cyWorld = p.y + chuteLocalOffX * Math.sin(rad0);
+        const inX = cxWorld >= slab.x - hl && cxWorld <= slab.x + slab.w + hl;
+        const inY = cyWorld >= slab.y - hw && cyWorld <= slab.y + slab.d + hw;
         if (!inX || !inY) continue;
 
         if (!sortedLvs) {
@@ -478,19 +525,24 @@ export class FloorMaterialSystem {
             const highElev = Math.max(pLv?.elevation || 0, targetLv.elevation || 0);
             cutsThisLevel = levelElevationMm > lowElev + 300 && levelElevationMm <= highElev + 300;
           }
+        } else if (isChute) {
+          const span = resolveTrashChuteSpan(p, sortedLvs);
+          cutsThisLevel = levelElevationMm > span.baseElevMm + 300 && levelElevationMm <= span.topElevMm + 300;
         } else {
+          // Tấm chiếu nghỉ / hành lang nâng cao (slab.z > 350mm): chỉ khoét lỗ khi cầu thang đâm xuyên hẳn qua cao độ sàn
           const stairTop = partBase + p.h;
-          cutsThisLevel = partBase < levelElevationMm - 300 && Math.abs(stairTop - levelElevationMm) <= 700;
+          cutsThisLevel = isRaisedLanding
+            ? (partBase < levelElevationMm - 300 && stairTop > levelElevationMm + 300)
+            : (partBase < levelElevationMm - 300 && Math.abs(stairTop - levelElevationMm) <= 700);
         }
         if (cutsThisLevel) {
           // Tính 4 góc lỗ thông sàn theo tọa độ mặt bằng (mm) rồi đổi sang local của slab
-          const rad = degToRad(p.rotDeg || 0);
-          const c = Math.cos(rad), s = Math.sin(rad);
+          const c = Math.cos(rad0), s = Math.sin(rad0);
           const pts = [[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]].map(([lx, ly]) => ({
-            x: (p.x + lx * c - ly * s - slab.x) * MM,
-            y: -(p.y + lx * s + ly * c - slab.y) * MM
+            x: (cxWorld + lx * c - ly * s - slab.x) * MM,
+            y: -(cyWorld + lx * s + ly * c - slab.y) * MM
           }));
-          holes.push(pts);
+          holes.push({ pts, cxMm: cxWorld, cyMm: cyWorld });
         }
       }
     }
@@ -500,30 +552,86 @@ export class FloorMaterialSystem {
 
     const sw = slab.w * MM;
     const sd = slab.d * MM;
+    const rimMat = this._getRimMaterial(isSelected);
+    const hasCustomPolys = Array.isArray(slab.polys) && slab.polys.length > 0;
 
-    if (holes.length > 0) {
-      const shape = new THREE.Shape([
-        new THREE.Vector2(0, 0),
-        new THREE.Vector2(sw, 0),
-        new THREE.Vector2(sw, -sd),
-        new THREE.Vector2(0, -sd)
-      ]);
-      for (const hPts of holes) {
-        // Clamp nhẹ vào trong biên tấm sàn để tránh lỗi cắt đa giác
-        const clamped = hPts.map(pt => new THREE.Vector2(
-          Math.max(0.05, Math.min(sw - 0.05, pt.x)),
-          Math.min(-0.05, Math.max(-sd + 0.05, pt.y))
-        ));
-        shape.holes.push(new THREE.Path(clamped));
-      }
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: thickM, bevelEnabled: false });
-      geo.rotateX(-Math.PI / 2);
+    if (hasCustomPolys || holes.length > 0) {
+      // Dựng khối ExtrudeGeometry theo đúng biên đa giác thực tế (slab.polys + lỗ khoét cầu thang/thang máy) kèm đường viền chu vi
+      const polys = getSlabPolys(slab);
       const mat = this.createSlabMaterial(slab, isSelected, true);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(slab.x * MM, yTopM - thickM, slab.y * MM);
-      mesh.receiveShadow = true;
-      mesh.userData.slabId = slab.id;
-      group.add(mesh);
+      const yRim = yTopM + 0.004;
+
+      const addRingBorderLine = (ringMm) => {
+        if (!Array.isArray(ringMm) || ringMm.length < 3) return;
+        const linePts = [];
+        for (let i = 0; i < ringMm.length; i++) {
+          const pt = ringMm[i];
+          linePts.push(new THREE.Vector3(pt[0] * MM, yRim, pt[1] * MM));
+        }
+        linePts.push(new THREE.Vector3(ringMm[0][0] * MM, yRim, ringMm[0][1] * MM));
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+        group.add(new THREE.Line(lineGeo, rimMat));
+      };
+
+      for (const poly of polys) {
+        if (!Array.isArray(poly?.outer) || poly.outer.length < 3) continue;
+        let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+        const outerVecs = poly.outer.map(pt => {
+          const lx = (pt[0] - slab.x) * MM;
+          const ly = -(pt[1] - slab.y) * MM;
+          if (lx < pMinX) pMinX = lx;
+          if (lx > pMaxX) pMaxX = lx;
+          if (ly < pMinY) pMinY = ly;
+          if (ly > pMaxY) pMaxY = ly;
+          return new THREE.Vector2(lx, ly);
+        });
+        const shape = new THREE.Shape(outerVecs);
+
+        const subHoles = Array.isArray(poly.holes) ? poly.holes : [];
+        for (const hRing of subHoles) {
+          if (!Array.isArray(hRing) || hRing.length < 3) continue;
+          const holeVecs = hRing.map(pt => new THREE.Vector2(
+            (pt[0] - slab.x) * MM,
+            -(pt[1] - slab.y) * MM
+          ));
+          shape.holes.push(new THREE.Path(holeVecs));
+        }
+
+        for (const h of holes) {
+          if (!pointInRing2D(h.cxMm, h.cyMm, poly.outer)) continue;
+          let inSubtractedHole = false;
+          for (let j = 0; j < subHoles.length; j++) {
+            if (pointInRing2D(h.cxMm, h.cyMm, subHoles[j])) {
+              inSubtractedHole = true;
+              break;
+            }
+          }
+          if (inSubtractedHole) continue;
+          // Clamp nhẹ vào trong hộp biên của đa giác để tránh lỗi cắt biên
+          const minClampX = pMinX + 0.05;
+          const maxClampX = Math.max(minClampX, pMaxX - 0.05);
+          const minClampY = pMinY + 0.05;
+          const maxClampY = Math.max(minClampY, pMaxY - 0.05);
+          const clamped = h.pts.map(pt => new THREE.Vector2(
+            Math.max(minClampX, Math.min(maxClampX, pt.x)),
+            Math.max(minClampY, Math.min(maxClampY, pt.y))
+          ));
+          shape.holes.push(new THREE.Path(clamped));
+        }
+
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: thickM, bevelEnabled: false });
+        geo.rotateX(-Math.PI / 2);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(slab.x * MM, yTopM - thickM, slab.y * MM);
+        mesh.receiveShadow = true;
+        mesh.userData.slabId = slab.id;
+        group.add(mesh);
+
+        addRingBorderLine(poly.outer);
+        for (const hRing of subHoles) {
+          addRingBorderLine(hRing);
+        }
+      }
     } else {
       const topMat = this.createSlabMaterial(slab, isSelected, false);
       const sideMat = this._getSideMaterial(isSelected);
@@ -533,19 +641,18 @@ export class FloorMaterialSystem {
       mesh.receiveShadow = true;
       mesh.userData.slabId = slab.id;
       group.add(mesh);
-    }
 
-    // Viền chân đế kiến trúc mảnh tinh tế bao quanh tấm sàn (không làm chìm vạch vàng 5S)
-    const rimCol = isSelected ? 0x38bdf8 : 0x334155;
-    const borderPts = [
-      new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, slab.y * MM + 0.04),
-      new THREE.Vector3((slab.x + slab.w) * MM - 0.04, yTopM + 0.004, slab.y * MM + 0.04),
-      new THREE.Vector3((slab.x + slab.w) * MM - 0.04, yTopM + 0.004, (slab.y + slab.d) * MM - 0.04),
-      new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, (slab.y + slab.d) * MM - 0.04),
-      new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, slab.y * MM + 0.04)
-    ];
-    const lineGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
-    group.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: rimCol })));
+      // Viền chân đế kiến trúc mảnh tinh tế bao quanh tấm sàn (không làm chìm vạch vàng 5S)
+      const borderPts = [
+        new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, slab.y * MM + 0.04),
+        new THREE.Vector3((slab.x + slab.w) * MM - 0.04, yTopM + 0.004, slab.y * MM + 0.04),
+        new THREE.Vector3((slab.x + slab.w) * MM - 0.04, yTopM + 0.004, (slab.y + slab.d) * MM - 0.04),
+        new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, (slab.y + slab.d) * MM - 0.04),
+        new THREE.Vector3(slab.x * MM + 0.04, yTopM + 0.004, slab.y * MM + 0.04)
+      ];
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
+      group.add(new THREE.Line(lineGeo, rimMat));
+    }
 
     return group;
   }

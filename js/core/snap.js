@@ -59,6 +59,208 @@ export function isReturnOrCrossConveyorPart(part) {
   );
 }
 
+const BENCHTOP_STACKABLE_ASSET_IDS = new Set([
+  'MCH_CLAMSHELL_ICT_01',
+  'MCH_MANUAL_JIG_BENCH_01',
+  'MCH_RF_SHIELD_BOX_01',
+  'STN_SOLDER_FUME_HOOD_01',
+  'MCH_LABEL_PRINTER_01',
+  'MCH_DEPANEL_V_CUT_01'
+]);
+
+export function isStackableOnSurfacePart(part) {
+  if (!part) return false;
+  const aid = String(part.assetId || '');
+  if (BENCHTOP_STACKABLE_ASSET_IDS.has(aid)) return true;
+  const eff = getEffectiveContract(part);
+  return Boolean(
+    part.traits?.stackable_on_surface ||
+    part.contract?.traits?.stackable_on_surface ||
+    eff?.traits?.stackable_on_surface
+  );
+}
+
+export function isStairShape(shape) {
+  return shape === 'stairs' || shape === 'stairs_l' || shape === 'stairs_u';
+}
+
+export function isStairPart(part) {
+  return Boolean(part && isStairShape(part.shape));
+}
+
+export function getStairGeometryMetrics(part) {
+  const shape = isStairShape(part?.shape) ? part.shape : 'stairs';
+  const L = Math.max(800, Number(part?.l) || (shape === 'stairs_u' ? 3200 : shape === 'stairs_l' ? 2800 : 3800));
+  const W = Math.max(600, Number(part?.w) || (shape === 'stairs' ? 1200 : 2400));
+  const H = Math.max(600, Number(part?.h) || 3600);
+
+  if (shape === 'stairs_l') {
+    const fw = Math.min(1200, Math.max(650, Math.min(L, W) * 0.46));
+    const topLand = Math.min(fw * 0.65, Math.max(420, (W - fw) * 0.28));
+    const runL = Math.max(300, L - fw);
+    const lowLaneZ = -W * 0.5 + fw * 0.5;
+    const highLaneX = L * 0.5 - fw * 0.5;
+    const entryLocal = { lx: -L * 0.5, lz: lowLaneZ };
+    const entryDirLocal = { x: 1, z: 0 };
+    const midLandingRect = {
+      lxMin: L * 0.5 - fw,
+      lxMax: L * 0.5,
+      lzMin: -W * 0.5,
+      lzMax: -W * 0.5 + fw,
+      hMm: H * 0.5
+    };
+    const landingRect = {
+      lxMin: L * 0.5 - fw,
+      lxMax: L * 0.5,
+      lzMin: W * 0.5 - topLand,
+      lzMax: W * 0.5
+    };
+    const landingCenterLocal = { lx: highLaneX, lz: W * 0.5 - topLand * 0.5 };
+    const exitLocal = { lx: highLaneX, lz: W * 0.5 };
+    const exitDirLocal = { x: 0, z: 1 };
+    const centerlineLocalMm = [
+      { lx: -L * 0.5, lz: lowLaneZ, hMm: 0 },
+      { lx: L * 0.5 - fw, lz: lowLaneZ, hMm: H * 0.5 },
+      { lx: highLaneX, lz: lowLaneZ, hMm: H * 0.5 },
+      { lx: highLaneX, lz: -W * 0.5 + fw, hMm: H * 0.5 },
+      { lx: highLaneX, lz: W * 0.5 - topLand, hMm: H },
+      { lx: highLaneX, lz: W * 0.5, hMm: H }
+    ];
+    return {
+      shape,
+      L,
+      W,
+      H,
+      fw,
+      landingL: topLand,
+      runL,
+      midL: fw,
+      topL: topLand,
+      topLand,
+      gap: 0,
+      lowLaneZ,
+      highLaneX,
+      laneLowZ: lowLaneZ,
+      laneHighZ: lowLaneZ,
+      midLandingRect,
+      landingRect,
+      entryLocal,
+      entryDirLocal,
+      landingCenterLocal,
+      exitLocal,
+      exitDirLocal,
+      centerlineLocalMm
+    };
+  }
+
+  if (shape === 'stairs_u') {
+    const gap = Math.min(200, Math.max(80, W * 0.08));
+    const fw = Math.max(600, (W - gap) * 0.5);
+    const midL = Math.min(1100, Math.max(650, L * 0.34));
+    const topL = Math.min(620, Math.max(380, (L - midL) * 0.24));
+    const runL = Math.max(300, L - midL);
+    const laneLowZ = -W * 0.5 + fw * 0.5;
+    const laneHighZ = W * 0.5 - fw * 0.5;
+    const entryLocal = { lx: -L * 0.5, lz: laneLowZ };
+    const entryDirLocal = { x: 1, z: 0 };
+    const midLandingRect = {
+      lxMin: L * 0.5 - midL,
+      lxMax: L * 0.5,
+      lzMin: -W * 0.5,
+      lzMax: W * 0.5,
+      hMm: H * 0.5
+    };
+    const landingRect = {
+      lxMin: -L * 0.5,
+      lxMax: -L * 0.5 + topL,
+      lzMin: gap * 0.5,
+      lzMax: W * 0.5
+    };
+    const landingCenterLocal = { lx: -L * 0.5 + topL * 0.5, lz: laneHighZ };
+    const exitLocal = { lx: -L * 0.5, lz: laneHighZ };
+    const exitDirLocal = { x: -1, z: 0 };
+    const centerlineLocalMm = [
+      { lx: -L * 0.5, lz: laneLowZ, hMm: 0 },
+      { lx: L * 0.5 - midL, lz: laneLowZ, hMm: H * 0.5 },
+      { lx: L * 0.5 - midL * 0.5, lz: laneLowZ, hMm: H * 0.5 },
+      { lx: L * 0.5 - midL * 0.5, lz: laneHighZ, hMm: H * 0.5 },
+      { lx: L * 0.5 - midL, lz: laneHighZ, hMm: H * 0.5 },
+      { lx: -L * 0.5 + topL, lz: laneHighZ, hMm: H },
+      { lx: -L * 0.5, lz: laneHighZ, hMm: H }
+    ];
+    return {
+      shape,
+      L,
+      W,
+      H,
+      fw,
+      landingL: topL,
+      runL,
+      midL,
+      topL,
+      topLand: topL,
+      gap,
+      lowLaneZ: laneLowZ,
+      highLaneX: -L * 0.5 + topL * 0.5,
+      laneLowZ,
+      laneHighZ,
+      midLandingRect,
+      landingRect,
+      entryLocal,
+      entryDirLocal,
+      landingCenterLocal,
+      exitLocal,
+      exitDirLocal,
+      centerlineLocalMm
+    };
+  }
+
+  const landingL = Math.min(750, Math.max(450, L * 0.26));
+  const runL = Math.max(600, L - landingL);
+  const fw = W;
+  const entryLocal = { lx: -L * 0.5, lz: 0 };
+  const entryDirLocal = { x: 1, z: 0 };
+  const landingRect = {
+    lxMin: L * 0.5 - landingL,
+    lxMax: L * 0.5,
+    lzMin: -W * 0.5,
+    lzMax: W * 0.5
+  };
+  const landingCenterLocal = { lx: L * 0.5 - landingL * 0.5, lz: 0 };
+  const exitLocal = { lx: L * 0.5, lz: 0 };
+  const exitDirLocal = { x: 1, z: 0 };
+  const centerlineLocalMm = [
+    { lx: -L * 0.5, lz: 0, hMm: 0 },
+    { lx: L * 0.5 - landingL, lz: 0, hMm: H },
+    { lx: L * 0.5, lz: 0, hMm: H }
+  ];
+  return {
+    shape,
+    L,
+    W,
+    H,
+    fw,
+    landingL,
+    runL,
+    midL: 0,
+    topL: landingL,
+    topLand: landingL,
+    gap: 0,
+    lowLaneZ: 0,
+    highLaneX: L * 0.5 - landingL * 0.5,
+    laneLowZ: 0,
+    laneHighZ: 0,
+    midLandingRect: null,
+    landingRect,
+    entryLocal,
+    entryDirLocal,
+    landingCenterLocal,
+    exitLocal,
+    exitDirLocal,
+    centerlineLocalMm
+  };
+}
+
 export function getConveyorSideOverhangMm(part, side = 'any') {
   if (!part) return 0;
   const acc = normalizeAccessories(part?.accessories, false);
@@ -342,7 +544,33 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
 export function getPartSupportSurfaces(part, candidatePart = null) {
   if (!part) return [];
   const surfaces = [];
+  if (isStackableOnSurfacePart(part)) return surfaces;
   const baseZ = part.z || 0;
+  if (isStairPart(part)) {
+    if (!candidatePart || isStairPart(candidatePart)) {
+      const m = getStairGeometryMetrics(part);
+      surfaces.push({
+        kind: 'stair_landing',
+        tierIndex: 0,
+        tierCount: 1,
+        tierLabel: 'Chiếu nghỉ',
+        label: `Chiếu nghỉ · "${part.name || 'Cầu thang'}"`,
+        topZ: Math.round(baseZ + m.H),
+        lxMin: m.landingRect.lxMin,
+        lxMax: m.landingRect.lxMax,
+        lzMin: m.landingRect.lzMin,
+        lzMax: m.landingRect.lzMax,
+        landingCenterLx: m.landingCenterLocal.lx,
+        landingCenterLz: m.landingCenterLocal.lz,
+        exitDirLocal: m.exitDirLocal,
+        widthMm: Math.round(m.landingRect.lzMax - m.landingRect.lzMin),
+        lengthMm: Math.round(m.landingRect.lxMax - m.landingRect.lxMin),
+        snapAlign: false,
+        maxItemW: 4000
+      });
+    }
+    return surfaces;
+  }
   const aid = String(part.assetId || '');
   const isConfigurableConv = isStraightConveyorPart(part);
 
@@ -486,9 +714,33 @@ export function getPartSupportSurfaces(part, candidatePart = null) {
     const sx = (part.l || 750) / 750;
     const sz = (part.w || 550) / 550;
     const sy = (part.h || 800) / 800;
+    if (candidatePart && isStackableOnSurfacePart(candidatePart)) {
+      const bL = part.l || 750;
+      const bW = part.w || 550;
+      surfaces.push({
+        kind: 'tabletop',
+        tierIndex: 1,
+        tierCount: 2,
+        tierLabel: 'Tầng 2/2 (Mặt bàn)',
+        label: `Mặt bàn "${part.name || 'Bàn phụ ESD'}"`,
+        topZ: Math.round(baseZ + 800 * sy),
+        maxItemH: 1300,
+        usableHalfX: Math.max(80, Math.round(bL * 0.5)),
+        usableHalfZ: Math.max(80, Math.round(bW * 0.5)),
+        lxMin: -bL * 0.5 - 40,
+        lxMax: bL * 0.5 + 40,
+        lzMin: -bW * 0.5 - 40,
+        lzMax: bW * 0.5 + 40,
+        centerLz: 0,
+        widthMm: bW,
+        snapAlign: false,
+        maxItemW: bW * 1.35
+      });
+      return surfaces;
+    }
     pushRackTiers([
       { hMm: 210 * sy, maxItemH: 545 * sy, tierLabel: 'Tầng 1/2 (Dưới)' },
-      { hMm: 800 * sy, maxItemH: 1150, tierLabel: 'Tầng 2/2 (Mặt bàn)' }
+      { hMm: 800 * sy, maxItemH: 1300, tierLabel: 'Tầng 2/2 (Mặt bàn)' }
     ], 368 * sx, 268 * sz);
     return surfaces;
   }
@@ -696,44 +948,54 @@ export function getPartSupportSurfaces(part, candidatePart = null) {
     return surfaces;
   }
 
-  // 3. Bàn thao tác (STN_BENCH_*, STN_SOLDER_*), Bàn đơn 1 mặt phẳng (tuyệt đối loại trừ Ghế ESD & Ionizer)
-  const isBenchLike = isTrueWorkbenchPart(part);
+  // 3. Bàn thao tác (STN_BENCH_*, STN_SOLDER_*, STN_PACKING_*), Bàn đơn 1 mặt phẳng (tuyệt đối loại trừ Ghế ESD & Ionizer)
+  const isBenchLike = isTrueWorkbenchPart(part) || aid === 'STN_BENCH_ASM_01' || aid === 'STN_PACKING_BENCH_01';
   if (isBenchLike) {
     const eff = getEffectiveContract(part);
     const slotY = eff?.traits?.slots?.[0]?.pos_m?.[1];
-    let surfaceH = slotY ? Math.round(Number(slotY) * 1000) : part.h;
-    if (!slotY && part.h > 1050 && (part.shape === 'workstation' || aid.startsWith('STN_'))) {
-      surfaceH = 780;
+    let surfaceH = slotY ? Math.round(Number(slotY) * 1000) : (part.h || 800);
+    if (!slotY && (part.h || 800) > 1050 && (part.shape === 'workstation' || aid.startsWith('STN_'))) {
+      surfaceH = (aid === 'STN_PACKING_BENCH_01' || aid === 'STN_BENCH_ASM_01') ? 800 : 780;
     }
+    const bL = part.l || 1500;
+    const bW = part.w || 800;
     surfaces.push({
       kind: 'tabletop',
-      label: `Mặt bàn "${part.name}"`,
+      label: `Mặt bàn "${part.name || aid || 'Bàn thao tác'}"`,
       topZ: Math.round(baseZ + surfaceH),
-      lxMin: -part.l * 0.5 - 40,
-      lxMax: part.l * 0.5 + 40,
-      lzMin: -part.w * 0.5 - 40,
-      lzMax: part.w * 0.5 + 40,
+      maxItemH: 1300,
+      usableHalfX: Math.round(bL * 0.5),
+      usableHalfZ: Math.round(bW * 0.5),
+      lxMin: -bL * 0.5 - 40,
+      lxMax: bL * 0.5 + 40,
+      lzMin: -bW * 0.5 - 40,
+      lzMax: bW * 0.5 + 40,
       centerLz: 0,
-      widthMm: part.w,
+      widthMm: bW,
       snapAlign: false,
-      maxItemW: part.w * 1.35
+      maxItemW: bW * 1.35
     });
     return surfaces;
   }
 
-  // 3. Pallet, Thùng liệu, Khay, Xe đẩy sàn phẳng, Bàn tổ trưởng có hỗ trợ xếp chồng (stackable / canSupportTop)
+  // 3. Pallet, Thùng liệu, Khay, Xe đẩy sàn phẳng, Bàn tổ trưởng / Bàn văn phòng có hỗ trợ xếp chồng (stackable / canSupportTop)
   if (part.canSupportTop || part.stackable) {
     const effStack = getEffectiveContract(part);
     const singleSlotY = effStack?.traits?.slots?.length === 1
       ? Math.round(Number(effStack.traits.slots[0]?.pos_m?.[1] || 0) * 1000)
       : 0;
+    const isWorkbenchTop = Boolean(effStack?.traits?.workbench && singleSlotY > 50);
     const deckH = (singleSlotY > 50 && singleSlotY < (part.h || 0) - 80)
       ? singleSlotY
-      : part.h;
+      : (isWorkbenchTop ? singleSlotY : part.h);
     surfaces.push({
-      kind: 'stack_top',
+      kind: isWorkbenchTop ? 'tabletop' : 'stack_top',
       label: part.name,
       topZ: Math.round(baseZ + deckH),
+      ...(isWorkbenchTop ? {
+        usableHalfX: Math.round(part.l * 0.5),
+        usableHalfZ: Math.round(part.w * 0.5)
+      } : {}),
       lxMin: -part.l * 0.5 - 30,
       lxMax: part.l * 0.5 + 30,
       lzMin: -part.w * 0.5 - 30,
@@ -795,31 +1057,36 @@ export function findColumnOsnap(x, y, meta, snapRadiusMm = 450) {
  * - Xuất đường gióng Alignment Guides màu vàng-xanh để người dùng nhìn thấy ngay
  */
 export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allParts = [], excludeSet = new Set(), altBypass = false) {
+  const isBenchtopFixture = isStackableOnSurfacePart(cand);
+  const isBenchSurface = isBenchtopFixture && (sf.kind === 'tabletop' || sf.kind === 'rack_tier');
+  const supL = supportPart.l || 1200;
+  const supW = supportPart.w || 800;
   const pRot = normalizeDeg(supportPart.rotDeg || 0);
   const cRot = normalizeDeg(cand.rotDeg || 0);
   let relQuarter = Math.round(((cRot - pRot + 360) % 360) / 90) % 4;
-  if (sf.kind === 'rack_tier' && !altBypass) {
-    const alongSpan = relQuarter % 2 === 1 ? cand.w : cand.l;
-    const acrossSpan = relQuarter % 2 === 1 ? cand.l : cand.w;
-    const shelfL = (sf.usableHalfX || supportPart.l * 0.46) * 2;
-    const shelfW = (sf.usableHalfZ || supportPart.w * 0.45) * 2;
-    if (acrossSpan > shelfW * 1.22 && alongSpan <= shelfW * 1.22 && acrossSpan <= shelfL * 1.15) {
+  if ((sf.kind === 'rack_tier' || (isBenchtopFixture && sf.kind === 'tabletop')) && !altBypass) {
+    const alongSpan = relQuarter % 2 === 1 ? (cand.w || 400) : (cand.l || 400);
+    const acrossSpan = relQuarter % 2 === 1 ? (cand.l || 400) : (cand.w || 400);
+    const shelfL = (sf.usableHalfX || supL * (sf.kind === 'tabletop' ? 0.5 : 0.46)) * 2;
+    const shelfW = (sf.usableHalfZ || supW * (sf.kind === 'tabletop' ? 0.5 : 0.45)) * 2;
+    const rotLimit = isBenchtopFixture ? 1.0 : 1.22;
+    if (acrossSpan > shelfW * rotLimit && alongSpan <= shelfW * rotLimit && acrossSpan <= shelfL * 1.15) {
       relQuarter = (relQuarter + 1) % 4;
     }
   }
-  const nextRot = altBypass ? cand.rotDeg : normalizeDeg(pRot + relQuarter * 90);
-  const halfX = (relQuarter % 2 === 1 ? cand.w : cand.l) * 0.5;
-  const halfZ = (relQuarter % 2 === 1 ? cand.l : cand.w) * 0.5;
+  const nextRot = altBypass ? (cand.rotDeg || 0) : normalizeDeg(pRot + relQuarter * 90);
+  const halfX = (relQuarter % 2 === 1 ? (cand.w || 400) : (cand.l || 400)) * 0.5;
+  const halfZ = (relQuarter % 2 === 1 ? (cand.l || 400) : (cand.w || 400)) * 0.5;
 
   const halfSupX = sf.kind === 'rack_tier'
-    ? (sf.usableHalfX || supportPart.l * 0.46)
-    : supportPart.l * 0.5;
+    ? (sf.usableHalfX || supL * 0.46)
+    : (sf.usableHalfX || supL * 0.5);
   const halfSupZ = sf.kind === 'rack_tier'
-    ? (sf.usableHalfZ || supportPart.w * 0.45)
-    : supportPart.w * 0.5;
+    ? (sf.usableHalfZ || supW * 0.45)
+    : (sf.usableHalfZ || supW * 0.5);
 
   const PAD = 0;
-  const GAP_PREF = 10;
+  const GAP_PREF = isBenchSurface ? 20 : 10;
   const spanX = halfSupX * 2;
   const spanZ = halfSupZ * 2;
   // Khe hở thích ứng: nếu N thùng vừa khít mép Pallet (VD 2 x KLT 600 trên Pallet 1200) thì khe = 0 thay vì tràn mép
@@ -842,10 +1109,10 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
 
   if (altBypass) {
     const wPos = partLocalToWorld2D(supportPart, clampedLx, clampedLz);
-    return { x: Math.round(wPos.x), y: Math.round(wPos.y), rotDeg: nextRot, guides: [], snapped: false };
+    return { x: Math.round(wPos.x), y: Math.round(wPos.y), z: sf.topZ, rotDeg: nextRot, guides: [], snapped: false };
   }
 
-  // Thu thập toàn bộ thùng/hộp anh em đang nằm trên cùng mặt Pallet / Bàn / Tầng kệ
+  // Thu thập toàn bộ thùng/hộp/thiết bị lân cận đang nằm trên cùng mặt Pallet / Bàn / Tầng kệ
   const siblings = [];
   const candLv = cand.levelId || supportPart.levelId || 'lv-1';
   for (const other of allParts) {
@@ -859,8 +1126,8 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
       id: other.id,
       lx: oLoc.lx,
       lz: oLoc.lz,
-      halfX: (relO === 1 ? other.w : other.l) * 0.5,
-      halfZ: (relO === 1 ? other.l : other.w) * 0.5
+      halfX: (relO === 1 ? (other.w || 400) : (other.l || 400)) * 0.5,
+      halfZ: (relO === 1 ? (other.l || 400) : (other.w || 400)) * 0.5
     });
   }
 
@@ -869,7 +1136,7 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
     Math.abs(tz - s.lz) < (halfZ + s.halfZ - 1)
   );
 
-  // Sinh các mốc tọa độ chuẩn X & Z (ưu tiên mép tiếp xúc anh em -> căn thẳng hàng anh em -> mép Pallet -> lưới đều)
+  // Sinh các mốc tọa độ chuẩn X & Z (ưu tiên mép tiếp xúc lân cận -> căn thẳng hàng lân cận -> mép Bàn/Pallet -> lưới đều)
   const candXs = new Map();
   const candZs = new Map();
   const addAnchor = (map, val, prio, kind) => {
@@ -886,13 +1153,13 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
   };
 
   for (const s of siblings) {
-    // Hít tiếp xúc kề bên (hở 10mm)
+    // Hít tiếp xúc kề bên
     addAnchor(candXs, s.lx - s.halfX - halfX - GAP_X, 1, 'sibling_flush');
     addAnchor(candXs, s.lx + s.halfX + halfX + GAP_X, 1, 'sibling_flush');
     addAnchorZ(candZs, s.lz - s.halfZ - halfZ - GAP_Z, 1, 'sibling_flush');
     addAnchorZ(candZs, s.lz + s.halfZ + halfZ + GAP_Z, 1, 'sibling_flush');
 
-    // Căn thẳng mép / tâm với thùng anh em
+    // Căn thẳng mép / tâm với thiết bị lân cận
     addAnchor(candXs, s.lx, 2, 'sibling_align');
     addAnchor(candXs, s.lx - s.halfX + halfX, 2, 'sibling_align');
     addAnchor(candXs, s.lx + s.halfX - halfX, 2, 'sibling_align');
@@ -901,34 +1168,45 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
     addAnchorZ(candZs, s.lz + s.halfZ - halfZ, 2, 'sibling_align');
   }
 
-  // Mép chuẩn Pallet + tâm Pallet
-  addAnchor(candXs, -limX, 3, 'edge');
-  addAnchor(candXs, limX, 3, 'edge');
-  addAnchor(candXs, 0, 4, 'center');
-  addAnchorZ(candZs, -limZ, 3, 'edge');
-  addAnchorZ(candZs, limZ, 3, 'edge');
-  addAnchorZ(candZs, 0, 4, 'center');
+  // Mép chuẩn Mặt bàn / Pallet + tâm Mặt bàn / Pallet
+  const edgePrio = isBenchSurface ? 4 : 3;
+  const centerPrio = isBenchSurface ? 3 : 4;
+  addAnchor(candXs, -limX, edgePrio, 'edge');
+  addAnchor(candXs, limX, edgePrio, 'edge');
+  addAnchor(candXs, 0, centerPrio, 'center');
+  addAnchorZ(candZs, -limZ, edgePrio, 'edge');
+  addAnchorZ(candZs, limZ, edgePrio, 'edge');
+  if (supportPart?.assetId === 'FAC_OFFICE_CLUSTER_01') {
+    const halfDeskZ = Math.round(limZ * 0.55);
+    addAnchorZ(candZs, -halfDeskZ, centerPrio, 'center');
+    addAnchorZ(candZs, halfDeskZ, centerPrio, 'center');
+  } else {
+    addAnchorZ(candZs, 0, centerPrio, 'center');
+  }
 
   // Các ô lưới tự động trên Pallet (VD: 4 thùng KLT 600x400 trên Pallet 1200x1000 -> lưới 2x2!)
+  // Riêng thiết bị đặt bàn (stackable_on_surface) trượt mượt tự do theo bước 25mm ngoài vùng hít tâm/mép!
   const cols = fitX.n;
   const rows = fitZ.n;
   const gridXs = [];
   const gridZs = [];
-  const totalGridW = cols * (halfX * 2) + (cols - 1) * GAP_X;
-  const totalGridD = rows * (halfZ * 2) + (rows - 1) * GAP_Z;
-  for (let c = 0; c < cols; c++) {
-    const gx = Math.max(-limX, Math.min(limX, -totalGridW * 0.5 + halfX + c * (halfX * 2 + GAP_X)));
-    gridXs.push(gx);
-    addAnchor(candXs, gx, 5, 'grid');
-  }
-  for (let r = 0; r < rows; r++) {
-    const gz = Math.max(-limZ, Math.min(limZ, -totalGridD * 0.5 + halfZ + r * (halfZ * 2 + GAP_Z)));
-    gridZs.push(gz);
-    addAnchorZ(candZs, gz, 5, 'grid');
+  if (!isBenchSurface) {
+    const totalGridW = cols * (halfX * 2) + (cols - 1) * GAP_X;
+    const totalGridD = rows * (halfZ * 2) + (rows - 1) * GAP_Z;
+    for (let c = 0; c < cols; c++) {
+      const gx = Math.max(-limX, Math.min(limX, -totalGridW * 0.5 + halfX + c * (halfX * 2 + GAP_X)));
+      gridXs.push(gx);
+      addAnchor(candXs, gx, 5, 'grid');
+    }
+    for (let r = 0; r < rows; r++) {
+      const gz = Math.max(-limZ, Math.min(limZ, -totalGridD * 0.5 + halfZ + r * (halfZ * 2 + GAP_Z)));
+      gridZs.push(gz);
+      addAnchorZ(candZs, gz, 5, 'grid');
+    }
   }
 
-  const SNAP_RAD = 165;
-  const pickAxis = (map, rawVal, fallbackGrid) => {
+  const SNAP_RAD = isBenchSurface ? 95 : 165;
+  const pickAxis = (map, rawVal, fallbackGrid, axisLim) => {
     let best = null;
     let bestScore = Infinity;
     for (const a of map.values()) {
@@ -939,8 +1217,7 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
       }
     }
     if (best) return best;
-    // Nếu ngoài bán kính 165mm, vẫn bắt nhẹ về ô lưới gần nhất nếu kích thước vừa khít
-    if (fallbackGrid.length >= 2) {
+    if (!isBenchSurface && fallbackGrid.length >= 2) {
       let nearG = fallbackGrid[0];
       let nearD = Infinity;
       for (const gv of fallbackGrid) {
@@ -949,16 +1226,17 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
       }
       return { val: Math.round(nearG), prio: 6, kind: 'grid' };
     }
-    return { val: Math.round(snapToGrid(rawVal, 25)), prio: 9, kind: 'step' };
+    const stepped = Math.max(-axisLim, Math.min(axisLim, Math.round(snapToGrid(rawVal, 25))));
+    return { val: stepped, prio: 9, kind: 'step' };
   };
 
-  const ax = pickAxis(candXs, clampedLx, gridXs);
-  const az = pickAxis(candZs, clampedLz, gridZs);
+  const ax = pickAxis(candXs, clampedLx, gridXs, limX);
+  const az = pickAxis(candZs, clampedLz, gridZs, limZ);
   let slx = ax.val;
   let slz = az.val;
   let snappedKind = ax.kind !== 'step' || az.kind !== 'step';
 
-  // Nếu ô đang chọn đụng nhẹ thùng đã đặt sẵn -> trượt mượt sang cặp tọa độ / ô lưới trống gần con trỏ nhất!
+  // Nếu ô đang chọn đụng nhẹ vật đã đặt sẵn -> trượt mượt sang cặp tọa độ trống gần con trỏ nhất!
   if (overlapsSiblings(slx, slz)) {
     const freePairs = [];
     for (const axC of candXs.values()) {
@@ -991,6 +1269,7 @@ export function snapBoxOntoSupportSurface(cand, supportPart, sf, lx, lz, allPart
   return {
     x: Math.round(wPos.x),
     y: Math.round(wPos.y),
+    z: sf.topZ,
     rotDeg: nextRot,
     guides,
     snapped: snappedKind
@@ -1016,7 +1295,8 @@ function _isChainSpanEligible(p) {
   if (!p) return false;
   const aid = String(p.assetId || '');
   if (aid.startsWith('OPR_') || aid.startsWith('VEH_') || aid.startsWith('CNT_') || aid.startsWith('FAC_')) return false;
-  if (['column', 'door', 'roller_door', 'window', 'stairs', 'stairs_l', 'operator', 'chair', 'tote', 'box', 'carton', 'pallet'].includes(p.shape)) return false;
+  if (['column', 'door', 'roller_door', 'window', 'stairs', 'stairs_l', 'stairs_u', 'railing', 'partition', 'partition_door', 'operator', 'chair', 'tote', 'box', 'carton', 'pallet'].includes(p.shape)) return false;
+  if (isStackableOnSurfacePart(p) && (p.supportPartId || (p.z || 0) >= 400)) return false;
   return Boolean(
     isConveyorLikePart(p) ||
     p.hasInOutPorts ||
@@ -1301,4 +1581,1256 @@ export function computeSelectionSpan(selectedParts = []) {
     lineId: anchor.lineId || null,
     count: sameLvEligible.length
   };
+}
+
+// ==========================================================================
+// ĐỘNG CƠ ĐA GIÁC & PHÉP TOÁN BOOLEAN MẶT SÀN 2D (Đơn vị chuẩn: mm)
+// ==========================================================================
+
+function _cleanSlabRing2D(rawRing) {
+  if (!Array.isArray(rawRing) || rawRing.length < 3) return null;
+  const pts = [];
+  for (let i = 0; i < rawRing.length; i++) {
+    const p = rawRing[i];
+    if (!p) continue;
+    const x = Number(Array.isArray(p) ? p[0] : p.x);
+    const y = Number(Array.isArray(p) ? p[1] : p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (prev[0] === rx && prev[1] === ry) continue;
+    }
+    pts.push([rx, ry]);
+  }
+  while (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) {
+    pts.pop();
+  }
+  if (pts.length < 3) return null;
+
+  // Khử các đỉnh thẳng hàng liên tiếp hoặc gai gập ngược (collinear / zero-area spikes)
+  let changed = true;
+  while (changed && pts.length >= 3) {
+    changed = false;
+    const next = [];
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n];
+      const curr = pts[i];
+      const after = pts[(i + 1) % n];
+      if (prev[0] === curr[0] && prev[1] === curr[1]) {
+        changed = true;
+        continue;
+      }
+      const dx1 = curr[0] - prev[0];
+      const dy1 = curr[1] - prev[1];
+      const dx2 = after[0] - curr[0];
+      const dy2 = after[1] - curr[1];
+      const cross = dx1 * dy2 - dy1 * dx2;
+      if (Math.abs(cross) < 1e-3) {
+        changed = true;
+        continue;
+      }
+      next.push(curr);
+    }
+    pts.length = 0;
+    for (let i = 0; i < next.length; i++) pts.push(next[i]);
+  }
+
+  return pts.length >= 3 ? pts : null;
+}
+
+function _ringSignedArea2D(ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0, n = ring.length; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    sum += a[0] * b[1] - b[0] * a[1];
+  }
+  return sum * 0.5;
+}
+
+function _pointOnRingBoundary2D(px, py, ring, eps = 1e-4) {
+  if (!Array.isArray(ring) || ring.length < 2) return false;
+  for (let i = 0, n = ring.length; i < n; i++) {
+    const x1 = ring[i][0];
+    const y1 = ring[i][1];
+    const x2 = ring[(i + 1) % n][0];
+    const y2 = ring[(i + 1) % n][1];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-9) {
+      if (Math.hypot(px - x1, py - y1) <= eps) return true;
+      continue;
+    }
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+    const qx = x1 + t * dx;
+    const qy = y1 + t * dy;
+    if ((px - qx) * (px - qx) + (py - qy) * (py - qy) <= eps * eps) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _normalizePolysInput(polysOrSlab) {
+  if (!polysOrSlab) return [];
+  if (!Array.isArray(polysOrSlab)) {
+    return getSlabPolys(polysOrSlab);
+  }
+  const out = [];
+  for (let i = 0; i < polysOrSlab.length; i++) {
+    const item = polysOrSlab[i];
+    if (!item) continue;
+    const outer = _cleanSlabRing2D(item.outer);
+    if (!outer) continue;
+    const holes = [];
+    if (Array.isArray(item.holes)) {
+      for (let j = 0; j < item.holes.length; j++) {
+        const h = _cleanSlabRing2D(item.holes[j]);
+        if (h) holes.push(h);
+      }
+    }
+    out.push({ outer, holes });
+  }
+  return out;
+}
+
+export function getSlabPolys(slab) {
+  if (!slab || typeof slab !== 'object') return [];
+  if (Array.isArray(slab.polys) && slab.polys.length > 0) {
+    const cleaned = _normalizePolysInput(slab.polys);
+    if (cleaned.length > 0) return cleaned;
+  }
+  const x = Math.round(Number(slab.x) || 0);
+  const y = Math.round(Number(slab.y) || 0);
+  const w = Math.round(Number(slab.w) || 0);
+  const d = Math.round(Number(slab.d) || 0);
+  if (w <= 0 || d <= 0) return [];
+  return [
+    {
+      outer: [
+        [x, y],
+        [x + w, y],
+        [x + w, y + d],
+        [x, y + d]
+      ],
+      holes: []
+    }
+  ];
+}
+
+export function pointInRing2D(px, py, ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return false;
+  if (_pointOnRingBoundary2D(px, py, ring, 1e-4)) return false;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      (yi > py) !== (yj > py) &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function _pointInsidePolysStrictOrBoundary(px, py, polys, allowOuterBoundary = false) {
+  for (let i = 0; i < polys.length; i++) {
+    const poly = polys[i];
+    const inOuter =
+      pointInRing2D(px, py, poly.outer) ||
+      (allowOuterBoundary && _pointOnRingBoundary2D(px, py, poly.outer, 1e-3));
+    if (!inOuter) continue;
+    let inHole = false;
+    const holes = poly.holes || [];
+    for (let j = 0; j < holes.length; j++) {
+      if (
+        pointInRing2D(px, py, holes[j]) ||
+        (!allowOuterBoundary && _pointOnRingBoundary2D(px, py, holes[j], 1e-3))
+      ) {
+        inHole = true;
+        break;
+      }
+    }
+    if (!inHole) return true;
+  }
+  return false;
+}
+
+export function pointInSlab2D(px, py, slab, marginMm = 0) {
+  const polys = Array.isArray(slab) ? _normalizePolysInput(slab) : getSlabPolys(slab);
+  if (!polys.length) return false;
+  const m = Number(marginMm) || 0;
+  if (m <= 0) {
+    return _pointInsidePolysStrictOrBoundary(px, py, polys, false);
+  }
+  if (!_pointInsidePolysStrictOrBoundary(px, py, polys, false)) return false;
+  if (
+    !_pointInsidePolysStrictOrBoundary(px + m, py, polys, false) ||
+    !_pointInsidePolysStrictOrBoundary(px - m, py, polys, false) ||
+    !_pointInsidePolysStrictOrBoundary(px, py + m, polys, false) ||
+    !_pointInsidePolysStrictOrBoundary(px, py - m, polys, false)
+  ) {
+    return false;
+  }
+  const diag = m * 0.70710678;
+  return (
+    _pointInsidePolysStrictOrBoundary(px + diag, py + diag, polys, false) &&
+    _pointInsidePolysStrictOrBoundary(px + diag, py - diag, polys, false) &&
+    _pointInsidePolysStrictOrBoundary(px - diag, py + diag, polys, false) &&
+    _pointInsidePolysStrictOrBoundary(px - diag, py - diag, polys, false)
+  );
+}
+
+function _compressSortedCoordsMm(vals) {
+  if (!vals.length) return [];
+  const sorted = [...vals].sort((a, b) => a - b);
+  const out = [Math.round(sorted[0])];
+  for (let i = 1; i < sorted.length; i++) {
+    const v = Math.round(sorted[i]);
+    if (v - out[out.length - 1] > 1) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+function _collectPolysCoordsAndEdges(polys, xsOut, ysOut, edgesOut = null) {
+  const addRing = (ring) => {
+    const n = ring.length;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % n];
+      xsOut.push(a[0]);
+      ysOut.push(a[1]);
+      if (edgesOut) {
+        edgesOut.push([a[0], a[1], b[0], b[1]]);
+      }
+    }
+  };
+  for (let i = 0; i < polys.length; i++) {
+    addRing(polys[i].outer);
+    const holes = polys[i].holes || [];
+    for (let j = 0; j < holes.length; j++) {
+      addRing(holes[j]);
+    }
+  }
+}
+
+function _pointToSegDist2D(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 <= 1e-9) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function _segToSegDist2D(a, b) {
+  const [ax1, ay1, ax2, ay2] = a;
+  const [bx1, by1, bx2, by2] = b;
+  const orient = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  const onSeg = (px, py, qx, qy, rx, ry) =>
+    qx >= Math.min(px, rx) - 1e-6 &&
+    qx <= Math.max(px, rx) + 1e-6 &&
+    qy >= Math.min(py, ry) - 1e-6 &&
+    qy <= Math.max(py, ry) + 1e-6;
+  const o1 = orient(ax1, ay1, ax2, ay2, bx1, by1);
+  const o2 = orient(ax1, ay1, ax2, ay2, bx2, by2);
+  const o3 = orient(bx1, by1, bx2, by2, ax1, ay1);
+  const o4 = orient(bx1, by1, bx2, by2, ax2, ay2);
+  if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) {
+    return 0;
+  }
+  if (Math.abs(o1) <= 1e-6 && onSeg(ax1, ay1, bx1, by1, ax2, ay2)) return 0;
+  if (Math.abs(o2) <= 1e-6 && onSeg(ax1, ay1, bx2, by2, ax2, ay2)) return 0;
+  if (Math.abs(o3) <= 1e-6 && onSeg(bx1, by1, ax1, ay1, bx2, by2)) return 0;
+  if (Math.abs(o4) <= 1e-6 && onSeg(bx1, by1, ax2, ay2, bx2, by2)) return 0;
+  return Math.min(
+    _pointToSegDist2D(ax1, ay1, bx1, by1, bx2, by2),
+    _pointToSegDist2D(ax2, ay2, bx1, by1, bx2, by2),
+    _pointToSegDist2D(bx1, by1, ax1, ay1, ax2, ay2),
+    _pointToSegDist2D(bx2, by2, ax1, ay1, ax2, ay2)
+  );
+}
+
+export function slabPolysOverlapOrTouch(polysA, polysB, tolMm = 0) {
+  const normA = _normalizePolysInput(polysA);
+  const normB = _normalizePolysInput(polysB);
+  if (!normA.length || !normB.length) {
+    return { overlaps: false, touches: false };
+  }
+  const rawXs = [];
+  const rawYs = [];
+  const edgesA = [];
+  const edgesB = [];
+  _collectPolysCoordsAndEdges(normA, rawXs, rawYs, edgesA);
+  _collectPolysCoordsAndEdges(normB, rawXs, rawYs, edgesB);
+
+  const xs = _compressSortedCoordsMm(rawXs);
+  const ys = _compressSortedCoordsMm(rawYs);
+  let overlapAreaMm2 = 0;
+  if (xs.length >= 2 && ys.length >= 2) {
+    const cols = xs.length - 1;
+    const rows = ys.length - 1;
+    for (let r = 0; r < rows; r++) {
+      const my = (ys[r] + ys[r + 1]) * 0.5;
+      const cellH = ys[r + 1] - ys[r];
+      for (let c = 0; c < cols; c++) {
+        const mx = (xs[c] + xs[c + 1]) * 0.5;
+        if (
+          _pointInsidePolysStrictOrBoundary(mx, my, normA, false) &&
+          _pointInsidePolysStrictOrBoundary(mx, my, normB, false)
+        ) {
+          overlapAreaMm2 += (xs[c + 1] - xs[c]) * cellH;
+          if (overlapAreaMm2 > 2500) {
+            return { overlaps: true, touches: true };
+          }
+        }
+      }
+    }
+  }
+
+  const overlaps = overlapAreaMm2 > 2500;
+  if (overlaps) return { overlaps: true, touches: true };
+
+  const tol = Math.max(0, Number(tolMm) || 0);
+  for (let i = 0; i < edgesA.length; i++) {
+    const ea = edgesA[i];
+    if (_pointInsidePolysStrictOrBoundary(ea[0], ea[1], normB, true)) {
+      return { overlaps: false, touches: true };
+    }
+    for (let j = 0; j < edgesB.length; j++) {
+      if (_segToSegDist2D(ea, edgesB[j]) <= tol + 1e-4) {
+        return { overlaps: false, touches: true };
+      }
+    }
+  }
+  for (let j = 0; j < edgesB.length; j++) {
+    const eb = edgesB[j];
+    if (_pointInsidePolysStrictOrBoundary(eb[0], eb[1], normA, true)) {
+      return { overlaps: false, touches: true };
+    }
+  }
+  return { overlaps: false, touches: false };
+}
+
+export function booleanOpSlabPolys(polysA, polysB, op = 'union') {
+  const normA = _normalizePolysInput(polysA);
+  const normB = _normalizePolysInput(polysB);
+  if (op !== 'union' && op !== 'subtract') {
+    throw new Error(`Unsupported slab boolean op: ${op}`);
+  }
+  if (!normA.length && op === 'subtract') return [];
+  if (!normA.length && !normB.length) return [];
+
+  const rawXs = [];
+  const rawYs = [];
+  _collectPolysCoordsAndEdges(normA, rawXs, rawYs, null);
+  _collectPolysCoordsAndEdges(normB, rawXs, rawYs, null);
+
+  const xs = _compressSortedCoordsMm(rawXs);
+  const ys = _compressSortedCoordsMm(rawYs);
+  if (xs.length < 2 || ys.length < 2) return [];
+
+  const cols = xs.length - 1;
+  const rows = ys.length - 1;
+  const occ = new Uint8Array(rows * cols);
+  let anyOcc = false;
+
+  for (let r = 0; r < rows; r++) {
+    const my = (ys[r] + ys[r + 1]) * 0.5;
+    for (let c = 0; c < cols; c++) {
+      const mx = (xs[c] + xs[c + 1]) * 0.5;
+      const inA = _pointInsidePolysStrictOrBoundary(mx, my, normA, false);
+      const inB = _pointInsidePolysStrictOrBoundary(mx, my, normB, false);
+      const filled = op === 'union' ? (inA || inB) : (inA && !inB);
+      if (filled) {
+        occ[r * cols + c] = 1;
+        anyOcc = true;
+      }
+    }
+  }
+  if (!anyOcc) return [];
+
+  const isOcc = (c, r) => {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return false;
+    return occ[r * cols + c] === 1;
+  };
+
+  // Directed boundary edges: 0=East (+c), 1=South (+r), 2=West (-c), 3=North (-r)
+  // Occupied interior always lies on the RIGHT-HAND side of each directed edge in (+X right, +Y down).
+  const vStride = cols + 1;
+  const vKey = (c, r) => r * vStride + c;
+  const edges = [];
+  const outByVertex = new Map();
+  const addEdge = (c1, r1, c2, r2, dir) => {
+    const idx = edges.length;
+    const fromK = vKey(c1, r1);
+    const toK = vKey(c2, r2);
+    edges.push({ c1, r1, c2, r2, fromK, toK, dir, used: false });
+    let list = outByVertex.get(fromK);
+    if (!list) {
+      list = [];
+      outByVertex.set(fromK, list);
+    }
+    list.push(idx);
+  };
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (!isOcc(c, r)) continue;
+      if (!isOcc(c, r - 1)) addEdge(c, r, c + 1, r, 0);         // Top: East
+      if (!isOcc(c + 1, r)) addEdge(c + 1, r, c + 1, r + 1, 1); // Right: South
+      if (!isOcc(c, r + 1)) addEdge(c + 1, r + 1, c, r + 1, 2); // Bottom: West
+      if (!isOcc(c - 1, r)) addEdge(c, r + 1, c, r, 3);         // Left: North
+    }
+  }
+
+  // Right-turn preference at degree-2 checkerboard corners prevents figure-8 self-intersections:
+  // delta = (outDir - inDir + 4) % 4 -> 1 (Right turn) < 0 (Straight) < 3 (Left turn) < 2 (U-turn)
+  const turnPriority = (inDir, outDir) => {
+    const delta = (outDir - inDir + 4) % 4;
+    if (delta === 1) return 0;
+    if (delta === 0) return 1;
+    if (delta === 3) return 2;
+    return 3;
+  };
+
+  const outerLoops = [];
+  const holeLoops = [];
+
+  for (let ei = 0; ei < edges.length; ei++) {
+    if (edges[ei].used) continue;
+    const rawRing = [];
+    let curIdx = ei;
+    const startV = edges[ei].fromK;
+    let guard = 0;
+
+    while (curIdx !== -1 && guard <= edges.length + 2) {
+      guard += 1;
+      const e = edges[curIdx];
+      e.used = true;
+      rawRing.push([xs[e.c1], ys[e.r1]]);
+      if (e.toK === startV) break;
+
+      const candidates = outByVertex.get(e.toK) || [];
+      let bestNext = -1;
+      let bestRank = 99;
+      for (let k = 0; k < candidates.length; k++) {
+        const candIdx = candidates[k];
+        if (edges[candIdx].used) continue;
+        const rank = turnPriority(e.dir, edges[candIdx].dir);
+        if (rank < bestRank) {
+          bestRank = rank;
+          bestNext = candIdx;
+        }
+      }
+      curIdx = bestNext;
+    }
+
+    const cleanRing = _cleanSlabRing2D(rawRing);
+    if (!cleanRing) continue;
+    const signedArea = _ringSignedArea2D(cleanRing);
+    if (Math.abs(signedArea) < 1000) continue;
+    if (signedArea > 0) {
+      outerLoops.push({ ring: cleanRing, area: signedArea, holes: [] });
+    } else {
+      holeLoops.push({ ring: cleanRing, absArea: Math.abs(signedArea) });
+    }
+  }
+
+  if (!outerLoops.length) return [];
+
+  // Sort outers ascending by area so first enclosing outer match is the smallest-area enclosing outer loop
+  outerLoops.sort((a, b) => a.area - b.area);
+
+  for (let hi = 0; hi < holeLoops.length; hi++) {
+    const hRing = holeLoops[hi].ring;
+    const p0 = hRing[0];
+    const p1 = hRing[1];
+    const edx = p1[0] - p0[0];
+    const edy = p1[1] - p0[1];
+    const elen = Math.hypot(edx, edy) || 1;
+    const ux = edx / elen;
+    const uy = edy / elen;
+    // Left-hand side of a hole edge (area < 0) points strictly inside the hole interior (never on outer boundary)
+    const eps = Math.min(0.25, elen * 0.1);
+    const probeX = (p0[0] + p1[0]) * 0.5 + uy * eps;
+    const probeY = (p0[1] + p1[1]) * 0.5 - ux * eps;
+
+    let hostOuter = null;
+    for (let oi = 0; oi < outerLoops.length; oi++) {
+      if (pointInRing2D(probeX, probeY, outerLoops[oi].ring)) {
+        hostOuter = outerLoops[oi];
+        break;
+      }
+    }
+    if (!hostOuter) {
+      for (let oi = 0; oi < outerLoops.length; oi++) {
+        if (pointInRing2D(p0[0], p0[1], outerLoops[oi].ring)) {
+          hostOuter = outerLoops[oi];
+          break;
+        }
+      }
+    }
+    if (hostOuter) {
+      hostOuter.holes.push({ ring: hRing, absArea: holeLoops[hi].absArea });
+    }
+  }
+
+  const components = outerLoops.map((o) => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < o.ring.length; i++) {
+      const [vx, vy] = o.ring[i];
+      if (vx < minX) minX = vx;
+      if (vy < minY) minY = vy;
+      if (vx > maxX) maxX = vx;
+      if (vy > maxY) maxY = vy;
+    }
+    const bbox = {
+      x: Math.round(minX),
+      y: Math.round(minY),
+      w: Math.max(0, Math.round(maxX - minX)),
+      d: Math.max(0, Math.round(maxY - minY))
+    };
+    const holes = o.holes.map((h) => h.ring);
+    const holeAreaSum = o.holes.reduce((acc, h) => acc + h.absArea, 0);
+    const areaMm2 = Math.max(0, Math.round(o.area - holeAreaSum));
+    const isRect =
+      holes.length === 0 &&
+      o.ring.length === 4 &&
+      Math.abs(areaMm2 - bbox.w * bbox.d) <= 100;
+    return {
+      outer: o.ring,
+      holes,
+      bbox,
+      areaMm2,
+      isRect
+    };
+  });
+
+  components.sort((a, b) => b.areaMm2 - a.areaMm2);
+  return components;
+}
+
+export function transformSlabPolys(polys, oldBox, newBox) {
+  const norm = _normalizePolysInput(polys);
+  if (!norm.length) return [];
+  const ox = Number(oldBox?.x) || 0;
+  const oy = Number(oldBox?.y) || 0;
+  const ow = Math.max(1e-6, Number(oldBox?.w) || 1);
+  const od = Math.max(1e-6, Number(oldBox?.d) || 1);
+  const nx = Number(newBox?.x) || 0;
+  const ny = Number(newBox?.y) || 0;
+  const nw = Number(newBox?.w ?? ow);
+  const nd = Number(newBox?.d ?? od);
+
+  const mapRing = (ring) =>
+    _cleanSlabRing2D(
+      ring.map(([vx, vy]) => [
+        Math.round(nx + ((vx - ox) / ow) * nw),
+        Math.round(ny + ((vy - oy) / od) * nd)
+      ])
+    );
+
+  const out = [];
+  for (let i = 0; i < norm.length; i++) {
+    const outer = mapRing(norm[i].outer);
+    if (!outer) continue;
+    const holes = (norm[i].holes || []).map(mapRing).filter(Boolean);
+    out.push({ outer, holes });
+  }
+  return out;
+}
+
+// ==========================================================================
+// HỆ THỐNG LAN CAN, VÁCH NGĂN VĂN PHÒNG & BẮT ĐIỂM NAM CHÂM KIẾN TRÚC (Wave 43)
+// ==========================================================================
+
+export function isRailingPart(p) {
+  return Boolean(p && p.shape === 'railing');
+}
+
+export function isPartitionDoorPart(p) {
+  return Boolean(p && p.shape === 'partition_door');
+}
+
+export function isPartitionPart(p) {
+  return Boolean(p && (p.shape === 'partition' || p.shape === 'partition_door'));
+}
+
+export function isOfficeDeskRowPart(p) {
+  return Boolean(p && (p.assetId === 'FAC_OFFICE_DESK_01' || p.assetId === 'FAC_OFFICE_CLUSTER_01'));
+}
+
+export function isTrashChutePart(p) {
+  return Boolean(p && p.shape === 'trash_chute');
+}
+
+/**
+ * Tính toán nhịp xuyên nhiều tầng (mm) cho Cầu trượt / Ống xả rác (C1–C7).
+ * Hỗ trợ nối xuyên suốt T1 -> T2 -> T3 -> T4 kèm danh sách cao độ các tầng nạp trung gian.
+ */
+export function resolveTrashChuteSpan(part, levels = []) {
+  const sortedLvs = Array.isArray(levels)
+    ? [...levels].filter(Boolean).sort((a, b) => (Number(a.elevation) || 0) - (Number(b.elevation) || 0))
+    : [];
+  const baseLvId = part?.levelId || sortedLvs[0]?.id || 'lv-1';
+  const baseLvIdx = sortedLvs.findIndex(l => l.id === baseLvId);
+  const baseLv = baseLvIdx >= 0 ? sortedLvs[baseLvIdx] : null;
+  const baseElevMm = (Number(baseLv?.elevation) || 0) + (Number(part?.z) || 0);
+  const rawH = Math.max(1200, Number(part?.h) || 3600);
+
+  let topLv = null;
+  if (part?.targetLevelId && sortedLvs.length > 1) {
+    const cand = sortedLvs.find(l => l.id === part.targetLevelId);
+    if (cand && (Number(cand.elevation) || 0) > baseElevMm + 400) {
+      topLv = cand;
+    }
+  }
+  const topElevMm = topLv ? (Number(topLv.elevation) || 0) : (baseElevMm + rawH);
+  const totalSpanMm = Math.max(1200, topElevMm - baseElevMm);
+
+  const intakeOffsetsMm = [];
+  if (topLv && sortedLvs.length > 1) {
+    for (let i = 0; i < sortedLvs.length; i++) {
+      const el = Number(sortedLvs[i].elevation) || 0;
+      if (el > baseElevMm + 400 && el <= topElevMm + 120) {
+        intakeOffsetsMm.push(el - baseElevMm);
+      }
+    }
+  }
+  if (!intakeOffsetsMm.length) {
+    intakeOffsetsMm.push(totalSpanMm);
+  }
+  return {
+    baseLvId,
+    baseElevMm,
+    topLevelId: topLv?.id || null,
+    topElevMm,
+    totalSpanMm,
+    intakeOffsetsMm,
+    floorCount: Math.max(1, intakeOffsetsMm.length)
+  };
+}
+
+/**
+ * Trích xuất các đoạn chắn vật lý trong không gian thế giới (đơn vị: mét - m)
+ * cho Lan can (railing), Vách ngăn (partition / partition_door chừa ô cửa 0.94m),
+ * và Tay vịn hai bên cầu thang + mép kín chiếu nghỉ (khớp hình học 3D scene3d.js).
+ */
+export function getBarrierWallSegmentsWorldM(part, lvElevMm = 0) {
+  if (!part) return [];
+  const segs = [];
+  const rad = degToRad(part.rotDeg || 0);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cxM = (Number(part.x) || 0) * 0.001;
+  const czM = (Number(part.y) || 0) * 0.001;
+  const baseM = ((Number(lvElevMm) || 0) + (Number(part.z) || 0)) * 0.001;
+  const partId = part.id || null;
+
+  const pushLocalSegMm = (lx1, lz1, lx2, lz2, halfThkM, minY, maxY, isStairRail) => {
+    if (Math.hypot(lx2 - lx1, lz2 - lz1) < 35) return;
+    const x1 = cxM + (lx1 * cos - lz1 * sin) * 0.001;
+    const z1 = czM + (lx1 * sin + lz1 * cos) * 0.001;
+    const x2 = cxM + (lx2 * cos - lz2 * sin) * 0.001;
+    const z2 = czM + (lx2 * sin + lz2 * cos) * 0.001;
+    segs.push({
+      x1,
+      z1,
+      x2,
+      z2,
+      halfThk: halfThkM,
+      minY,
+      maxY,
+      isStairRail: Boolean(isStairRail),
+      partId
+    });
+  };
+
+  if (isRailingPart(part) || part.shape === 'partition') {
+    const L = Math.max(200, Number(part.l) || 2000);
+    const W = Math.max(40, Number(part.w) || 80);
+    const H = Math.max(400, Number(part.h) || (part.shape === 'railing' ? 1050 : 2400));
+    const halfThk = Math.max(0.05, W * 0.5 * 0.001);
+    pushLocalSegMm(-L * 0.5, 0, L * 0.5, 0, halfThk, baseM, baseM + H * 0.001, false);
+    return segs;
+  }
+
+  if (isPartitionDoorPart(part)) {
+    const L = Math.max(1100, Number(part.l) || 2400);
+    const W = Math.max(40, Number(part.w) || 80);
+    const H = Math.max(1800, Number(part.h) || 2400);
+    const halfThk = Math.max(0.05, W * 0.5 * 0.001);
+    const maxY = baseM + H * 0.001;
+    // Chừa thông thủy ô cửa mở 0.94m (940mm) tại lx thuộc [-L/2 + 80, -L/2 + 1020]
+    const doorStartLx = -L * 0.5 + 80;
+    const doorEndLx = Math.min(L * 0.5, -L * 0.5 + 1020);
+    if (doorStartLx - (-L * 0.5) >= 40) {
+      pushLocalSegMm(-L * 0.5, 0, doorStartLx, 0, halfThk, baseM, maxY, false);
+    }
+    if (L * 0.5 - doorEndLx >= 40) {
+      pushLocalSegMm(doorEndLx, 0, L * 0.5, 0, halfThk, baseM, maxY, false);
+    }
+    return segs;
+  }
+
+  if (isStairPart(part)) {
+    const sm = getStairGeometryMetrics(part);
+    const hM = sm.H * 0.001;
+    const railThk = 0.055;
+
+    if (sm.shape === 'stairs_l') {
+      const halfFw = sm.fw * 0.48;
+      const midY = baseM + hM * 0.5;
+      const topY = baseM + hM;
+      // Tay vịn 2 bên vế thang dưới (mở lối vào tại lx = -L/2, lowLaneZ)
+      pushLocalSegMm(-sm.L * 0.5, sm.lowLaneZ - halfFw, sm.L * 0.5 - sm.fw, sm.lowLaneZ - halfFw, railThk, baseM, midY + 1.0, true);
+      pushLocalSegMm(-sm.L * 0.5, sm.lowLaneZ + halfFw, sm.L * 0.5 - sm.fw, sm.lowLaneZ + halfFw, railThk, baseM, midY + 1.0, true);
+      // 2 cạnh ngoài đóng kín của chiếu nghỉ giữa
+      pushLocalSegMm(sm.midLandingRect.lxMax, sm.midLandingRect.lzMin, sm.midLandingRect.lxMax, sm.midLandingRect.lzMax, railThk, midY, midY + 1.0, true);
+      pushLocalSegMm(sm.midLandingRect.lxMin, sm.midLandingRect.lzMin, sm.midLandingRect.lxMax, sm.midLandingRect.lzMin, railThk, midY, midY + 1.0, true);
+      // Tay vịn 2 bên vế thang trên
+      pushLocalSegMm(sm.highLaneX - halfFw, -sm.W * 0.5 + sm.fw, sm.highLaneX - halfFw, sm.W * 0.5 - sm.topLand, railThk, midY, topY + 1.0, true);
+      pushLocalSegMm(sm.highLaneX + halfFw, -sm.W * 0.5 + sm.fw, sm.highLaneX + halfFw, sm.W * 0.5 - sm.topLand, railThk, midY, topY + 1.0, true);
+      // 2 cạnh bên chiếu nghỉ đỉnh (mở lối ra tại lz = +W/2, highLaneX)
+      pushLocalSegMm(sm.landingRect.lxMin, sm.landingRect.lzMin, sm.landingRect.lxMin, sm.landingRect.lzMax, railThk, topY, topY + 1.0, true);
+      pushLocalSegMm(sm.landingRect.lxMax, sm.landingRect.lzMin, sm.landingRect.lxMax, sm.landingRect.lzMax, railThk, topY, topY + 1.0, true);
+      return segs;
+    }
+
+    if (sm.shape === 'stairs_u') {
+      const halfFw = sm.fw * 0.48;
+      const midY = baseM + hM * 0.5;
+      const topY = baseM + hM;
+      // Tay vịn 2 bên vế thang dưới (mở lối vào tại lx = -L/2, laneLowZ)
+      pushLocalSegMm(-sm.L * 0.5, sm.laneLowZ - halfFw, sm.L * 0.5 - sm.midL, sm.laneLowZ - halfFw, railThk, baseM, midY + 1.0, true);
+      pushLocalSegMm(-sm.L * 0.5, sm.laneLowZ + halfFw, sm.L * 0.5 - sm.midL, sm.laneLowZ + halfFw, railThk, baseM, midY + 1.0, true);
+      // 3 cạnh đóng kín bao quanh chiếu nghỉ đảo chiều 180°
+      pushLocalSegMm(sm.midLandingRect.lxMax, sm.midLandingRect.lzMin, sm.midLandingRect.lxMax, sm.midLandingRect.lzMax, railThk, midY, midY + 1.0, true);
+      pushLocalSegMm(sm.midLandingRect.lxMin, sm.midLandingRect.lzMin, sm.midLandingRect.lxMax, sm.midLandingRect.lzMin, railThk, midY, midY + 1.0, true);
+      pushLocalSegMm(sm.midLandingRect.lxMin, sm.midLandingRect.lzMax, sm.midLandingRect.lxMax, sm.midLandingRect.lzMax, railThk, midY, midY + 1.0, true);
+      // Tay vịn 2 bên vế thang trên
+      pushLocalSegMm(sm.L * 0.5 - sm.midL, sm.laneHighZ - halfFw, -sm.L * 0.5 + sm.topL, sm.laneHighZ - halfFw, railThk, midY, topY + 1.0, true);
+      pushLocalSegMm(sm.L * 0.5 - sm.midL, sm.laneHighZ + halfFw, -sm.L * 0.5 + sm.topL, sm.laneHighZ + halfFw, railThk, midY, topY + 1.0, true);
+      // 2 cạnh bên chiếu nghỉ đỉnh (mở lối ra -X tại lx = -L/2, laneHighZ)
+      pushLocalSegMm(sm.landingRect.lxMin, sm.landingRect.lzMax, sm.landingRect.lxMax, sm.landingRect.lzMax, railThk, topY, topY + 1.0, true);
+      pushLocalSegMm(sm.landingRect.lxMin, sm.landingRect.lzMin, sm.landingRect.lxMax, sm.landingRect.lzMin, railThk, topY, topY + 1.0, true);
+      return segs;
+    }
+
+    // Cầu thang thẳng (stairs): 2 tay vịn dọc vế thang + 2 tay vịn dọc chiếu nghỉ đỉnh (mở 2 đầu -L/2 và +L/2)
+    const halfW = sm.W * 0.48;
+    const topY = baseM + hM;
+    const runEndLx = sm.L * 0.5 - sm.landingL;
+    pushLocalSegMm(-sm.L * 0.5, -halfW, runEndLx, -halfW, railThk, baseM, topY + 1.0, true);
+    pushLocalSegMm(-sm.L * 0.5, halfW, runEndLx, halfW, railThk, baseM, topY + 1.0, true);
+    pushLocalSegMm(sm.landingRect.lxMin, -halfW, sm.landingRect.lxMax, -halfW, railThk, topY, topY + 1.0, true);
+    pushLocalSegMm(sm.landingRect.lxMin, halfW, sm.landingRect.lxMax, halfW, railThk, topY, topY + 1.0, true);
+    return segs;
+  }
+
+  return segs;
+}
+
+/**
+ * Bắt điểm nam châm kiến trúc tự động (đơn vị: mm):
+ * 1. Cầu thang <-> Cầu thang (nối chiếu nghỉ 0° / ±90° / 180°, tự chỉnh cao độ z & chiều cao h còn lại)
+ *    & Cầu thang <-> Mép sàn / Hành lang lửng (slab.z > 300)
+ * 2. Lan can & Vách ngăn <-> Nối đầu 0°/180°, vuông góc ±90°, và hít dọc chu vi mép sàn / hành lang lửng
+ * 3. Bàn làm việc / Cụm bàn văn phòng (FAC_OFFICE_DESK_01, FAC_OFFICE_CLUSTER_01) <-> Xếp dãy sát cạnh nhau
+ */
+export function findArchitecturalMagneticSnap(
+  candidatePart,
+  allParts = [],
+  allSlabs = [],
+  excludeIds = new Set(),
+  snapRadiusMm = 850,
+  opts = null
+) {
+  if (!candidatePart) return null;
+  const isStair = isStairPart(candidatePart);
+  const isRail = isRailingPart(candidatePart);
+  const isPartWall = isPartitionPart(candidatePart);
+  const isDeskRow = isOfficeDeskRowPart(candidatePart);
+  if (!isStair && !isRail && !isPartWall && !isDeskRow) return null;
+
+  const excludeSet = excludeIds instanceof Set ? excludeIds : new Set(excludeIds || []);
+  const isVis = typeof opts?.isPartVisible === 'function' ? opts.isPartVisible : null;
+  const levelHeightMm = Math.max(1200, Number(opts?.levelHeightMm) || 3600);
+  const candLv = candidatePart.levelId || 'lv-1';
+  const candX = Number(candidatePart.x) || 0;
+  const candY = Number(candidatePart.y) || 0;
+  const candZ = Number(candidatePart.z) || 0;
+  const candRot = normalizeDeg(candidatePart.rotDeg || 0);
+
+  const localOffsetToWorld = (lx, lz, rotDeg) => {
+    const r = degToRad(rotDeg);
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    return {
+      ox: lx * c - lz * s,
+      oy: lx * s + lz * c
+    };
+  };
+
+  let best = null;
+  let bestScore = Infinity;
+
+  const considerCandidate = (score, payload) => {
+    if (score < bestScore) {
+      bestScore = score;
+      best = payload;
+    }
+  };
+
+  // ------------------------------------------------------------------------
+  // 1. CẦU THANG (Stair-to-Stair & Stair-to-Slab / Raised Corridor)
+  // ------------------------------------------------------------------------
+  if (isStair) {
+    const smCand = getStairGeometryMetrics(candidatePart);
+    const candExitLocalAng = (Math.atan2(smCand.exitDirLocal.z, smCand.exitDirLocal.x) * 180) / Math.PI;
+    const curEntryW = partLocalToWorld2D({ x: candX, y: candY, rotDeg: candRot }, smCand.entryLocal.lx, smCand.entryLocal.lz);
+    const curExitW = partLocalToWorld2D({ x: candX, y: candY, rotDeg: candRot }, smCand.exitLocal.lx, smCand.exitLocal.lz);
+
+    // 1a. Stair-to-Stair
+    for (let i = 0; i < (allParts || []).length; i++) {
+      const other = allParts[i];
+      if (!other || other.id === candidatePart.id || excludeSet.has(other.id)) continue;
+      if (!isStairPart(other)) continue;
+      if ((other.levelId || 'lv-1') !== candLv) continue;
+      if (isVis && !isVis(other)) continue;
+
+      const smOther = getStairGeometryMetrics(other);
+      const otherZ = Math.round(Number(other.z) || 0);
+      const otherTopZ = Math.round(otherZ + smOther.H);
+      const lr = smOther.landingRect;
+      const lcx = (lr.lxMin + lr.lxMax) * 0.5;
+      const lcz = (lr.lzMin + lr.lzMax) * 0.5;
+
+      const landingEdges = [
+        { dx: 1, dz: 0, lx: lr.lxMax, lz: lcz, g1: [lr.lxMax, lr.lzMin], g2: [lr.lxMax, lr.lzMax] },
+        { dx: -1, dz: 0, lx: lr.lxMin, lz: lcz, g1: [lr.lxMin, lr.lzMin], g2: [lr.lxMin, lr.lzMax] },
+        { dx: 0, dz: 1, lx: lcx, lz: lr.lzMax, g1: [lr.lxMin, lr.lzMax], g2: [lr.lxMax, lr.lzMax] },
+        { dx: 0, dz: -1, lx: lcx, lz: lr.lzMin, g1: [lr.lxMin, lr.lzMin], g2: [lr.lxMax, lr.lzMin] }
+      ];
+
+      // Đặt chân thang mới lên các mép tự do của chiếu nghỉ đỉnh thang trước
+      for (let ei = 0; ei < landingEdges.length; ei++) {
+        const ed = landingEdges[ei];
+        // Bỏ qua cạnh quay ngược xuống chính vế thang trên của other
+        if (ed.dx === -smOther.exitDirLocal.x && ed.dz === -smOther.exitDirLocal.z) continue;
+
+        const wp = partLocalToWorld2D(other, ed.lx, ed.lz);
+        const localEdgeAng = (Math.atan2(ed.dz, ed.dx) * 180) / Math.PI;
+        const targetRot = normalizeDeg((other.rotDeg || 0) + localEdgeAng);
+        const off = localOffsetToWorld(smCand.entryLocal.lx, smCand.entryLocal.lz, targetRot);
+        const snapX = Math.round(wp.x - off.ox);
+        const snapY = Math.round(wp.y - off.oy);
+
+        const distEntry = Math.hypot(curEntryW.x - wp.x, curEntryW.y - wp.y);
+        const distCenter = Math.hypot(candX - snapX, candY - snapY);
+        const dist = Math.min(distEntry, distCenter);
+        if (dist > snapRadiusMm) continue;
+
+        const angDiff = angleDiffDeg(candRot, targetRot);
+        const remH = Math.round(levelHeightMm - otherTopZ);
+        const candH = Number(candidatePart.h) || 3600;
+        const nextH =
+          remH >= 600 && (candH > remH + 50 || (candidatePart.preserveHeight && remH <= 2600))
+            ? remH
+            : undefined;
+
+        const gw1 = partLocalToWorld2D(other, ed.g1[0], ed.g1[1]);
+        const gw2 = partLocalToWorld2D(other, ed.g2[0], ed.g2[1]);
+        const score = dist + angDiff * 2.1 - 35;
+
+        considerCandidate(score, {
+          x: snapX,
+          y: snapY,
+          z: otherTopZ,
+          rotDeg: targetRot,
+          ...(nextH !== undefined ? { h: nextH } : {}),
+          snapKind: 'stair_to_stair',
+          targetPartId: other.id,
+          guides: [
+            {
+              kind: 'arch_snap',
+              x1: Math.round(gw1.x),
+              y1: Math.round(gw1.y),
+              x2: Math.round(gw2.x),
+              y2: Math.round(gw2.y)
+            }
+          ]
+        });
+      }
+
+      // Đặt đỉnh thang mới nối khớp vào chân thang trên cao (other.z >= 600)
+      if (otherZ >= 600) {
+        const otherEntryW = partLocalToWorld2D(other, smOther.entryLocal.lx, smOther.entryLocal.lz);
+        const otherInAng = normalizeDeg(
+          (other.rotDeg || 0) + (Math.atan2(smOther.entryDirLocal.z, smOther.entryDirLocal.x) * 180) / Math.PI
+        );
+        const targetRot = normalizeDeg(otherInAng - candExitLocalAng);
+        const off = localOffsetToWorld(smCand.exitLocal.lx, smCand.exitLocal.lz, targetRot);
+        const snapX = Math.round(otherEntryW.x - off.ox);
+        const snapY = Math.round(otherEntryW.y - off.oy);
+        const dist = Math.min(
+          Math.hypot(curExitW.x - otherEntryW.x, curExitW.y - otherEntryW.y),
+          Math.hypot(candX - snapX, candY - snapY)
+        );
+        const baseZ = candZ >= otherZ ? 0 : Math.max(0, Math.round(candZ));
+        const neededH = Math.round(otherZ - baseZ);
+        if (dist <= snapRadiusMm && neededH >= 600) {
+          const score = dist + angleDiffDeg(candRot, targetRot) * 2.1 - 25;
+          considerCandidate(score, {
+            x: snapX,
+            y: snapY,
+            z: baseZ,
+            rotDeg: targetRot,
+            h: neededH,
+            snapKind: 'stair_to_upper_stair',
+            targetPartId: other.id,
+            guides: [
+              {
+                kind: 'arch_snap',
+                x1: Math.round(otherEntryW.x - 450),
+                y1: Math.round(otherEntryW.y),
+                x2: Math.round(otherEntryW.x + 450),
+                y2: Math.round(otherEntryW.y)
+              }
+            ]
+          });
+        }
+      }
+    }
+
+    // 1b. Stair-to-Slab / Raised Corridor Edge
+    for (let si = 0; si < (allSlabs || []).length; si++) {
+      const slab = allSlabs[si];
+      if (!slab || (slab.levelId || 'lv-1') !== candLv) continue;
+      const slabZ = Math.round(Number(slab.z) || 0);
+      if (slabZ <= 300) continue;
+      const polys = getSlabPolys(slab);
+      for (let pi = 0; pi < polys.length; pi++) {
+        const ring = polys[pi].outer;
+        const sign = _ringSignedArea2D(ring) >= 0 ? 1 : -1;
+        const n = ring.length;
+        for (let ei = 0; ei < n; ei++) {
+          const [x1, y1] = ring[ei];
+          const [x2, y2] = ring[(ei + 1) % n];
+          const edgeLen = Math.hypot(x2 - x1, y2 - y1);
+          if (edgeLen < 600) continue;
+          const ux = (x2 - x1) / edgeLen;
+          const uy = (y2 - y1) / edgeLen;
+          const inX = -uy * sign;
+          const inY = ux * sign;
+          const outX = -inX;
+          const outY = -inY;
+          const inwardDeg = normalizeDeg((Math.atan2(inY, inX) * 180) / Math.PI);
+          const outwardDeg = normalizeDeg((Math.atan2(outY, outX) * 180) / Math.PI);
+          const marginAlong = Math.min(edgeLen * 0.45, smCand.fw * 0.5);
+
+          // Phương án A: Đỉnh thang (exitLocal) nối phẳng lên mép hành lang lửng (thang vươn vuông góc ra ngoài hành lang)
+          {
+            const rotUpToSlab = normalizeDeg(inwardDeg - candExitLocalAng);
+            const rawAlong = (curExitW.x - x1) * ux + (curExitW.y - y1) * uy;
+            if (rawAlong >= -250 && rawAlong <= edgeLen + 250) {
+              const clampedAlong = snapToGrid(
+                Math.max(marginAlong, Math.min(edgeLen - marginAlong, rawAlong)),
+                50
+              );
+              const qx = x1 + ux * clampedAlong;
+              const qy = y1 + uy * clampedAlong;
+              const off = localOffsetToWorld(smCand.exitLocal.lx, smCand.exitLocal.lz, rotUpToSlab);
+              const snapX = Math.round(qx - off.ox);
+              const snapY = Math.round(qy - off.oy);
+              const dist = Math.min(
+                Math.hypot(curExitW.x - qx, curExitW.y - qy),
+                Math.hypot(candX - snapX, candY - snapY)
+              );
+              const baseZ = candZ >= slabZ ? 0 : Math.max(0, Math.round(candZ));
+              const climbH = Math.round(slabZ - baseZ);
+              if (dist <= snapRadiusMm && climbH >= 600) {
+                const score = dist + angleDiffDeg(candRot, rotUpToSlab) * 1.8 - 20;
+                considerCandidate(score, {
+                  x: snapX,
+                  y: snapY,
+                  z: baseZ,
+                  rotDeg: rotUpToSlab,
+                  h: climbH,
+                  snapKind: 'stair_exit_to_raised_slab',
+                  targetSlabId: slab.id || null,
+                  guides: [{ kind: 'arch_edge', x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) }]
+                });
+              }
+            }
+          }
+
+          // Phương án B: Chân thang (entryLocal) đặt trên mép hành lang lửng tại z = slabZ để leo tiếp lên tầng trên
+          {
+            const rotFromSlab = outwardDeg;
+            const rawAlong = (curEntryW.x - x1) * ux + (curEntryW.y - y1) * uy;
+            if (rawAlong >= -250 && rawAlong <= edgeLen + 250) {
+              const clampedAlong = snapToGrid(
+                Math.max(marginAlong, Math.min(edgeLen - marginAlong, rawAlong)),
+                50
+              );
+              const qx = x1 + ux * clampedAlong;
+              const qy = y1 + uy * clampedAlong;
+              const off = localOffsetToWorld(smCand.entryLocal.lx, smCand.entryLocal.lz, rotFromSlab);
+              const snapX = Math.round(qx - off.ox);
+              const snapY = Math.round(qy - off.oy);
+              const dist = Math.min(
+                Math.hypot(curEntryW.x - qx, curEntryW.y - qy),
+                Math.hypot(candX - snapX, candY - snapY)
+              );
+              if (dist <= snapRadiusMm) {
+                const remH = Math.round(levelHeightMm - slabZ);
+                const candH = Number(candidatePart.h) || 3600;
+                const nextH =
+                  remH >= 600 && (candH > remH + 50 || (candidatePart.preserveHeight && remH <= 2600))
+                    ? remH
+                    : undefined;
+                // Ưu tiên phương án B khi candidate đã ở gần cao độ slabZ hoặc hướng quay khớp outwardDeg
+                const elevBias = Math.abs(candZ - slabZ) <= 300 ? -30 : 25;
+                const score = dist + angleDiffDeg(candRot, rotFromSlab) * 1.8 + elevBias;
+                considerCandidate(score, {
+                  x: snapX,
+                  y: snapY,
+                  z: slabZ,
+                  rotDeg: rotFromSlab,
+                  ...(nextH !== undefined ? { h: nextH } : {}),
+                  snapKind: 'stair_entry_on_raised_slab',
+                  targetSlabId: slab.id || null,
+                  guides: [{ kind: 'arch_edge', x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) }]
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  // ------------------------------------------------------------------------
+  // 2. LAN CAN & VÁCH NGĂN VĂN PHÒNG (End-to-End 0°, Corner ±90°, Slab Perimeter)
+  // ------------------------------------------------------------------------
+  if (isRail || isPartWall) {
+    const candL = Math.max(200, Number(candidatePart.l) || 2000);
+    const candW = Math.max(40, Number(candidatePart.w) || 80);
+
+    // 2a. Nối đầu 0°/180° và nối góc vuông ±90° với lan can / vách ngăn cùng nhóm
+    for (let i = 0; i < (allParts || []).length; i++) {
+      const other = allParts[i];
+      if (!other || other.id === candidatePart.id || excludeSet.has(other.id)) continue;
+      if ((other.levelId || 'lv-1') !== candLv) continue;
+      if (isRail ? !isRailingPart(other) : !isPartitionPart(other)) continue;
+      if (isVis && !isVis(other)) continue;
+
+      const otherL = Math.max(200, Number(other.l) || 2000);
+      const otherZ = Math.round(Number(other.z) || 0);
+      const otherRot = normalizeDeg(other.rotDeg || 0);
+      const otherEnds = [
+        { sign: -1, pt: partLocalToWorld2D(other, -otherL * 0.5, 0) },
+        { sign: 1, pt: partLocalToWorld2D(other, otherL * 0.5, 0) }
+      ];
+      const relAngles = [0, 180, 90, 270];
+
+      for (let ei = 0; ei < otherEnds.length; ei++) {
+        const oe = otherEnds[ei];
+        for (let ai = 0; ai < relAngles.length; ai++) {
+          const relA = relAngles[ai];
+          const targetRot = normalizeDeg(otherRot + relA);
+          const allowedSigns =
+            relA === 0 ? [-oe.sign] : relA === 180 ? [oe.sign] : [-1, 1];
+
+          for (let si = 0; si < allowedSigns.length; si++) {
+            const mySign = allowedSigns[si];
+            const myEndLx = mySign * candL * 0.5;
+            const off = localOffsetToWorld(myEndLx, 0, targetRot);
+            const snapX = Math.round(oe.pt.x - off.ox);
+            const snapY = Math.round(oe.pt.y - off.oy);
+
+            const curMyEnd = partLocalToWorld2D({ x: candX, y: candY, rotDeg: candRot }, myEndLx, 0);
+            const dist = Math.min(
+              Math.hypot(curMyEnd.x - oe.pt.x, curMyEnd.y - oe.pt.y),
+              Math.hypot(candX - snapX, candY - snapY)
+            );
+            if (dist > snapRadiusMm) continue;
+
+            const angDiff = angleDiffDeg(candRot, targetRot);
+            const isCorner = relA === 90 || relA === 270;
+            const score = dist + angDiff * 2.4 - (dist <= 360 ? 45 : 15);
+            const otherEndOpp = otherEnds[1 - ei].pt;
+
+            considerCandidate(score, {
+              x: snapX,
+              y: snapY,
+              z: otherZ,
+              rotDeg: targetRot,
+              snapKind: isCorner ? 'barrier_corner_90' : 'barrier_end_align',
+              targetPartId: other.id,
+              guides: [
+                {
+                  kind: 'arch_snap',
+                  x1: Math.round(otherEndOpp.x),
+                  y1: Math.round(otherEndOpp.y),
+                  x2: Math.round(oe.pt.x),
+                  y2: Math.round(oe.pt.y)
+                }
+              ]
+            });
+          }
+        }
+      }
+    }
+
+    // 2b. Hít song song dọc chu vi mép sàn / hành lang lửng (inset vào trong mép sàn candW/2 + 25mm)
+    const insetMm = candW * 0.5 + 25;
+    for (let si = 0; si < (allSlabs || []).length; si++) {
+      const slab = allSlabs[si];
+      if (!slab || (slab.levelId || 'lv-1') !== candLv) continue;
+      const slabZ = Math.round(Number(slab.z) || 0);
+      const polys = getSlabPolys(slab);
+
+      const testRingEdges = (ring) => {
+        const sign = _ringSignedArea2D(ring) >= 0 ? 1 : -1;
+        const n = ring.length;
+        for (let ei = 0; ei < n; ei++) {
+          const [x1, y1] = ring[ei];
+          const [x2, y2] = ring[(ei + 1) % n];
+          const edgeLen = Math.hypot(x2 - x1, y2 - y1);
+          if (edgeLen < 400) continue;
+          const ux = (x2 - x1) / edgeLen;
+          const uy = (y2 - y1) / edgeLen;
+          // Với cả outer (area > 0) và hole (area < 0), phía bên phải của cạnh có hướng là phần thịt sàn đặc!
+          let inX = -uy * (ring === polys[0]?.outer ? sign : 1);
+          let inY = ux * (ring === polys[0]?.outer ? sign : 1);
+          const midX = (x1 + x2) * 0.5;
+          const midY = (y1 + y2) * 0.5;
+          if (!pointInSlab2D(midX + inX * 30, midY + inY * 30, slab) && pointInSlab2D(midX - inX * 30, midY - inY * 30, slab)) {
+            inX = -inX;
+            inY = -inY;
+          }
+
+          const rawAlong = (candX - x1) * ux + (candY - y1) * uy;
+          if (rawAlong < -candL * 0.35 || rawAlong > edgeLen + candL * 0.35) continue;
+
+          const minAlong = Math.min(edgeLen * 0.5, candL * 0.5);
+          const maxAlong = Math.max(edgeLen * 0.5, edgeLen - candL * 0.5);
+          let alongMm = Math.max(minAlong, Math.min(maxAlong, rawAlong));
+          if (Math.abs(alongMm - minAlong) <= 130) alongMm = minAlong;
+          else if (Math.abs(alongMm - maxAlong) <= 130) alongMm = maxAlong;
+          else alongMm = snapToGrid(alongMm, 50);
+
+          const snapX = Math.round(x1 + ux * alongMm + inX * insetMm);
+          const snapY = Math.round(y1 + uy * alongMm + inY * insetMm);
+          const dist = Math.hypot(candX - snapX, candY - snapY);
+          if (dist > snapRadiusMm) continue;
+
+          const edgeDeg0 = normalizeDeg((Math.atan2(uy, ux) * 180) / Math.PI);
+          const edgeDeg180 = normalizeDeg(edgeDeg0 + 180);
+          const targetRot =
+            angleDiffDeg(candRot, edgeDeg0) <= angleDiffDeg(candRot, edgeDeg180)
+              ? edgeDeg0
+              : edgeDeg180;
+          const angDiff = angleDiffDeg(candRot, targetRot);
+          const raisedBonus = slabZ > 300 ? -110 : 0;
+          const score = dist + angDiff * 1.5 + raisedBonus;
+
+          considerCandidate(score, {
+            x: snapX,
+            y: snapY,
+            z: slabZ,
+            rotDeg: targetRot,
+            snapKind: slabZ > 300 ? 'barrier_raised_slab_edge' : 'barrier_slab_edge',
+            targetSlabId: slab.id || null,
+            guides: [
+              {
+                kind: 'arch_edge',
+                x1: Math.round(x1),
+                y1: Math.round(y1),
+                x2: Math.round(x2),
+                y2: Math.round(y2)
+              }
+            ]
+          });
+        }
+      };
+
+      for (let pi = 0; pi < polys.length; pi++) {
+        testRingEdges(polys[pi].outer);
+        const holes = polys[pi].holes || [];
+        for (let hi = 0; hi < holes.length; hi++) {
+          testRingEdges(holes[hi]);
+        }
+      }
+    }
+
+    return best;
+  }
+
+  // ------------------------------------------------------------------------
+  // 3. BÀN LÀM VIỆC & CỤM BÀN VĂN PHÒNG (Side-by-Side ±L Row Snap)
+  // ------------------------------------------------------------------------
+  if (isDeskRow) {
+    const candL = Math.max(400, Number(candidatePart.l) || 1400);
+    for (let i = 0; i < (allParts || []).length; i++) {
+      const other = allParts[i];
+      if (!other || other.id === candidatePart.id || excludeSet.has(other.id)) continue;
+      if ((other.levelId || 'lv-1') !== candLv) continue;
+      if (!isOfficeDeskRowPart(other)) continue;
+      if (isVis && !isVis(other)) continue;
+      const otherZ = Math.round(Number(other.z) || 0);
+      if (Math.abs(candZ - otherZ) > 250) continue;
+
+      const otherL = Math.max(400, Number(other.l) || 1400);
+      const stepAlongX = (otherL + candL) * 0.5;
+      const rot0 = normalizeDeg(other.rotDeg || 0);
+      const rot180 = normalizeDeg(rot0 + 180);
+      const targetRot =
+        angleDiffDeg(candRot, rot0) <= angleDiffDeg(candRot, rot180) ? rot0 : rot180;
+
+      for (const sideSign of [-1, 1]) {
+        const wp = partLocalToWorld2D(other, sideSign * stepAlongX, 0);
+        const dist = Math.hypot(candX - wp.x, candY - wp.y);
+        if (dist > snapRadiusMm) continue;
+        const score = dist + angleDiffDeg(candRot, targetRot) * 1.6;
+        considerCandidate(score, {
+          x: Math.round(wp.x),
+          y: Math.round(wp.y),
+          z: otherZ,
+          rotDeg: targetRot,
+          snapKind: 'office_desk_row',
+          targetPartId: other.id,
+          guides: [
+            {
+              kind: 'arch_snap',
+              x1: Math.round(other.x),
+              y1: Math.round(other.y),
+              x2: Math.round(wp.x),
+              y2: Math.round(wp.y)
+            }
+          ]
+        });
+      }
+    }
+    return best;
+  }
+
+  return null;
 }

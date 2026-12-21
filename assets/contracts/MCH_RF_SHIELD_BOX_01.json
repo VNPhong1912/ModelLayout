@@ -1,0 +1,36 @@
+{
+  "asset_id": "MCH_RF_SHIELD_BOX_01",
+  "group_id": 6,
+  "name": "Hộp test RF",
+  "display_name": "Hộp test RF",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.514,
+      0.387,
+      0.439
+    ],
+    "color": "#475569"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [
+    "lid_pivot",
+    "status_led"
+  ],
+  "traits": {
+    "test_machine": true,
+    "offline_default": true,
+    "stackable_on_surface": true,
+    "processor": {
+      "cycle_time_s": 6.0,
+      "output_stage": "TEST_OK",
+      "requires_operator": true
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_RF_SHIELD_BOX_01.glb"
+}

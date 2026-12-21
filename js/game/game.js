@@ -79,6 +79,17 @@ import {
   findMagneticPortSnap,
   getPartSupportSurfaces,
   isReturnOrCrossConveyorPart,
+  isStackableOnSurfacePart,
+  isStairShape,
+  isStairPart,
+  isRailingPart,
+  isPartitionPart,
+  isOfficeDeskRowPart,
+  isTrashChutePart,
+  findArchitecturalMagneticSnap,
+  getStairGeometryMetrics,
+  pointInSlab2D,
+  transformSlabPolys,
   worldToPartLocal2D,
   partLocalToWorld2D,
   snapBoxOntoSupportSurface,
@@ -90,7 +101,7 @@ import { FactoryScene3D } from '../view3d/scene3d.js';
 import { studioThumbRenderer, compactCatalogTitle, BATCH_OP_ASSET_ID } from '../view3d/thumbRenderer.js';
 import { ViewCube3D } from '../ui/viewCube.js';
 import { FactorySimEngine } from '../sim/simEngine.js';
-import { exportAutoCadDxf, exportProjectJson, parseAndValidateProjectJson } from '../io/projectStore.js';
+import { exportAutoCadDxf, exportProjectJson, parseAndValidateProjectJson, detectDroppedJsonKind } from '../io/projectStore.js';
 import {
   saveCustomPartIdb,
   collectReferencedCustomAssets,
@@ -147,7 +158,7 @@ import { renderThumbnailDataUrl } from '../import/normalize.js';
 import { iconSvg, partIconKey, hydrateIcons } from '../ui/icons.js';
 import { FlowchartRoutingEditor } from '../ui/flowchartEditor.js';
 import { makeDraggablePanel } from '../ui/draggablePanel.js';
-import { PopupManager } from '../ui/popupManager.js';
+import { PopupManager, setAnimatedVisibility } from '../ui/popupManager.js';
 
 hydrateIcons(document);
 const popups = new PopupManager();
@@ -529,8 +540,11 @@ function canRestOnWorkSurface(cand, surfaceKind, sf = null, hostPart = null) {
     // Không bao giờ bẹp băng tải hồi Jig (gầm thấp hoặc hồi ngang/chuyển ngang) thành băng phụ 110mm!
     return isStraightConveyorPart(cand) && !isReturnOrCrossConveyorPart(cand);
   }
+  if (surfaceKind === 'stair_landing') {
+    return isStairPart(cand);
+  }
   if (isOperatorPart(cand) || isVehiclePart(cand) || isAnyConveyorPart(cand) || isLifterPart(cand)) return false;
-  if (cand.shape === 'column' || cand.shape === 'stairs' || cand.shape === 'stairs_l') return false;
+  if (cand.shape === 'column' || isStairPart(cand)) return false;
   if (surfaceKind === 'trough') {
     return (cand.l || 400) <= 950 && (cand.w || 300) <= 480 && (cand.h || 250) <= 650;
   }
@@ -547,6 +561,7 @@ function canRestOnWorkSurface(cand, surfaceKind, sf = null, hostPart = null) {
     return (cand.h || 200) <= maxH && (fitsNormal || fitsRotated) && !aid.startsWith('MCH_REFLOW') && !aid.startsWith('MCH_CURING');
   }
   if (surfaceKind === 'tabletop') {
+    if (isStackableOnSurfacePart(cand)) return true;
     return (cand.h || 300) <= 1300 && !aid.startsWith('MCH_REFLOW') && !aid.startsWith('MCH_CURING');
   }
   return true;
@@ -724,7 +739,7 @@ function computeSnappedPlacementOnSurface(cand, p, sf, lx, lz, probeX, probeY, a
  */
 function findStackingSupport(cand, excludeSet, rawPt = null, altBypass = false, ray = null, visLevelElevMm = 0, preferredTierIdx = null) {
   if (cand.mount === 'wall' || cand.mount === 'ceiling') return null;
-  if (cand.shape === 'stairs' || cand.shape === 'stairs_l' || cand.shape === 'column') return null;
+  if (cand.shape === 'column') return null;
 
   const fallbackX = rawPt ? rawPt.x : cand.x;
   const fallbackY = rawPt ? rawPt.y : cand.y;
@@ -881,6 +896,53 @@ function findStackingSupport(cand, excludeSet, rawPt = null, altBypass = false, 
         continue;
       }
 
+      if (sf.kind === 'stair_landing') {
+        if (!isStairPart(cand)) continue;
+        if (collectSupportAncestors(p.id).has(cand.id)) continue;
+        const landW = partLocalToWorld2D(p, sf.landingCenterLx, sf.landingCenterLz);
+        const snapRad = Math.max(1200, Math.max(sf.lengthMm || 750, sf.widthMm || 1200) * 1.15);
+        const dProbe = Math.hypot(probeX - landW.x, probeY - landW.y);
+        const dFallback = Math.hypot(fallbackX - landW.x, fallbackY - landW.y);
+        if (Math.min(dProbe, dFallback) > snapRad) continue;
+        const mCand = getStairGeometryMetrics(cand);
+        const candRot = Number(cand.rotDeg) || 0;
+        const radC = degToRad(candRot);
+        const cc = Math.cos(radC);
+        const cs = Math.sin(radC);
+        const entryOffX = mCand.entryLocal.lx * cc - mCand.entryLocal.lz * cs;
+        const entryOffY = mCand.entryLocal.lx * cs + mCand.entryLocal.lz * cc;
+        const edgeOff = Math.max(180, Math.min(sf.lengthMm || 750, sf.widthMm || 1200) * 0.32);
+        let latShiftX = 0;
+        let latShiftY = 0;
+        const relDeg = ((((candRot - (Number(p.rotDeg) || 0)) % 360) + 540) % 360) - 180;
+        if (p.shape === 'stairs' && cand.shape === 'stairs' && Math.abs(Math.abs(relDeg) - 180) <= 20) {
+          // Quay 180° chữ U: đẩy ngang sang bên cạnh theo hướng con trỏ để không chồng lan can
+          const sideSign = lz >= 0 ? 1 : -1;
+          const latMm = ((Number(p.w) || 1200) * 0.5 + (Number(cand.w) || 1200) * 0.5 + 80) * sideSign;
+          const radP = degToRad(Number(p.rotDeg) || 0);
+          latShiftX = -Math.sin(radP) * latMm;
+          latShiftY = Math.cos(radP) * latMm;
+        }
+        const snapX = Math.round(landW.x + cc * edgeOff + latShiftX - entryOffX);
+        const snapY = Math.round(landW.y + cs * edgeOff + latShiftY - entryOffY);
+        const rank = 3_500_000 - Math.min(dProbe, dFallback) * 5;
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = {
+            support: p,
+            surface: sf,
+            topZ: sf.topZ,
+            x: snapX,
+            y: snapY,
+            rotDeg: candRot,
+            guides: [],
+            snapped: true,
+            isMultiTier: false
+          };
+        }
+        continue;
+      }
+
       if (sf.kind === 'seat') {
         const seatCenterDist = Math.hypot(probeX - p.x, probeY - p.y);
         const floorCenterDist = Math.hypot(fallbackX - p.x, fallbackY - p.y);
@@ -999,6 +1061,35 @@ function findStackingSupport(cand, excludeSet, rawPt = null, altBypass = false, 
       }
     }
   }
+
+  // Hỗ trợ đặt vế cầu thang tiếp theo trực tiếp lên bất kỳ vị trí nào của sàn hành lang / chiếu nghỉ lửng (slab.z > 350mm)
+  if (isStairPart(cand)) {
+    const lvId = cand.levelId || store.activeLevelId || 'lv-1';
+    for (const sl of store.factory?.slabs || []) {
+      if (!sl || (sl.levelId || 'lv-1') !== lvId) continue;
+      const szMm = Number(sl.z) || 0;
+      if (szMm <= 350) continue;
+      const rHit = intersectRayAtElevMm(ray, visLevelElevMm + szMm);
+      const px = rHit ? rHit.x : fallbackX;
+      const py = rHit ? rHit.y : fallbackY;
+      if (!pointInSlab2D(px, py, sl, 0)) continue;
+      const rank = 3_400_000 + szMm - (rHit ? rHit.rayDistM * 50 : 0);
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = {
+          support: { id: sl.id, name: sl.name || `Hành lang +${fmtM(szMm)}m`, isRaisedSlab: true },
+          surface: { kind: 'raised_slab', label: `Hành lang (+${fmtM(szMm)}m)`, topZ: szMm },
+          topZ: szMm,
+          x: altBypass ? Math.round(px) : snapToGrid(px, 250),
+          y: altBypass ? Math.round(py) : snapToGrid(py, 250),
+          rotDeg: Number(cand.rotDeg) || 0,
+          guides: [],
+          snapped: true,
+          isMultiTier: false
+        };
+      }
+    }
+  }
   return best;
 }
 
@@ -1059,6 +1150,18 @@ function findBlocker(cand, excludeSet = new Set(), supportPartId = null) {
       const centerDist = Math.hypot(effP.x - cand.x, effP.y - cand.y);
       const minSpan = Math.min(cand.l, cand.w, effP.l, effP.w) * 0.45;
       if (centerDist >= minSpan) continue;
+    }
+
+    // Cho phép lan can / vách ngăn nối góc 90° hoặc đầu-cuối, và cầu thang nối chiếu nghỉ không báo va chạm giả
+    if ((isRailingPart(cand) && (isRailingPart(effP) || isStairPart(effP))) ||
+        (isPartitionPart(cand) && isPartitionPart(effP)) ||
+        (isStairPart(cand) && isRailingPart(effP))) {
+      const centerDist = Math.hypot(effP.x - cand.x, effP.y - cand.y);
+      if (centerDist >= 350) continue;
+    }
+    if (isOfficeDeskRowPart(cand) && isOfficeDeskRowPart(effP)) {
+      const centerDist = Math.hypot(effP.x - cand.x, effP.y - cand.y);
+      if (centerDist >= Math.min(cand.l, effP.l) * 0.85) continue;
     }
 
     const rB = Math.hypot(effP.l, effP.w) / 2;
@@ -1323,6 +1426,7 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
   } else {
     // 1. Nam châm nối cổng băng tải / máy (KHÔNG hít vào cổng sàn khi đang trượt băng phụ Trên/Dưới!)
     let portSnapped = false;
+    let archSnapped = false;
     let supportPartId = null;
     if (cand.hasInOutPorts && !altBypassAlign && !isMovingSlimAux) {
       const mag = findMagneticPortSnap(cand, store.factory.parts, excludeSet, 900, { isPartVisible: isPartVisibleNow });
@@ -1337,9 +1441,40 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
       }
     }
 
+    // 1b. Nam châm kiến trúc: Cầu thang (nối chiếu nghỉ / hành lang), Lan can (mép sàn / góc 90°), Vách ngăn & Cụm bàn văn phòng
+    if (!portSnapped && !altBypassAlign && !isMovingSlimAux &&
+        (isStairPart(cand) || isRailingPart(cand) || isPartitionPart(cand) || isOfficeDeskRowPart(cand))) {
+      const lvH = Math.max(1200, Number(store.getActiveLevel()?.height) || 3600);
+      const archMag = findArchitecturalMagneticSnap(
+        cand,
+        store.factory.parts,
+        store.factory.slabs || [],
+        excludeSet,
+        850,
+        { isPartVisible: isPartVisibleNow, levelHeightMm: lvH }
+      );
+      if (archMag) {
+        cand.x = archMag.x;
+        cand.y = archMag.y;
+        if (Number.isFinite(archMag.z)) cand.z = Math.round(archMag.z);
+        if (Number.isFinite(archMag.rotDeg)) cand.rotDeg = archMag.rotDeg;
+        if (Number.isFinite(archMag.h) && archMag.h >= 600) cand.h = Math.round(archMag.h);
+        if (Array.isArray(archMag.guides)) activeGuides = archMag.guides;
+        archSnapped = true;
+        snapNote = isStairPart(cand)
+          ? `🧲 ${t('snap_stair_mag')} (+${fmtM(cand.z)}m)`
+          : isRailingPart(cand)
+            ? `🧲 ${t('snap_rail_edge')} (+${fmtM(cand.z)}m)`
+            : isPartitionPart(cand)
+              ? `🧲 ${t('snap_part_chain')} (+${fmtM(cand.z)}m)`
+              : `🧲 ${t('snap_office_row')}`;
+      }
+    }
+
     // 2. Đặt lên Bề mặt đỡ (Rãnh 10cm, Thái bản, Mặt bàn, Tầng 1/2/3/4 Kệ kho & Xe đẩy, Pallet, Ghế OP, Băng tải phụ Trên/Dưới!)
     const liveRay = scene3d.raycaster?.ray || null;
-    const allowStackCheck = !(portSnapped && isAnyConveyorPart(cand));
+    const allowStackCheck = !(portSnapped && isAnyConveyorPart(cand)) &&
+      !(archSnapped && (isStairPart(cand) || isRailingPart(cand) || isPartitionPart(cand)));
     const stackHit = allowStackCheck
       ? findStackingSupport(cand, excludeSet, gp, altBypassAlign, liveRay, visLevelElev, st.preferredTierIndex)
       : null;
@@ -1364,6 +1499,19 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
         activeGuides = Array.isArray(stackHit.guides) ? stackHit.guides : [];
         const deckTxt = cand.deckPos === 'lower' ? 'DƯỚI (-11cm · 0.69m)' : 'TRÊN (+11cm · 0.91m)';
         snapNote = `↔ Trượt dọc băng gốc · ${deckTxt} • R: Xoay 90° • T: Đổi Trên/Dưới`;
+      } else if (stackHit.surface?.kind === 'stair_landing' || stackHit.surface?.kind === 'raised_slab') {
+        const isSlabSup = stackHit.surface.kind === 'raised_slab';
+        supportPartId = isSlabSup ? null : stackHit.support.id;
+        cand.supportPartId = supportPartId;
+        const lvH = Math.max(1200, Number(store.getActiveLevel()?.height) || 3600);
+        const remH = lvH - cand.z;
+        if (remH >= 600 && (cand.h > remH + 50 || (cand.preserveHeight && remH <= 2600))) {
+          cand.h = Math.round(remH);
+        }
+        activeGuides = [];
+        snapNote = isSlabSup
+          ? `🪜 Đặt trên ${stackHit.support.name} (+${fmtM(cand.z)}m) • Phím R: xoay 90°/180°`
+          : `🪜 Nối chiếu nghỉ ${stackHit.support.name} (+${fmtM(cand.z)}m) • Phím R: xoay 90°/180°`;
       } else {
         supportPartId = stackHit.support.id;
         cand.supportPartId = supportPartId;
@@ -1373,7 +1521,7 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
         const alignTip = stackHit.snapped ? ' • Đã hít thẳng hàng với thùng/kệ' : '';
         snapNote = `📦 Đặt lên ${sfLabel} (Cao độ +${fmtM(cand.z)}m)${tierTip}${alignTip}`;
       }
-    } else if (!portSnapped && store.smartAlign && !altBypassAlign) {
+    } else if (!portSnapped && !archSnapped && store.smartAlign && !altBypassAlign) {
       if (isMovingSlimAux) {
         // Giữ nguyên cao độ Trên/Dưới nếu người dùng kéo sang khoảng trống giữa 2 chuyền (chỉ về sàn khi chọn "Sàn 0.8m" trong bảng!)
         cand.deckPos = st.moveOrigDeckPos || spec.deckPos || 'upper';
@@ -1506,11 +1654,17 @@ function commitPlacement() {
   }
   const z = zoneAt(st.candidate.x, st.candidate.y);
   const zoneId = z ? z.id : store.activeZoneId;
-  // Nếu đặt cầu thang -> tự lấy chiều cao khớp với tầng kế tiếp!
+  // Nếu đặt cầu thang -> tự lấy chiều cao khớp với tầng kế tiếp (hoặc giữ nguyên 1.8m cho đoạn thang gấp khúc / chiều cao đã xếp chồng)
   const extra = {};
-  if (st.tpl.shape === 'stairs' || st.tpl.shape === 'stairs_l') {
+  if (isStairPart(st.tpl)) {
     const lv = store.getActiveLevel();
-    if (lv?.height) extra.h = lv.height;
+    if (st.candidate.supportPartId || (Number(st.candidate.z) || 0) > 0 || (Number.isFinite(st.candidate.h) && st.candidate.h >= 600 && st.candidate.h !== st.tpl.h)) {
+      extra.h = Math.round(st.candidate.h || st.tpl.h || 1800);
+    } else if (st.tpl.preserveHeight) {
+      extra.h = Math.max(800, Math.round((lv?.height || 3600) * 0.5));
+    } else if (lv?.height) {
+      extra.h = lv.height;
+    }
   }
   if (isOperatorPart(st.tpl)) {
     const code = nextAutoStationCode('A', st.candidate.x, st.candidate.y, store.activeLevelId);
@@ -1708,6 +1862,9 @@ function endMove(commit) {
       part.levelId = targetMoveLv;
       if (st.candidate.supportPartId) part.supportPartId = st.candidate.supportPartId;
       else delete part.supportPartId;
+      if (isStairPart(part) && Number.isFinite(st.candidate.h) && st.candidate.h >= 600) {
+        part.h = Math.round(st.candidate.h);
+      }
       if (isStraightConveyorPart(part)) {
         if (st.candidate.deckPos === 'upper' || st.candidate.deckPos === 'lower' || st.candidate.upperDeck) {
           part.deckPos = st.candidate.deckPos || 'upper';
@@ -1799,6 +1956,18 @@ function endMove(commit) {
 function updateModeSliderThumb() {
   const sw = document.getElementById('modeSwitch');
   const thumb = document.getElementById('modeSliderThumb');
+  const active = sw?.querySelector('button.active');
+  if (!sw || !thumb || !active) return;
+  const swRect = sw.getBoundingClientRect();
+  const btnRect = active.getBoundingClientRect();
+  if (!btnRect.width) return;
+  thumb.style.width = `${btnRect.width}px`;
+  thumb.style.transform = `translateX(${btnRect.left - swRect.left - 4}px)`;
+}
+
+function updateStudioSliderThumb() {
+  const sw = document.getElementById('studioSwitch');
+  const thumb = document.getElementById('studioSliderThumb');
   const active = sw?.querySelector('button.active');
   if (!sw || !thumb || !active) return;
   const swRect = sw.getBoundingClientRect();
@@ -1977,6 +2146,9 @@ function setWorkspaceMode(ws) {
   const wantBuild = ws === 'build';
   const normalized = ws === 'sim' ? 'sim' : (ws === 'present' ? 'present' : 'furnish');
   const prevMode = workspaceMode;
+  if (prevMode === 'present' && normalized === 'present') {
+    return;
+  }
   if (prevMode === 'present' && normalized !== 'present') {
     exitPresentationMode();
   }
@@ -1994,7 +2166,7 @@ function setWorkspaceMode(ws) {
     b.classList.toggle('active', b.dataset.ws === normalized);
   });
   requestAnimationFrame(updateModeSliderThumb);
-  document.getElementById('simBar').classList.toggle('hidden', normalized !== 'sim');
+  setAnimatedVisibility(document.getElementById('simBar'), normalized === 'sim', { durationMs: 180 });
   syncShareSessionUI();
   if (normalized === 'sim' || normalized === 'present') {
     document.getElementById('tray').classList.add('hidden');
@@ -2410,11 +2582,80 @@ function clearBuildDrafts() {
     st.rectPreviewMesh = null;
   }
   st.rectStart = null;
+  st.rectElevZ = 0;
   st.wallPts = [];
   st.wallLengthTyped = '';
   scene3d.setAlignmentGuides([]);
   scene3d.setActiveSnapAnchorHighlight?.(null);
   clearCadDimensions();
+}
+
+function _updateRaycasterFromClient(clientX, clientY) {
+  if (!scene3d || !scene3d.raycaster || !scene3d.camera || !canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+  const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+  scene3d.raycaster.setFromCamera({ x: nx, y: ny }, scene3d.camera);
+  return scene3d.raycaster.ray || null;
+}
+
+function detectLandingElevAtPoint(clientX, clientY, levelId, altBypass = false) {
+  if (altBypass) return 0;
+  const lvElev = store.getLevelElevationMm(levelId);
+  const lvH = Math.max(1200, Number(store.getLevelById?.(levelId)?.height) || 3600);
+  const liveRay = _updateRaycasterFromClient(clientX, clientY);
+  if (!liveRay) return 0;
+
+  let bestZ = 0;
+  let bestDist = Infinity;
+
+  // 1. Bắt dính vào mép sàn hành lang / chiếu nghỉ lửng hiện có (slab.z > 0)
+  for (const sl of store.factory?.slabs || []) {
+    if (!sl || (sl.levelId || 'lv-1') !== levelId) continue;
+    const szMm = Number(sl.z) || 0;
+    if (szMm <= 200) continue;
+    const hit = intersectRayAtElevMm(liveRay, lvElev + szMm);
+    if (!hit) continue;
+    const inside = pointInSlab2D(hit.x, hit.y, sl, 0);
+    const nearBox = hit.x >= sl.x - 700 && hit.x <= sl.x + sl.w + 700 && hit.y >= sl.y - 700 && hit.y <= sl.y + sl.d + 700;
+    if (inside || nearBox) {
+      if (hit.rayDistM < bestDist) {
+        bestDist = hit.rayDistM;
+        bestZ = szMm;
+      }
+    }
+  }
+
+  // 2. Bắt dính vào chiếu nghỉ đỉnh của vế cầu thang trung gian (0 < z + h < lvH - 350)
+  for (const p of store.factory?.parts || []) {
+    if (!isStairPart(p) || (p.levelId || 'lv-1') !== levelId) continue;
+    const topZ = Math.round((Number(p.z) || 0) + (Number(p.h) || 0));
+    if (topZ <= 350 || topZ >= lvH - 350) continue;
+    const hit = intersectRayAtElevMm(liveRay, lvElev + topZ);
+    if (!hit) continue;
+    const sm = getStairGeometryMetrics(p);
+    const landW = partLocalToWorld2D(p, sm.landingCenterLocal.lx, sm.landingCenterLocal.lz);
+    const dLand = Math.hypot(hit.x - landW.x, hit.y - landW.y);
+    const reach = Math.max(1000, Math.max(sm.landingRect.lxMax - sm.landingRect.lxMin, sm.landingRect.lzMax - sm.landingRect.lzMin) * 1.15);
+    if (dLand <= reach && hit.rayDistM < bestDist) {
+      bestDist = hit.rayDistM;
+      bestZ = topZ;
+    }
+  }
+  return bestZ;
+}
+
+function rectPointAtElev(clientX, clientY, elevOffsetMm = 0) {
+  const lvElev = store.getLevelElevationMm(store.activeLevelId);
+  if (elevOffsetMm > 0) {
+    const liveRay = _updateRaycasterFromClient(clientX, clientY);
+    if (liveRay) {
+      const hit = intersectRayAtElevMm(liveRay, lvElev + elevOffsetMm);
+      if (hit) return { x: hit.x, y: hit.y };
+    }
+  }
+  return groundPointAt(clientX, clientY);
 }
 
 function currentFloorSpecFromUI(forEdit = false) {
@@ -2456,9 +2697,10 @@ function updateRectPreview3D(p1, p2, altBypass = false) {
     scene3d.setAlignmentGuides([]);
   }
 
-  const visY = store.getLevelElevationMm(store.activeLevelId) * MM;
+  const elevOffMm = (buildTool === 'slab' ? (Number(st.rectElevZ) || 0) : 0);
+  const visY = (store.getLevelElevationMm(store.activeLevelId) + elevOffMm) * MM;
   const selSpec = FLOOR_MARKING_BY_ID[document.getElementById('sel5sType')?.value] || FLOOR_MARKING_TYPES[0];
-  const previewColor = buildTool === 'zone_5s' ? selSpec.borderColor : '#fbbf24';
+  const previewColor = buildTool === 'zone_5s' ? selSpec.borderColor : (elevOffMm > 0 ? '#38bdf8' : '#fbbf24');
   if (!st.rectPreviewMesh) {
     const mat = new THREE.MeshBasicMaterial({ color: previewColor, transparent: true, opacity: 0.38, depthWrite: false });
     st.rectPreviewMesh = new THREE.Mesh(scene3d.unitBox, mat);
@@ -2470,19 +2712,19 @@ function updateRectPreview3D(p1, p2, altBypass = false) {
   st.rectPreviewMesh.scale.set(w * MM, previewH, d * MM);
   st.rectPreviewMesh.position.set((minX + w * 0.5) * MM, visY + previewH * 0.5, (minY + d * 0.5) * MM);
 
-  const label = buildTool === 'room' ? 'Phòng' : buildTool === 'zone_5s' ? `Vạch ${selSpec.short}` : 'Sàn';
-  const mergeTip = willMerge ? ' • 🧲 Sát mép: Thả chuột để tự GỘP chung!' : '';
+  const label = buildTool === 'room' ? 'Phòng' : buildTool === 'zone_5s' ? `Vạch ${selSpec.short}` : (elevOffMm > 0 ? `Hành lang +${fmtM(elevOffMm)}m` : 'Sàn');
+  const mergeTip = willMerge ? ' • 🧲 Sát mép: Thả chuột để tự GỘP chung!' : (elevOffMm > 0 ? ' • 🪜 Nối chiếu nghỉ' : '');
   hint(`${label}: ${fmtM(w)} m × ${fmtM(d)} m (${(w * d / 1e6).toFixed(1)} m²) — Thả chuột để tạo${mergeTip}`);
   showRectCadDimensions(
     minX, minY, w, d,
-    store.getLevelElevationMm(store.activeLevelId),
+    store.getLevelElevationMm(store.activeLevelId) + elevOffMm,
     buildTool === 'zone_5s' ? 0xf59e0b : 0x0ea5e9,
     buildTool === 'zone_5s' ? 'accent' : ''
   );
   scene3d.requestRender();
 }
 
-function commitSlabOrRoom(p1, p2, altBypass = false) {
+function commitSlabOrRoom(p1, p2, altBypass = false, elevZMm = 0) {
   let x = Math.min(p1.x, p2.x);
   let y = Math.min(p1.y, p2.y);
   const w = Math.abs(p2.x - p1.x);
@@ -2547,11 +2789,13 @@ function commitSlabOrRoom(p1, p2, altBypass = false) {
     x = snapped.x;
     y = snapped.y;
   }
+  const zElevMm = buildTool === 'slab' ? Math.max(0, Math.round(Number(elevZMm) || 0)) : 0;
   const lv = store.getActiveLevel();
   const slab = store.addSlab({
     levelId: store.activeLevelId,
-    name: `${buildTool === 'room' ? 'Phòng' : 'Sàn'} ${fmtM(w)}×${fmtM(d)}m`,
+    name: `${buildTool === 'room' ? 'Phòng' : (zElevMm > 0 ? `Hành lang +${fmtM(zElevMm)}m` : 'Sàn')} ${fmtM(w)}×${fmtM(d)}m`,
     x, y, w, d,
+    ...(zElevMm > 0 ? { z: zElevMm } : {}),
     ...cfg
   });
   const mergedSlabN = 0;
@@ -2688,6 +2932,7 @@ function syncBuildBarToSlab(slab) {
   const surfSel = document.getElementById('selEditFloorSurface');
   const inpSW = document.getElementById('inpEditSlabWM');
   const inpSD = document.getElementById('inpEditSlabDM');
+  const inpSZ = document.getElementById('inpEditSlabZM');
   const inpSFL = document.getElementById('inpEditSlabText');
   const inpTW = document.getElementById('inpEditTileW');
   const inpTL = document.getElementById('inpEditTileL');
@@ -2695,6 +2940,7 @@ function syncBuildBarToSlab(slab) {
 
   if (!slab) {
     if (inpSFL && document.activeElement !== inpSFL) inpSFL.value = '';
+    if (inpSZ && document.activeElement !== inpSZ) inpSZ.value = '0';
     if (tileWrap && surfSel) tileWrap.classList.toggle('hidden', surfSel.value !== 'tile');
     syncBuildBarVisibility();
     return;
@@ -2706,6 +2952,7 @@ function syncBuildBarToSlab(slab) {
   if (inpCol) inpCol.value = slab.color || '#cbd5e1';
   if (inpSW && document.activeElement !== inpSW) inpSW.value = (slab.w / 1000).toFixed(2).replace(/\.?0+$/, '');
   if (inpSD && document.activeElement !== inpSD) inpSD.value = (slab.d / 1000).toFixed(2).replace(/\.?0+$/, '');
+  if (inpSZ && document.activeElement !== inpSZ) inpSZ.value = ((Number(slab.z) || 0) / 1000).toFixed(2).replace(/\.?0+$/, '');
   if (inpSFL && document.activeElement !== inpSFL) inpSFL.value = slab.floorLabel || '';
   const btnUnmerge = document.getElementById('btnUnmergeEditSlab');
   if (btnUnmerge) {
@@ -2838,7 +3085,7 @@ function isTestEquipmentPart(part) {
 function isRoofNameEligiblePart(part) {
   if (!part || isOperatorPart(part) || isMultiPurposeOpPart(part) || isElevatorPart(part) || isCrowdGroupPart(part) || isWaypointPinPart(part)) return false;
   const aid = String(part.assetId || '');
-  if (aid.startsWith('CNT_') || aid.startsWith('FAC_') || ['column', 'door', 'roller_door', 'window', 'stairs', 'stairs_l', 'tote', 'box', 'carton', 'pallet', 'pallet_empty'].includes(part.shape)) {
+  if (aid.startsWith('CNT_') || aid.startsWith('FAC_') || ['column', 'door', 'roller_door', 'window', 'stairs', 'stairs_l', 'stairs_u', 'tote', 'box', 'carton', 'pallet', 'pallet_empty'].includes(part.shape)) {
     return false;
   }
   if (aid.includes('STOOL') || aid.includes('CHAIR') || part.shape === 'chair') return false;
@@ -2999,6 +3246,56 @@ function formatLiveContainerFillText(part, liveCnt) {
   return `${curTotal} / ${cap}${childNote}${stopNote}`;
 }
 
+let _selProjVec = null;
+let _cachedCanvasRect = null;
+let _selReposRaf = 0;
+
+function getCachedCanvasRect() {
+  if (!_cachedCanvasRect && canvas) {
+    _cachedCanvasRect = canvas.getBoundingClientRect();
+  }
+  return _cachedCanvasRect || { width: window.innerWidth || 1280, height: window.innerHeight || 720, left: 0, top: 0 };
+}
+
+function repositionSelToolbarOnly() {
+  if (!ready || st.mode !== 'idle' || isBuildToolActive() || workspaceMode === 'present') return;
+  if (!selToolbar || selToolbar.classList.contains('hidden')) return;
+  const sel = store.getSelectedParts();
+  if (!sel.length) return;
+  if (!THREE || !scene3d.camera) return;
+  if (!_selProjVec) _selProjVec = new THREE.Vector3();
+  if (sel.length > 1) {
+    const cx = sel.reduce((s, x) => s + x.x, 0) / sel.length;
+    const cy = sel.reduce((s, x) => s + x.y, 0) / sel.length;
+    let maxTop = 0;
+    for (let i = 0; i < sel.length; i++) {
+      const x = sel[i];
+      const lv = store.getLevelElevationMm(x.levelId || 'lv-1');
+      const top = (lv + (x.z || 0) + x.h) * MM;
+      if (top > maxTop) maxTop = top;
+    }
+    _selProjVec.set(cx * MM, maxTop + 0.4, cy * MM);
+  } else {
+    const p = sel[0];
+    const lvElev = store.getLevelElevationMm(p.levelId || 'lv-1');
+    _selProjVec.set(p.x * MM, (lvElev + (p.z || 0) + p.h) * MM + 0.4, p.y * MM);
+  }
+  _selProjVec.project(scene3d.camera);
+  if (_selProjVec.z > 1) return;
+  const rect = getCachedCanvasRect();
+  const sx = (_selProjVec.x * 0.5 + 0.5) * rect.width;
+  const sy = (-_selProjVec.y * 0.5 + 0.5) * rect.height;
+  positionSelToolbarNearAnchor(sx, sy);
+}
+
+function scheduleSelToolbarReposition() {
+  if (_selReposRaf || !selToolbar || selToolbar.classList.contains('hidden')) return;
+  _selReposRaf = requestAnimationFrame(() => {
+    _selReposRaf = 0;
+    repositionSelToolbarOnly();
+  });
+}
+
 function updateSelToolbar() {
   if (suppressSelToolbarOnce) {
     suppressSelToolbarOnce = false;
@@ -3023,7 +3320,8 @@ function updateSelToolbar() {
     return;
   }
   const selKey = sel.map(x => x.id).sort().join(',');
-  if (selKey !== lastSelToolbarKey) {
+  const selKeyChanged = selKey !== lastSelToolbarKey;
+  if (selKeyChanged) {
     lastSelToolbarKey = selKey;
     const selEntry = popups.windows.get('sel');
     if (selEntry) selEntry.customMoved = false;
@@ -3047,12 +3345,13 @@ function updateSelToolbar() {
       const lv = store.getLevelElevationMm(x.levelId || 'lv-1');
       return Math.max(m, (lv + (x.z || 0) + x.h) * MM);
     }, 0);
-    const v = new THREE.Vector3(cx * MM, maxTop + 0.4, cy * MM);
-    v.project(scene3d.camera);
-    if (v.z > 1) { hideSelToolbar(); return; }
-    const rect = canvas.getBoundingClientRect();
-    const sx = (v.x * 0.5 + 0.5) * rect.width;
-    const sy = (-v.y * 0.5 + 0.5) * rect.height;
+    if (!_selProjVec) _selProjVec = new THREE.Vector3();
+    _selProjVec.set(cx * MM, maxTop + 0.4, cy * MM);
+    _selProjVec.project(scene3d.camera);
+    if (_selProjVec.z > 1) { hideSelToolbar(); return; }
+    const rect = getCachedCanvasRect();
+    const sx = (_selProjVec.x * 0.5 + 0.5) * rect.width;
+    const sy = (-_selProjVec.y * 0.5 + 0.5) * rect.height;
 
     document.getElementById('selTitle').innerHTML = `<b>${_escRes(t('sel_group_title', { n: sel.length }))}</b>`;
     document.getElementById('lblMultiCount').textContent = t('selected_count', { n: sel.length });
@@ -3100,19 +3399,22 @@ function updateSelToolbar() {
   const p = sel[0];
   const isConv = isConfigurableConveyor(p);
 
-  if (!accPanel.classList.contains('hidden')) renderAccPanel(p);
+  if (!accPanel.classList.contains('hidden') && (selKeyChanged || !accPanel.contains(document.activeElement))) {
+    renderAccPanel(p);
+  }
 
   const lvElev = store.getLevelElevationMm(p.levelId || 'lv-1');
-  const v = new THREE.Vector3(p.x * MM, (lvElev + (p.z || 0) + p.h) * MM + 0.4, p.y * MM);
-  v.project(scene3d.camera);
-  if (v.z > 1) { hideSelToolbar(); return; }
+  if (!_selProjVec) _selProjVec = new THREE.Vector3();
+  _selProjVec.set(p.x * MM, (lvElev + (p.z || 0) + p.h) * MM + 0.4, p.y * MM);
+  _selProjVec.project(scene3d.camera);
+  if (_selProjVec.z > 1) { hideSelToolbar(); return; }
 
-  const rect = canvas.getBoundingClientRect();
-  const sx = (v.x * 0.5 + 0.5) * rect.width;
-  const sy = (-v.y * 0.5 + 0.5) * rect.height;
+  const rect = getCachedCanvasRect();
+  const sx = (_selProjVec.x * 0.5 + 0.5) * rect.width;
+  const sy = (-_selProjVec.y * 0.5 + 0.5) * rect.height;
 
   const isOp = isOperatorPart(p);
-  document.getElementById('btnStackUp').classList.toggle('hidden', !(p.stackable || p.canSupportTop));
+  document.getElementById('btnStackUp').classList.toggle('hidden', !(p.stackable || p.canSupportTop || isStairPart(p) || isTrashChutePart(p)));
   const tierInfo = getMultiTierHostInfo(p);
   const cycleTierBtn = document.getElementById('btnCycleTier');
   if (cycleTierBtn) {
@@ -3130,20 +3432,26 @@ function updateSelToolbar() {
     p.traits?.supports_glue_tank_acc ||
     p.contract?.traits?.supports_glue_tank_acc
   );
+  const eff = getEffectiveContract(p);
+  const hasSmtFeederAcc = Boolean(
+    p.assetId === 'MCH_PICK_PLACE_01' ||
+    p.traits?.supports_smt_feeder_acc ||
+    p.contract?.traits?.supports_smt_feeder_acc ||
+    eff?.traits?.supports_smt_feeder_acc
+  );
   const glueQuickBtn = document.getElementById('btnGlueTankQuick');
   if (glueQuickBtn) {
     glueQuickBtn.classList.toggle('hidden', !hasGlueTankAcc);
     glueQuickBtn.classList.toggle('active', Boolean(p.glueTankOn));
   }
   const accBtn = document.getElementById('btnAccessories');
-  accBtn.classList.toggle('hidden', !(isConv || isOp || hasGlueTankAcc));
-  if (isConv || isOp || hasGlueTankAcc) {
+  accBtn.classList.toggle('hidden', !(isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc));
+  if (isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc) {
     const sp = accBtn.querySelector('span');
     if (sp) sp.textContent = isOp ? t('sel_btn_trays') : t('accessories');
     accBtn.title = isOp ? t('sel_btn_trays_tip') : t('sel_btn_acc_tip');
   }
 
-  const eff = getEffectiveContract(p);
   const isStopper = Boolean(eff.traits?.stopper || String(eff.asset_id || '').startsWith('LGC_STOPPER'));
   const stopperBtn = document.getElementById('btnToggleSelStopper');
   stopperBtn.classList.toggle('hidden', !isStopper);
@@ -3261,6 +3569,214 @@ function updateSelToolbar() {
       curveRow.querySelectorAll('[data-curve-angle]').forEach(btn => {
         btn.classList.toggle('active', Math.round(cSpec.angleDeg) === Number(btn.dataset.curveAngle));
       });
+    }
+  }
+
+  // Ô chọn nhanh Kiểu dáng cho Cầu thang (S1–S6), Lan can (R1–R6), Vách ngăn (P1–P6) và Cầu trượt xả rác (C1–C7)
+  const isArchStair = isStairPart(p);
+  const isArchRail = isRailingPart(p);
+  const isArchPart = isPartitionPart(p);
+  const isArchChute = isTrashChutePart(p);
+  const showArchStyle = isArchStair || isArchRail || isArchPart || isArchChute;
+  let archStyleRow = document.getElementById('selArchStyleRow');
+  if (showArchStyle && !archStyleRow && singleBody) {
+    archStyleRow = document.createElement('div');
+    archStyleRow.id = 'selArchStyleRow';
+    archStyleRow.className = 'sel-mini-row';
+    archStyleRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;';
+    archStyleRow.innerHTML = `<span id="lblArchStyle" style="opacity:.78;white-space:nowrap;"></span><select id="selArchStyle" style="flex:1;min-width:120px;padding:2px 6px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;"></select>`;
+    singleBody.appendChild(archStyleRow);
+    archStyleRow.querySelector('#selArchStyle')?.addEventListener('change', (ev) => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1) return;
+      const target = curSel[0];
+      const val = String(ev.target.value || '');
+      store.snapshot();
+      if (isStairPart(target)) {
+        target.stairStyle = val;
+      } else if (isRailingPart(target)) {
+        target.railingStyle = val;
+        if (val === 'gray_tile_parapet' && target.w < 130) target.w = 150;
+        else if (val !== 'gray_tile_parapet' && target.w === 150) target.w = 80;
+      } else if (isPartitionPart(target)) {
+        target.partitionStyle = val;
+        target.shape = val === 'glass_door' ? 'partition_door' : 'partition';
+        if (val === 'low_cubicle' && target.h > 1700) target.h = 1400;
+        else if (val !== 'low_cubicle' && target.h <= 1500) target.h = 2400;
+      } else if (isTrashChutePart(target)) {
+        target.chuteStyle = val;
+        const sizePresets = {
+          inclined_tube: { l: 2800, w: 1200, cut: true },
+          vertical_duct: { l: 1200, w: 1200, cut: true },
+          open_u_trough: { l: 3200, w: 1300, cut: true },
+          spiral_chute: { l: 1800, w: 1800, cut: true },
+          modular_hdpe: { l: 1300, w: 1300, cut: true },
+          dual_sorted: { l: 1800, w: 1200, cut: true },
+          exterior_wall: { l: 1400, w: 1100, cut: false }
+        };
+        const sp = sizePresets[val];
+        if (sp) {
+          target.l = sp.l;
+          target.w = sp.w;
+          target.cutsUpperSlab = sp.cut;
+        }
+      }
+      store.emit('geometry');
+      updateSelToolbar();
+    });
+  }
+  if (archStyleRow) {
+    archStyleRow.classList.toggle('hidden', !showArchStyle);
+    if (showArchStyle) {
+      const lbl = archStyleRow.querySelector('#lblArchStyle');
+      const selEl = archStyleRow.querySelector('#selArchStyle');
+      if (lbl) lbl.textContent = t('prop_arch_style');
+      if (selEl) {
+        const optsList = isArchStair
+          ? [
+              ['light_gray_tile', t('style_stair_tile')],
+              ['steel_industrial', t('style_stair_steel')],
+              ['concrete_nosing', t('style_stair_concrete')],
+              ['glass_inox', t('style_stair_glass')],
+              ['cleanroom_esd', t('style_stair_esd')],
+              ['open_galvanized', t('style_stair_galv')]
+            ]
+          : isArchRail
+            ? [
+                ['yellow_steel', t('style_rail_yellow')],
+                ['inox_3bar', t('style_rail_inox')],
+                ['glass_inox', t('style_rail_glass')],
+                ['gray_tile_parapet', t('style_rail_parapet')],
+                ['wire_mesh', t('style_rail_mesh')],
+                ['hazard_stripe', t('style_rail_hazard')]
+              ]
+            : isArchChute
+              ? [
+                  ['inclined_tube', t('style_chute_inclined')],
+                  ['vertical_duct', t('style_chute_vertical')],
+                  ['open_u_trough', t('style_chute_u_trough')],
+                  ['spiral_chute', t('style_chute_spiral')],
+                  ['modular_hdpe', t('style_chute_hdpe')],
+                  ['dual_sorted', t('style_chute_dual')],
+                  ['exterior_wall', t('style_chute_exterior')]
+                ]
+              : [
+                  ['full_glass', t('style_part_glass')],
+                  ['half_panel_glass', t('style_part_half')],
+                  ['low_cubicle', t('style_part_cubicle')],
+                  ['glass_door', t('style_part_door')],
+                  ['cleanroom_panel', t('style_part_cleanroom')],
+                  ['solid_acoustic', t('style_part_acoustic')]
+                ];
+        const kindTag = isArchStair ? 'stair' : (isArchRail ? 'rail' : (isArchChute ? 'chute' : 'part'));
+        const curVal = isArchStair
+          ? (p.stairStyle || 'steel_industrial')
+          : isArchRail
+            ? (p.railingStyle || 'yellow_steel')
+            : isArchChute
+              ? (p.chuteStyle || 'inclined_tube')
+              : (p.shape === 'partition_door' ? 'glass_door' : (p.partitionStyle || 'full_glass'));
+        if (selEl.dataset.archKind !== kindTag || selEl.options.length !== optsList.length) {
+          selEl.dataset.archKind = kindTag;
+          selEl.innerHTML = optsList.map(([v, label]) => `<option value="${_escRes(v)}">${_escRes(label)}</option>`).join('');
+        }
+        if (document.activeElement !== selEl && selEl.value !== curVal) {
+          selEl.value = curVal;
+        }
+      }
+    }
+  }
+
+  // Điều khiển nối xuyên nhiều tầng + xoay hướng nạp/xả + khoét sàn + thùng đón cho Cầu trượt xả rác (C1–C7)
+  let chuteCtrlRow = document.getElementById('selChuteCtrlRow');
+  if (isArchChute && !chuteCtrlRow && singleBody) {
+    chuteCtrlRow = document.createElement('div');
+    chuteCtrlRow.id = 'selChuteCtrlRow';
+    chuteCtrlRow.className = 'sel-mini-row';
+    chuteCtrlRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font-size:11px;';
+    chuteCtrlRow.innerHTML = `
+      <span id="lblChuteTopLv" style="opacity:.78;white-space:nowrap;"></span>
+      <select id="selChuteTopLv" style="padding:2px 6px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;"></select>
+      <button type="button" id="btnChuteIntakeDir" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+      <button type="button" id="btnChuteDischargeDir" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+      <button type="button" id="btnChuteCutSlab" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+      <button type="button" id="btnChuteCatchBin" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+    `;
+    singleBody.appendChild(chuteCtrlRow);
+    chuteCtrlRow.querySelector('#selChuteTopLv')?.addEventListener('change', (ev) => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      const val = String(ev.target.value || '');
+      store.updatePart(curSel[0].id, { targetLevelId: val || null }, true);
+      updateSelToolbar();
+    });
+    chuteCtrlRow.querySelector('#btnChuteIntakeDir')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      const nextDeg = (((Number(curSel[0].intakeDirDeg) || 0) + 90) % 360 + 360) % 360;
+      store.updatePart(curSel[0].id, { intakeDirDeg: nextDeg }, true);
+      updateSelToolbar();
+    });
+    chuteCtrlRow.querySelector('#btnChuteDischargeDir')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      const nextDeg = (((Number(curSel[0].dischargeDirDeg) || 0) + 90) % 360 + 360) % 360;
+      store.updatePart(curSel[0].id, { dischargeDirDeg: nextDeg }, true);
+      updateSelToolbar();
+    });
+    chuteCtrlRow.querySelector('#btnChuteCutSlab')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      const cur = curSel[0].cutsUpperSlab !== false;
+      store.updatePart(curSel[0].id, { cutsUpperSlab: !cur }, true);
+      updateSelToolbar();
+    });
+    chuteCtrlRow.querySelector('#btnChuteCatchBin')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      const cur = curSel[0].hasCatchBin !== false;
+      store.updatePart(curSel[0].id, { hasCatchBin: !cur }, true);
+      updateSelToolbar();
+    });
+  }
+  if (chuteCtrlRow) {
+    chuteCtrlRow.classList.toggle('hidden', !isArchChute);
+    if (isArchChute) {
+      const lblTop = chuteCtrlRow.querySelector('#lblChuteTopLv');
+      const selTop = chuteCtrlRow.querySelector('#selChuteTopLv');
+      const btnIn = chuteCtrlRow.querySelector('#btnChuteIntakeDir');
+      const btnOut = chuteCtrlRow.querySelector('#btnChuteDischargeDir');
+      const btnCut = chuteCtrlRow.querySelector('#btnChuteCutSlab');
+      const btnBin = chuteCtrlRow.querySelector('#btnChuteCatchBin');
+      if (lblTop) lblTop.textContent = t('prop_chute_top_level');
+      if (selTop) {
+        const sortedLvs = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+        const baseLv = sortedLvs.find(l => l.id === (p.levelId || 'lv-1')) || sortedLvs[0];
+        const baseElev = (Number(baseLv?.elevation) || 0) + (Number(p.z) || 0);
+        const higherLvs = sortedLvs.filter(l => (Number(l.elevation) || 0) > baseElev + 400);
+        const optsHtml = `<option value="">${_escRes(t('chute_single_floor'))}</option>` +
+          higherLvs.map((l, idx) => {
+            const lvNum = sortedLvs.findIndex(x => x.id === l.id) + 1;
+            const spanM = (((Number(l.elevation) || 0) - baseElev) / 1000).toFixed(1).replace(/\.0$/, '');
+            return `<option value="${_escRes(l.id)}">→ T${lvNum} · ${_escRes(localizeLevelName(l.name))} (${spanM}m)</option>`;
+          }).join('');
+        if (selTop.innerHTML !== optsHtml) selTop.innerHTML = optsHtml;
+        if (document.activeElement !== selTop) selTop.value = p.targetLevelId || '';
+      }
+      const inDeg = (((Number(p.intakeDirDeg) || 0) % 360) + 360) % 360;
+      const outDeg = (((Number(p.dischargeDirDeg) || 0) % 360) + 360) % 360;
+      if (btnIn) btnIn.textContent = `↻ ${t('prop_chute_intake_dir')} ${inDeg}°`;
+      if (btnOut) btnOut.textContent = `↻ ${t('prop_chute_discharge_dir')} ${outDeg}°`;
+      const cutOn = p.cutsUpperSlab !== false;
+      const binOn = p.hasCatchBin !== false;
+      if (btnCut) {
+        btnCut.textContent = `${t('prop_chute_cut_slab')}: ${cutOn ? 'ON' : 'OFF'}`;
+        btnCut.classList.toggle('active', cutOn);
+      }
+      if (btnBin) {
+        btnBin.textContent = `${t('prop_chute_catch_bin')}: ${binOn ? 'ON' : 'OFF'}`;
+        btnBin.classList.toggle('active', binOn);
+      }
     }
   }
 
@@ -4010,7 +4526,15 @@ selToolbar.addEventListener('click', (e) => {
         p0.contract?.traits?.supports_glue_tank_acc
       )
     );
-    if (sel.length === 1 && (isConfigurableConveyor(p0) || isOperatorPart(p0) || hasGlueAcc)) {
+    const hasSmtFeederAcc = Boolean(
+      p0 && (
+        p0.assetId === 'MCH_PICK_PLACE_01' ||
+        p0.traits?.supports_smt_feeder_acc ||
+        p0.contract?.traits?.supports_smt_feeder_acc ||
+        getEffectiveContract(p0)?.traits?.supports_smt_feeder_acc
+      )
+    );
+    if (sel.length === 1 && (isConfigurableConveyor(p0) || isOperatorPart(p0) || hasGlueAcc || hasSmtFeederAcc)) {
       if (accPanel.classList.contains('hidden')) openAccPanelAt(p0);
       else accPanel.classList.add('hidden');
     }
@@ -4421,8 +4945,14 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
     if (chosenWs) {
       const prevWsId = store.activeWorkshopId;
       store.activeWorkshopId = chosenWs.id;
-      if (targetWorkshopId && store.workshopCustomFlags && !chosenWs.visible) {
-        for (const s of chosenWs.slabs) s.wsVisible = true;
+      if (targetWorkshopId) {
+        // Khi chủ động chọn 1 xưởng cụ thể -> luôn tách/cô lập sạch vào xưởng đó (gỡ cờ ẩn/mờ tùy chỉnh cũ nếu còn)
+        store.workshopCustomFlags = false;
+        for (const s of store.factory.slabs || []) {
+          if (!s) continue;
+          s.wsVisible = true;
+          s.wsGhost = false;
+        }
       }
       if (chosenWs.id !== prevWsId) {
         store.selectedIds.clear();
@@ -4444,13 +4974,19 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
   if (!isWsMode) {
     if (nextViewMode) {
       store.applyLevelViewPreset(nextViewMode);
-    } else if (hasMulti && store.levelViewMode === 'all' && targetLevelId) {
+    } else if (targetLevelId && hasMulti) {
+      // Khi chủ động bấm chọn T1/T2/T3 -> luôn vào đúng tầng đó theo chế độ cutaway sạch (gỡ cờ custom cũ gây kẹt hiện cả 3 tầng!)
+      for (const l of store.factory.levels || []) {
+        if (!l) continue;
+        l.visible = true;
+        l.ghost = false;
+      }
       store.levelViewMode = 'cutaway';
-    }
-    if (targetLevelId) {
+    } else if (targetLevelId) {
       const chosenLv = store.getLevelById(chosenId);
-      if (chosenLv && chosenLv.visible === false) {
+      if (chosenLv) {
         chosenLv.visible = true;
+        chosenLv.ghost = false;
       }
     }
   }
@@ -4600,8 +5136,42 @@ const GHOST_XRAY_SVG = `<svg viewBox="0 0 16 16" class="ico xs" fill="none" stro
 function renderLevelsBar() {
   const list = document.getElementById('levelList');
   if (!list) return;
-  list.innerHTML = '';
   const isWsMode = store.spatialScopeMode === 'workshop';
+  const levelsAsc = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+  const levelsDesc = [...levelsAsc].reverse();
+  const multiLevel = levelsDesc.length > 1;
+  const activeLv = store.getActiveLevel();
+  const lblActive = document.getElementById('lblActiveLevel');
+
+  // Wave 45D (B5): khi menu tầng đang ẩn và không mở Floor Picker, chỉ cập nhật nhãn chip hiện hành, bỏ qua dựng DOM danh sách ẩn
+  const levelBarHidden = Boolean(levelBarPop && levelBarPop.classList.contains('hidden') && !store.floorPickerOpen);
+  if (levelBarHidden) {
+    if (lblActive) {
+      if (isWsMode) {
+        const workshopsAsc = store.getWorkshops();
+        const actWs = store.getActiveWorkshop();
+        lblActive.textContent = actWs ? t('workshop_short_tag', { n: actWs.indexOnLevel }) : formatLevelShortTag(1);
+        const btnLv = document.getElementById('btnLevelToggle');
+        if (btnLv) {
+          const wsTitle = actWs ? formatWorkshopDisplayName(actWs, multiLevel) : localizeLevelName(activeLv?.name || 'Tầng 1');
+          btnLv.title = `${wsTitle} (${workshopsAsc.length} ${t('workshop_prefix')})`;
+          btnLv.classList.toggle('picker-open', false);
+        }
+      } else {
+        const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
+        lblActive.textContent = formatLevelShortTag(lvIdx);
+        const btnLv = document.getElementById('btnLevelToggle');
+        if (btnLv) {
+          btnLv.title = `${localizeLevelName(activeLv?.name || 'Tầng 1')} (+${fmtM(activeLv?.elevation || 0)}m · ${levelsDesc.length} ${t('levels')})`;
+          btnLv.classList.toggle('picker-open', false);
+        }
+      }
+    }
+    syncLevelContextPill();
+    return;
+  }
+
+  list.innerHTML = '';
   const scopeSw = document.getElementById('levelScopeSwitch');
   if (scopeSw) {
     scopeSw.dataset.activeScope = isWsMode ? 'workshop' : 'level';
@@ -4613,12 +5183,6 @@ function renderLevelsBar() {
   if (lblAddBtn) {
     lblAddBtn.textContent = isWsMode ? t('add_workshop') : t('add_level');
   }
-
-  const levelsAsc = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-  const levelsDesc = [...levelsAsc].reverse();
-  const multiLevel = levelsDesc.length > 1;
-  const activeLv = store.getActiveLevel();
-  const lblActive = document.getElementById('lblActiveLevel');
 
   if (isWsMode) {
     const workshopsAsc = store.getWorkshops();
@@ -5125,6 +5689,14 @@ function initBuildToolbar() {
   };
   document.getElementById('inpEditSlabWM')?.addEventListener('change', applyEditSlabSize);
   document.getElementById('inpEditSlabDM')?.addEventListener('change', applyEditSlabSize);
+  document.getElementById('inpEditSlabZM')?.addEventListener('change', (e) => {
+    if (!store.selectedSlabId) return;
+    const zM = Math.max(0, Math.min(12, parseFloat(e.target.value) || 0));
+    store.updateSlab(store.selectedSlabId, { z: Math.round(zM * 1000) });
+    const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+    if (s) syncBuildBarToSlab(s);
+    renderLevelsBar();
+  });
   document.getElementById('inpEditSlabText')?.addEventListener('change', (e) => {
     if (!store.selectedSlabId) return;
     store.updateSlab(store.selectedSlabId, { floorLabel: String(e.target.value || '').trim() });
@@ -5139,14 +5711,30 @@ function initBuildToolbar() {
   });
   document.getElementById('btnMergeEditSlab')?.addEventListener('click', () => {
     if (!store.selectedSlabId) return;
-    const n = store.mergeSlabWithNeighbors(store.selectedSlabId, true, true, 260);
-    if (n > 0) {
+    const res = store.booleanUnionSlabWithNeighbors(store.selectedSlabId, true, 260);
+    if (res.fusedCount > 0 || res.linkedCount > 0) {
       const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
       syncBuildBarToSlab(s);
       renderLevelsBar();
-      toast(`🧲 ${t('merge')} (${n + 1})`);
+      if (res.fusedCount > 0) {
+        toast(`🧲 Cộng khối: đã gộp ${res.fusedCount + 1} tấm giữ nguyên hình dáng`);
+      } else {
+        toast(`🔗 Đã liên kết ${res.linkedCount + 1} tấm thành 1 Xưởng (khác chất liệu)`);
+      }
     } else {
-      toast('Không có tấm sàn nằm sát cạnh để gộp', true);
+      toast('Không có tấm sàn cùng cao độ nằm sát cạnh hoặc đè nhau để cộng khối', true);
+    }
+  });
+  document.getElementById('btnSubtractEditSlab')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    const res = store.booleanSubtractSlabFromNeighbors(store.selectedSlabId, true);
+    if (res.affectedCount > 0) {
+      const s = store.selectedSlabId ? (store.factory.slabs || []).find(x => x.id === store.selectedSlabId) : null;
+      syncBuildBarToSlab(s);
+      renderLevelsBar();
+      toast(`✂️ Trừ khối: đã cắt trên ${res.affectedCount} tấm sàn${res.createdPieces > 0 ? ` (tách thành +${res.createdPieces} mảnh)` : ''}`);
+    } else {
+      toast('Cần đặt tấm sàn cắt đè lên ít nhất 1 tấm sàn khác cùng tầng và cùng cao độ', true);
     }
   });
   document.getElementById('btnUnmergeEditSlab')?.addEventListener('click', () => {
@@ -5337,6 +5925,11 @@ function isCrossListedInVehicleGroup(tpl) {
   return aid === 'OPR_MULTI_LOGISTICS_01' || aid === 'FAC_FREIGHT_ELEVATOR_01';
 }
 
+function isOfficeCatalogItem(tpl) {
+  if (!tpl) return false;
+  return Boolean(tpl.officeTag || tpl.domain === 'office' || /^FAC_OFFICE_/.test(String(tpl.assetId || '')));
+}
+
 function renderGroupFilterRow() {
   const row = document.getElementById('groupFilterRow');
   const isCtx = document.getElementById('tray')?.classList.contains('tray-context-mode');
@@ -5344,21 +5937,23 @@ function renderGroupFilterRow() {
   row.classList.toggle('hidden', !show);
   if (!show) return;
 
-  const contractTemplates = store.assetTemplates || [];
+  const allCatalog = store.getAllCatalog().filter(tpl => !(tpl.assetId && HIDDEN_CATALOG_ASSET_IDS.has(tpl.assetId)));
   const counts = new Map();
-  for (const tItem of contractTemplates) {
+  let officeCnt = 0;
+  for (const tItem of allCatalog) {
     const gid = Number(tItem.groupId || 0);
     counts.set(gid, (counts.get(gid) || 0) + 1);
     if (gid !== 2 && isCrossListedInVehicleGroup(tItem)) {
       counts.set(2, (counts.get(2) || 0) + 1);
     }
+    if (isOfficeCatalogItem(tItem)) officeCnt += 1;
   }
 
   row.innerHTML = '';
   const allBtn = document.createElement('button');
   allBtn.type = 'button';
   allBtn.className = `group-chip ${activeGroupFilter === 0 ? 'active' : ''}`;
-  allBtn.textContent = `${t('all_items')} (${contractTemplates.length})`;
+  allBtn.textContent = `${t('all_items')} (${allCatalog.length})`;
   allBtn.addEventListener('click', () => { activeGroupFilter = 0; renderTray(); });
   row.appendChild(allBtn);
 
@@ -5373,6 +5968,14 @@ function renderGroupFilterRow() {
     b.addEventListener('click', () => { activeGroupFilter = g.id; renderTray(); });
     row.appendChild(b);
   }
+
+  const offBtn = document.createElement('button');
+  offBtn.type = 'button';
+  offBtn.className = `group-chip ${activeGroupFilter === 'office' ? 'active' : ''}`;
+  offBtn.innerHTML = `${iconSvg('partBench', 'ico sm')} ${t('group_office')} <span style="opacity:.7">(${officeCnt})</span>`;
+  offBtn.title = `${t('group_office')} (${officeCnt})`;
+  offBtn.addEventListener('click', () => { activeGroupFilter = 'office'; renderTray(); });
+  row.appendChild(offBtn);
 }
 
 function renderTray() {
@@ -5412,6 +6015,7 @@ function renderTray() {
     if (tpl.assetId && HIDDEN_CATALOG_ASSET_IDS.has(tpl.assetId)) return false;
     if (!matchesSearch(tpl, q)) return false;
     if (q) return true;
+    if (activeGroupFilter === 'office') return isOfficeCatalogItem(tpl);
     return (
       activeGroupFilter === 0 ||
       Number(tpl.groupId) === activeGroupFilter ||
@@ -5448,11 +6052,14 @@ function renderTray() {
       ? `<button class="item-del" data-del-lib="${_escRes(tpl.libId)}" title="Xóa khỏi thư viện">✕</button>`
       : '';
     const batchTag = isBatch ? `<span class="part-batch-tag">×N</span>` : '';
+    const mchCodeBadge = '';
+    const mchCodeTag = mchCodeBadge ? `<span class="part-mch-code-tag">${_escRes(mchCodeBadge)}</span>` : '';
 
     card.innerHTML = `
       ${delBtn}
       <div class="part-thumb-box">
         ${batchTag}
+        ${mchCodeTag}
         <img class="part-thumb-img" alt="" draggable="false" style="display:${cachedThumb ? 'block' : 'none'}" ${cachedThumb ? `src="${_escRes(cachedThumb)}"` : ''} />
         <div class="item-icon part-thumb-fallback" style="background:${safeColor}26; color:${safeColor}; display:${cachedThumb ? 'none' : 'flex'}">${iconSvg(partIconKey(tpl), 'ico ico-2d')}</div>
       </div>
@@ -5655,7 +6262,26 @@ function beginStructResize(sh) {
     scene3d.setDeferRebuild?.(true);
     store.snapshot();
     st.mode = 'resizeStruct';
-    st.structResize = { kind: 'slab', id: slab.id, handle: sh.handle, orig: { x: slab.x, y: slab.y, w: slab.w, d: slab.d } };
+    st.structResize = {
+      kind: 'slab',
+      id: slab.id,
+      handle: sh.handle,
+      orig: {
+        x: slab.x,
+        y: slab.y,
+        w: slab.w,
+        d: slab.d,
+        z: Number(slab.z) || 0,
+        ...(Array.isArray(slab.polys) && slab.polys.length > 0
+          ? {
+              polys: slab.polys.map(pl => ({
+                outer: (pl.outer || []).map(pt => [pt[0], pt[1]]),
+                holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0], pt[1]]))
+              }))
+            }
+          : {})
+      }
+    };
     canvas.style.cursor = cursorForStructHandle(sh);
     return true;
   }
@@ -5918,10 +6544,12 @@ stage.addEventListener('pointerdown', (e) => {
         store.selectedPathId = null;
         syncBuildBarToSlab(slab);
         store.emit('selection');
-        if (gp0) {
+        const slabZ = Number(slab.z) || 0;
+        const gpSlab = slabZ > 0 ? rectPointAtElev(e.clientX, e.clientY, slabZ) : gp0;
+        if (gpSlab) {
           scene3d.controls.enabled = false;
           st.mode = 'pressStruct';
-          st.structDrag = { kind: 'slab', id: slab.id, sx: e.clientX, sy: e.clientY, gpStart: gp0, origX: slab.x, origY: slab.y, moved: false };
+          st.structDrag = { kind: 'slab', id: slab.id, z: slabZ, sx: e.clientX, sy: e.clientY, gpStart: gpSlab, origX: slab.x, origY: slab.y, moved: false };
         }
       } else {
         // Bấm ra vùng trống bên ngoài Sàn/Vạch/Tường -> thoát chế độ sửa mặt bằng gọn gàng!
@@ -5930,16 +6558,22 @@ stage.addEventListener('pointerdown', (e) => {
       return;
     }
 
-    const gp = groundPointAt(e.clientX, e.clientY);
+    const detectedElevZ = (buildTool === 'slab')
+      ? detectLandingElevAtPoint(e.clientX, e.clientY, store.activeLevelId || 'lv-1', e.altKey)
+      : 0;
+    const gp = (buildTool === 'slab' && detectedElevZ > 0)
+      ? rectPointAtElev(e.clientX, e.clientY, detectedElevZ)
+      : groundPointAt(e.clientX, e.clientY);
     if (!gp) return;
     const snapStep = (buildTool === 'aisle_5s' || buildTool === 'zone_5s') ? 250 : 500;
-    const useStructAnchor = (buildTool === 'slab' || buildTool === 'room' || buildTool === 'wall');
+    const useStructAnchor = (buildTool === 'slab' || buildTool === 'room' || buildTool === 'wall') && detectedElevZ === 0;
     const anch = useStructAnchor ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
     const sp = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) };
 
     if (buildTool === 'slab' || buildTool === 'room' || buildTool === 'zone_5s') {
       scene3d.controls.enabled = false;
       st.mode = 'drawRect';
+      st.rectElevZ = detectedElevZ;
       st.rectStart = sp;
       updateRectPreview3D(sp, sp, e.altKey);
       return;
@@ -6255,10 +6889,11 @@ window.addEventListener('pointermove', (e) => {
   }
 
   if (st.mode === 'drawRect' && st.rectStart) {
-    const gp = groundPointAt(e.clientX, e.clientY);
+    const elevOff = (buildTool === 'slab' ? (Number(st.rectElevZ) || 0) : 0);
+    const gp = elevOff > 0 ? rectPointAtElev(e.clientX, e.clientY, elevOff) : groundPointAt(e.clientX, e.clientY);
     if (gp) {
       const snapStep = buildTool === 'zone_5s' ? 250 : 500;
-      const useAnch = (buildTool === 'slab' || buildTool === 'room');
+      const useAnch = (buildTool === 'slab' || buildTool === 'room') && elevOff === 0;
       const anch = useAnch ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
       const p2 = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) };
       updateRectPreview3D(st.rectStart, p2, e.altKey);
@@ -6389,7 +7024,8 @@ window.addEventListener('pointermove', (e) => {
 
   if (st.mode === 'resizeStruct' && st.structResize) {
     const r = st.structResize;
-    const gp = groundPointAt(e.clientX, e.clientY);
+    const slabElevZ = r.kind === 'slab' ? (Number(r.orig?.z) || 0) : 0;
+    const gp = slabElevZ > 0 ? rectPointAtElev(e.clientX, e.clientY, slabElevZ) : groundPointAt(e.clientX, e.clientY);
     if (!gp) return;
     const visElev = store.getLevelElevationMm(store.activeLevelId);
     const lvId = store.activeLevelId || 'lv-1';
@@ -6397,12 +7033,16 @@ window.addEventListener('pointermove', (e) => {
     if (r.kind === 'slab') {
       const slab = (store.factory.slabs || []).find(s => s.id === r.id);
       if (!slab) return;
-      const sibs = (store.factory.slabs || []).filter(s => s.id !== slab.id && (s.levelId || 'lv-1') === lvId);
-      const lowerAnchorRects = (store.getStructuralAnchorsForLevel?.(lvId)?.rects || []).filter(nb => nb.fromLower);
+      const sibs = (store.factory.slabs || []).filter(s => s.id !== slab.id && (s.levelId || 'lv-1') === lvId && Math.abs((Number(s.z) || 0) - slabElevZ) <= 50);
+      const lowerAnchorRects = slabElevZ === 0 ? (store.getStructuralAnchorsForLevel?.(lvId)?.rects || []).filter(nb => nb.fromLower) : [];
       const res = resizeRectByHandle(r.orig, r.handle, gp, 500, 500, [...sibs, ...lowerAnchorRects], e.altKey);
-      scene3d.setAlignmentGuides(res.guides, visElev);
-      store.updateSlab(slab.id, { x: res.x, y: res.y, w: res.w, d: res.d }, false);
-      showRectCadDimensions(res.x, res.y, res.w, res.d, visElev, 0x0ea5e9, '');
+      scene3d.setAlignmentGuides(res.guides, visElev + slabElevZ);
+      const patch = { x: res.x, y: res.y, w: res.w, d: res.d };
+      if (Array.isArray(r.orig?.polys) && r.orig.polys.length > 0) {
+        patch.polys = transformSlabPolys(r.orig.polys, r.orig, { x: res.x, y: res.y, w: res.w, d: res.d });
+      }
+      store.updateSlab(slab.id, patch, false);
+      showRectCadDimensions(res.x, res.y, res.w, res.d, visElev + slabElevZ, 0x0ea5e9, '');
       hint(`↔ Kéo mở rộng sàn "${slab.name}": ${fmtM(res.w)} × ${fmtM(res.d)} m (Giữ Alt: bước 5cm)`);
     } else if (r.kind === 'marking') {
       const fm = (store.factory.floorMarkings || []).find(m => m.id === r.id);
@@ -6461,12 +7101,13 @@ window.addEventListener('pointermove', (e) => {
       st.mode = 'moveStruct';
       d.moved = true;
     }
-    const gp = groundPointAt(e.clientX, e.clientY);
+    const dragZ = d.kind === 'slab' ? (Number(d.z) || 0) : 0;
+    const gp = dragZ > 0 ? rectPointAtElev(e.clientX, e.clientY, dragZ) : groundPointAt(e.clientX, e.clientY);
     if (!gp) return;
     const step = d.kind === 'slab' ? 500 : 250;
     const dx = snapToGrid(gp.x - d.gpStart.x, step);
     const dy = snapToGrid(gp.y - d.gpStart.y, step);
-    const visElev = store.getLevelElevationMm(store.activeLevelId);
+    const visElev = store.getLevelElevationMm(store.activeLevelId) + dragZ;
 
     if (d.kind === 'marking') {
       const fm = (store.factory.floorMarkings || []).find(m => m.id === d.id);
@@ -6794,10 +7435,11 @@ window.addEventListener('pointerup', (e) => {
   }
 
   if (st.mode === 'drawRect' && st.rectStart) {
-    const gp = groundPointAt(e.clientX, e.clientY);
+    const elevOff = (buildTool === 'slab' ? (Number(st.rectElevZ) || 0) : 0);
+    const gp = elevOff > 0 ? rectPointAtElev(e.clientX, e.clientY, elevOff) : groundPointAt(e.clientX, e.clientY);
     const start = st.rectStart;
     const snapStep = buildTool === 'zone_5s' ? 250 : 500;
-    const useAnch = (buildTool === 'slab' || buildTool === 'room');
+    const useAnch = (buildTool === 'slab' || buildTool === 'room') && elevOff === 0;
     const anch = (gp && useAnch) ? snapBuildPointToAnchors(gp, snapStep, e.altKey) : null;
     const endPt = gp
       ? (anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, snapStep), y: snapToGrid(gp.y, snapStep) })
@@ -6805,7 +7447,7 @@ window.addEventListener('pointerup', (e) => {
     clearBuildDrafts();
     st.mode = 'idle';
     if (endPt) {
-      commitSlabOrRoom(start, endPt, e.altKey);
+      commitSlabOrRoom(start, endPt, e.altKey, elevOff);
     }
     setBuildTool(buildTool);
     return;
@@ -7074,16 +7716,23 @@ window.addEventListener('keydown', (e) => {
   if (workspaceMode === 'present') {
     if (k === 'escape') {
       e.preventDefault();
+      if (hasOpenHudDropdown()) {
+        closeAllMenus();
+        return;
+      }
       if (!document.getElementById('presentInspectCard')?.classList.contains('hidden')) {
         document.getElementById('presentInspectCard').classList.add('hidden');
         return;
       }
+      if (popups.closeTopmost?.()) {
+        return;
+      }
+      if (presState.camMode === 'walk') {
+        setPresentationCamMode('free');
+        return;
+      }
       if (store.isViewOnlyShareLocked()) {
-        if (presState.camMode === 'walk') {
-          setPresentationCamMode('free');
-        } else {
-          setWorkspaceMode('sim');
-        }
+        setWorkspaceMode('sim');
         return;
       }
       setWorkspaceMode('furnish');
@@ -7493,9 +8142,12 @@ window.addEventListener('pointerdown', (e) => {
 });
 
 function syncGraphicsQualityUI() {
+  const tier = store.graphicsQuality || (store.ecoMode ? 'eco' : 'studio');
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.graphics = tier;
+  }
   const btn = document.getElementById('btnGraphicsQuality');
   if (!btn) return;
-  const tier = store.graphicsQuality || (store.ecoMode ? 'eco' : 'studio');
   btn.classList.toggle('active', tier !== 'eco');
   const lbl = tier === 'ultra'
     ? t('graphics_ultra')
@@ -7719,15 +8371,24 @@ function renderCpLineDropdownList(lineTabs) {
   }).join('');
 }
 
+let _cpPointerHeld = false;
+if (lineResBoardEl) {
+  lineResBoardEl.addEventListener('pointerdown', () => { _cpPointerHeld = true; }, true);
+  window.addEventListener('pointerup', () => { _cpPointerHeld = false; }, true);
+  window.addEventListener('pointercancel', () => { _cpPointerHeld = false; }, true);
+}
+
 function renderLineResourceBoard(simMetrics = null, isLiveTick = false) {
   if (!lineResBoardEl || lineResBoardEl.classList.contains('hidden')) return;
   if (isLiveTick) {
+    if (_cpPointerHeld) return;
+    if (activeCpTab === 'conveyor' || activeCpTab === 'machine') return;
     const activeEl = document.activeElement;
     if (activeEl && lineResBoardEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName)) {
       return;
     }
     const now = performance.now();
-    if (now - _lastCpLiveRenderTs < 240) return;
+    if (now - _lastCpLiveRenderTs < 420) return;
     _lastCpLiveRenderTs = now;
   }
 
@@ -8671,7 +9332,12 @@ function openProjectJsonFile(file) {
   }
   const reader = new FileReader();
   reader.onload = () => {
-    const parsed = parseAndValidateProjectJson(String(reader.result || ''));
+    const rawTxt = String(reader.result || '');
+    const parsed = parseAndValidateProjectJson(rawTxt);
+    if (parsed.isMoiBridge) {
+      toast(t('proj_invalid_json'), true, true);
+      return;
+    }
     if (!parsed.ok || !parsed.project) {
       toast(parsed.error || t('proj_invalid_json'), true, true);
       return;
@@ -8774,23 +9440,26 @@ function updateSimBarUI(m, force = false) {
   if (spdSlider && document.activeElement !== spdSlider) spdSlider.value = String(spdVal);
   if (spdBadge) spdBadge.textContent = spdTxt;
 
-  document.getElementById('simKpiTime').innerHTML = `${iconSvg('clock', 'ico sm')} ${m.simTime.toFixed(1)}s`;
-  document.getElementById('simKpiWip').innerHTML = `${iconSvg('box', 'ico sm')} ${t('active')}: ${m.wip}`;
-  document.getElementById('simKpiOp').innerHTML = `${iconSvg('user', 'ico sm')} ${t('operators')}: ${m.opCount ?? 0}`;
-  document.getElementById('simKpiDone').innerHTML = `${iconSvg('check', 'ico sm')} ${t('output')}: ${m.completed || 0}`;
-  const bypassEl = document.getElementById('simKpiBypass');
-  const bp = m.bypassedCount || 0;
-  const drp = m.droppedCount || 0;
-  const warnLabel = drp > 0 && bp > 0
-    ? `${t('dropped')}: ${drp} · ${t('bypass')}: ${bp}`
-    : drp > 0
-      ? `${t('dropped')}: ${drp}`
-      : `${t('bypass')}: ${bp}`;
-  bypassEl.innerHTML = `${iconSvg('alert', 'ico sm')} ${warnLabel}`;
-  bypassEl.classList.toggle('hidden', bp === 0 && drp === 0);
-  bypassEl.classList.toggle('warn', bp > 0 || drp > 0);
-  document.getElementById('simKpiThroughput').innerHTML = `${iconSvg('speed', 'ico sm')} ${m.throughputPerHour} /h`;
-  document.getElementById('simKpiLinks').innerHTML = `${iconSvg('link', 'ico sm')} ${m.linkCount} ${t('links')}`;
+  const simBarEl = document.getElementById('simBar');
+  if (simBarEl && !simBarEl.classList.contains('hidden')) {
+    document.getElementById('simKpiTime').innerHTML = `${iconSvg('clock', 'ico sm')} ${m.simTime.toFixed(1)}s`;
+    document.getElementById('simKpiWip').innerHTML = `${iconSvg('box', 'ico sm')} ${t('active')}: ${m.wip}`;
+    document.getElementById('simKpiOp').innerHTML = `${iconSvg('user', 'ico sm')} ${t('operators')}: ${m.opCount ?? 0}`;
+    document.getElementById('simKpiDone').innerHTML = `${iconSvg('check', 'ico sm')} ${t('output')}: ${m.completed || 0}`;
+    const bypassEl = document.getElementById('simKpiBypass');
+    const bp = m.bypassedCount || 0;
+    const drp = m.droppedCount || 0;
+    const warnLabel = drp > 0 && bp > 0
+      ? `${t('dropped')}: ${drp} · ${t('bypass')}: ${bp}`
+      : drp > 0
+        ? `${t('dropped')}: ${drp}`
+        : `${t('bypass')}: ${bp}`;
+    bypassEl.innerHTML = `${iconSvg('alert', 'ico sm')} ${warnLabel}`;
+    bypassEl.classList.toggle('hidden', bp === 0 && drp === 0);
+    bypassEl.classList.toggle('warn', bp > 0 || drp > 0);
+    document.getElementById('simKpiThroughput').innerHTML = `${iconSvg('speed', 'ico sm')} ${m.throughputPerHour} /h`;
+    document.getElementById('simKpiLinks').innerHTML = `${iconSvg('link', 'ico sm')} ${m.linkCount} ${t('links')}`;
+  }
 
   renderLineResourceBoard(m, true);
   updatePresentationMetricsUI(m);
@@ -10150,6 +10819,33 @@ function renderAccPanel(part) {
         : `${fmtM(part.l)} × ${fmtM(part.w)} × ${fmtM(part.h)} m`;
     }
 
+    const supportsSmtFeeders = Boolean(
+      part.assetId === 'MCH_PICK_PLACE_01' ||
+      eff?.traits?.supports_smt_feeder_acc
+    );
+    if (supportsSmtFeeders) {
+      const feederBar = document.createElement('div');
+      feederBar.className = 'acc-chip-bar';
+      const mkFeederChip = (propKey, i18nKey) => {
+        const isOn = Boolean(part[propKey]);
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.dataset.accToggle = propKey;
+        chip.className = `acc-toggle-chip${isOn ? ' on' : ''}`;
+        chip.innerHTML = `<span class="acc-chip-dot"></span><span>${_escRes(t(i18nKey))}</span>`;
+        chip.addEventListener('click', () => {
+          store.updatePart(part.id, { [propKey]: !isOn }, true);
+          const fresh = store.factory.parts.find(x => x.id === part.id);
+          updateSelToolbar();
+          if (fresh) renderAccPanel(fresh);
+        });
+        return chip;
+      };
+      feederBar.appendChild(mkFeederChip('smtFeederFront', 'acc_smt_feeder_front'));
+      feederBar.appendChild(mkFeederChip('smtFeederRear', 'acc_smt_feeder_rear'));
+      box.appendChild(feederBar);
+    }
+
     const supportsGlueTanks = Boolean(
       part.assetId === 'MCH_GLUE_SEMI_DUAL_01' ||
       part.assetId === 'MCH_GLUE_SEMI_SINGLE_01' ||
@@ -11177,7 +11873,7 @@ function onEngineReady() {
   c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
   c.screenSpacePanning = false;
   c.zoomToCursor = true;
-  c.addEventListener('change', updateSelToolbar);
+  c.addEventListener('change', scheduleSelToolbarReposition);
 
   ready = true;
   scene3d.setFloatingLabelsVisible(showFloatingLabels);
@@ -11185,10 +11881,31 @@ function onEngineReady() {
   scene3d.frameVisibleOrSelected(false, false);
 }
 
+let _selToolbarRaf = 0;
+let _routingBoardRaf = 0;
+function scheduleUpdateSelToolbar() {
+  if (_selToolbarRaf) return;
+  _selToolbarRaf = requestAnimationFrame(() => {
+    _selToolbarRaf = 0;
+    updateSelToolbar();
+  });
+}
+function scheduleRenderRoutingBoard() {
+  if (_routingBoardRaf || !routingBoardEl || routingBoardEl.classList.contains('hidden')) return;
+  _routingBoardRaf = requestAnimationFrame(() => {
+    _routingBoardRaf = 0;
+    renderRoutingBoard();
+  });
+}
+
 store.subscribe((topic) => {
   renderStats();
-  renderLevelsBar();
-  if (topic === 'library') renderTray();
+  if (topic !== 'selection') {
+    renderLevelsBar();
+  }
+  if (topic === 'library') {
+    renderTray();
+  }
   if (topic === 'geometry' || topic === 'change') {
     invalidatePresentationCache();
     if (workspaceMode === 'present') {
@@ -11200,7 +11917,7 @@ store.subscribe((topic) => {
     }
   }
   if (topic === 'geometry') {
-    renderRoutingBoard();
+    scheduleRenderRoutingBoard();
     refreshSimLineOptions();
     if (workspaceMode === 'sim' || workspaceMode === 'present' || simEngine.simTime > 0) {
       simEngine.rebuildNetwork();
@@ -11208,12 +11925,15 @@ store.subscribe((topic) => {
     }
   }
   if (topic !== 'selection') renderViewChips();
-  requestAnimationFrame(updateSelToolbar);
+  scheduleUpdateSelToolbar();
 });
 
 window.addEventListener('resize', () => {
+  _cachedCanvasRect = null;
   scene3d.resize();
   updateSelToolbar();
+  updateModeSliderThumb();
+  updateStudioSliderThumb();
 });
 
 // ==================== VIEWCUBE 3D TỐI GIẢN, NHÃN NỔI & CHẾ ĐỘ TRÌNH CHIẾU ĐA GÓC ====================
@@ -11250,6 +11970,9 @@ const presState = {
   walkLookDrag: null,
   designCtSec: 0,
   designTargetUph: 0,
+  uphSparkHistory: [],
+  lastSparkSampleTs: 0,
+  lastSparkTrackKey: '',
   cachedTrackKey: null,
   cachedProfile: null,
   cachedShots: null,
@@ -11613,47 +12336,24 @@ function buildDirectorShots(prof) {
   const dBird = Math.max(6200, Math.min(13600, L * 0.62));
   const hBird = Math.max(7000, Math.min(12600, L * 0.62));
 
+  // Khóa điểm nối liên tục tuyệt đối giữa 5 cảnh (s[i+1].from === s[i].to, s[4].to === s[0].from) -> triệt tiêu nhảy/thu phóng đột ngột!
+  const p0 = camPt(-0.46, dHero * 0.96, hHero * 0.94);
+  const t0 = tgtPt(-0.32, 0, 950);
+  const p1 = camPt(-0.14, dTrack * 1.06, hTrack * 1.06);
+  const t1 = tgtPt(-0.08, 0, 950);
+  const p2 = camPt(+0.24, dTrack * 1.06, hTrack * 1.06);
+  const t2 = tgtPt(+0.26, 0, 950);
+  const p3 = camPt(+0.50, dTrack * 1.18, hTrack * 1.18);
+  const t3 = tgtPt(+0.44, 0, 980);
+  const p4 = camPt(+0.20, dBird * 0.98, hBird * 0.98);
+  const t4 = tgtPt(+0.06, 0, 900);
+
   return [
-    {
-      // Shot 1: Mở cảnh chéo cao từ đầu Input tiến êm vào phần đầu chuyền
-      dur: 11.5,
-      fromPos: camPt(-0.46, dHero * 0.96, hHero * 0.94),
-      toPos:   camPt(-0.14, dTrack * 1.08, hTrack * 1.08),
-      fromTgt: tgtPt(-0.32, 0, 950),
-      toTgt:   tgtPt(-0.08, 0, 950)
-    },
-    {
-      // Shot 2: Bám nối tiếp mượt dọc mặt trước chuyền qua từng OP lắp ráp / SMT (không nhảy ngược!)
-      dur: 13.5,
-      fromPos: camPt(-0.14, dTrack * 1.06, hTrack * 1.06),
-      toPos:   camPt(+0.24, dTrack * 1.06, hTrack * 1.06),
-      fromTgt: tgtPt(-0.08, 0, 950),
-      toTgt:   tgtPt(+0.26, 0, 950)
-    },
-    {
-      // Shot 3: Tiếp tục lướt xuôi tới cụm Test & Đóng gói cuối chuyền
-      dur: 11.0,
-      fromPos: camPt(+0.24, dTrack * 1.08, hTrack * 1.08),
-      toPos:   camPt(+0.50, dTrack * 1.18, hTrack * 1.18),
-      fromTgt: tgtPt(+0.26, 0, 980),
-      toTgt:   tgtPt(+0.44, 0, 980)
-    },
-    {
-      // Shot 4: Nâng cẩu cao dần từ cuối chuyền ra cự ly toàn cảnh an toàn (tách xa tiền cảnh trước khi hồi về đầu)
-      dur: 11.5,
-      fromPos: camPt(+0.50, dHero * 0.92, hHero * 0.96),
-      toPos:   camPt(+0.20, dBird * 0.96, hBird * 0.96),
-      fromTgt: tgtPt(+0.36, 0, 960),
-      toTgt:   tgtPt(+0.06, 0, 900)
-    },
-    {
-      // Shot 5: Toàn cảnh Bird's-Eye trên cao lướt êm từ giữa-cuối chuyền về lại đầu Input, khép vòng hoàn hảo với Shot 1
-      dur: 11.5,
-      fromPos: camPt(+0.20, dBird * 0.98, hBird * 0.98),
-      toPos:   camPt(-0.46, dHero * 0.98, hHero * 0.95),
-      fromTgt: tgtPt(+0.06, 0, 880),
-      toTgt:   tgtPt(-0.32, 0, 930)
-    }
+    { dur: 11.5, fromPos: p0, toPos: p1, fromTgt: t0, toTgt: t1 },
+    { dur: 13.5, fromPos: p1, toPos: p2, fromTgt: t1, toTgt: t2 },
+    { dur: 11.0, fromPos: p2, toPos: p3, fromTgt: t2, toTgt: t3 },
+    { dur: 11.5, fromPos: p3, toPos: p4, fromTgt: t3, toTgt: t4 },
+    { dur: 11.5, fromPos: p4, toPos: p0, fromTgt: t4, toTgt: t0 }
   ];
 }
 
@@ -11664,13 +12364,22 @@ function lerpPt(a, b, t) {
   return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
 }
 
-// ---- Va chạm vật lý cho chế độ Đi bộ (chống xuyên tường, băng tải, máy, bàn) ----
-function isWalkPointBlocked(wxM, wzM, colliders) {
+// ---- Va chạm vật lý cho chế độ Đi bộ (chống xuyên tường, lan can, vách ngăn, băng tải, máy, bàn) ----
+function isWalkPointBlocked(wxM, wzM, colliders, curElevM = null) {
   if (!colliders) return false;
+  const checkY = Number.isFinite(curElevM);
+  const bodyMinY = checkY ? curElevM + 0.12 : -Infinity;
+  const bodyMaxY = checkY ? curElevM + 1.65 : Infinity;
   for (const box of colliders.boxes || []) {
+    if (checkY && Number.isFinite(box.minY) && Number.isFinite(box.maxY)) {
+      if (box.maxY <= bodyMinY || box.minY >= bodyMaxY) continue;
+    }
     if (wxM >= box.minX && wxM <= box.maxX && wzM >= box.minZ && wzM <= box.maxZ) return true;
   }
   for (const seg of colliders.wallSegs || []) {
+    if (checkY && Number.isFinite(seg.minY) && Number.isFinite(seg.maxY)) {
+      if (seg.maxY <= bodyMinY || seg.minY >= bodyMaxY) continue;
+    }
     const dx = seg.x2 - seg.x1;
     const dz = seg.z2 - seg.z1;
     const lenSq = dx * dx + dz * dz || 1e-6;
@@ -11683,19 +12392,45 @@ function isWalkPointBlocked(wxM, wzM, colliders) {
   return false;
 }
 
-function isWalkPointOnLevelSlab(wxM, wzM, levelId, marginM = 0.45) {
+function findRaisedLandingSlabAtM(wxM, wzM, levelId, curElevM, marginM = 0.25) {
+  let best = null;
+  let bestDiff = 0.49;
+  for (const s of store.factory?.slabs || []) {
+    if (!s) continue;
+    const szMm = Number(s.z) || 0;
+    if (szMm <= 350) continue;
+    const sLvId = s.levelId || 'lv-1';
+    if (store.isLevelShown && !store.isLevelShown(sLvId)) continue;
+    const sLvElevMm = store.getLevelElevationMm?.(sLvId) || 0;
+    const elevM = (sLvElevMm + szMm) * MM;
+    const diff = Math.abs(elevM - curElevM);
+    if (diff > bestDiff) continue;
+    if (pointInSlab2D(wxM / MM, wzM / MM, s, marginM / MM)) {
+      bestDiff = diff;
+      best = { slab: s, elevM, levelId: sLvId };
+    }
+  }
+  return best;
+}
+
+function isWalkPointOnLevelSlab(wxM, wzM, levelId, marginM = 0.45, curElevM = null) {
   const lvId = levelId || store.activeLevelId || 'lv-1';
+  const lvElevMm = store.getLevelElevationMm?.(lvId) || 0;
   const slabs = (store.factory?.slabs || []).filter(s => s && (s.levelId || 'lv-1') === lvId);
   if (!slabs.length) return true;
+  const hasCur = Number.isFinite(curElevM);
   for (let i = 0; i < slabs.length; i++) {
     const s = slabs[i];
-    const x0 = s.x * MM;
-    const z0 = s.y * MM;
+    const szMm = Number(s.z) || 0;
+    if (hasCur) {
+      if (Math.abs((lvElevMm + szMm) * MM - curElevM) > 0.48) continue;
+    } else if (szMm > 350) {
+      continue;
+    }
     const wM = (s.w || 0) * MM;
     const dM = (s.d || 0) * MM;
-    const mx = Math.min(marginM, wM * 0.35);
-    const mz = Math.min(marginM, dM * 0.35);
-    if (wxM >= x0 + mx && wxM <= x0 + wM - mx && wzM >= z0 + mz && wzM <= z0 + dM - mz) {
+    const effMarginMm = Math.min(marginM, wM * 0.35, dM * 0.35) / MM;
+    if (pointInSlab2D(wxM / MM, wzM / MM, s, effMarginMm)) {
       return true;
     }
   }
@@ -11717,8 +12452,9 @@ function findClearWalkSpawn(prof, colliders) {
     ? prof.cy
     : (slabsOnLv[0] ? (slabsOnLv[0].y + slabsOnLv[0].d * 0.5) : 8000);
 
+  const lvElevM = (store.getLevelElevationMm?.(lvId) || 0) * MM;
   const isClearInterior = (wxM, wzM, marginM = 0.52) =>
-    isWalkPointOnLevelSlab(wxM, wzM, lvId, marginM) && !isWalkPointBlocked(wxM, wzM, colliders);
+    isWalkPointOnLevelSlab(wxM, wzM, lvId, marginM) && !isWalkPointBlocked(wxM, wzM, colliders, lvElevM);
 
   const buildPoseMm = (cxMm, cyMm, lookXMm = focusCxMm, lookYMm = focusCyMm) => {
     let lookDx = lookXMm - cxMm;
@@ -11845,12 +12581,113 @@ function restoreOrbitControlLimits() {
   scene3d.controls.enabled = true;
 }
 
+function sampleStairPartPoseM(p, wxM, wzM, lvElevMm) {
+  if (!isStairPart(p)) return null;
+  const sm = getStairGeometryMetrics(p);
+  const loc = worldToPartLocal2D(p, wxM / MM, wzM / MM);
+  const baseMm = lvElevMm + (Number(p.z) || 0);
+  const pad = 260;
+
+  if (sm.shape === 'stairs_l') {
+    const cxInner = sm.L * 0.5 - sm.fw;
+    const czInner = -sm.W * 0.5 + sm.fw;
+    const fwHalf = sm.fw * 0.5 + pad;
+    const inLow = loc.lx >= -sm.L * 0.5 - pad && loc.lx <= cxInner && Math.abs(loc.lz - sm.lowLaneZ) <= fwHalf;
+    const inMid = loc.lx >= sm.midLandingRect.lxMin && loc.lx <= sm.midLandingRect.lxMax + pad && loc.lz >= sm.midLandingRect.lzMin - pad && loc.lz <= sm.midLandingRect.lzMax;
+    const inUp = loc.lz >= czInner && loc.lz <= sm.W * 0.5 - sm.topLand + pad && Math.abs(loc.lx - sm.highLaneX) <= fwHalf;
+    const inTop = loc.lx >= sm.landingRect.lxMin - pad && loc.lx <= sm.landingRect.lxMax + pad && loc.lz >= sm.landingRect.lzMin - pad && loc.lz <= sm.landingRect.lzMax + pad;
+    if (!inLow && !inMid && !inUp && !inTop) return null;
+    if (loc.lx < cxInner - 90 && loc.lz > czInner + 90) return null;
+    let t;
+    if (loc.lz <= czInner || (loc.lx < cxInner && (loc.lz - czInner) <= (cxInner - loc.lx))) {
+      t = 0.5 * Math.max(0, Math.min(1, (loc.lx + sm.L * 0.5) / Math.max(300, sm.runL)));
+    } else {
+      const upRun = Math.max(300, sm.W - sm.fw - sm.topLand);
+      t = 0.5 + 0.5 * Math.max(0, Math.min(1, (loc.lz - czInner) / upRun));
+    }
+    return { elevM: (baseMm + t * sm.H) * MM, t };
+  }
+
+  if (sm.shape === 'stairs_u') {
+    const fwHalf = Math.min(sm.fw * 0.5 + pad * 0.7, Math.max(sm.fw * 0.5, Math.abs(sm.laneLowZ) - 10));
+    const inLow = loc.lx >= -sm.L * 0.5 - pad && loc.lx <= sm.L * 0.5 - sm.midL && Math.abs(loc.lz - sm.laneLowZ) <= fwHalf;
+    const inMid = loc.lx >= sm.midLandingRect.lxMin && loc.lx <= sm.midLandingRect.lxMax + pad && loc.lz >= sm.midLandingRect.lzMin - pad && loc.lz <= sm.midLandingRect.lzMax + pad;
+    const inUp = loc.lx >= -sm.L * 0.5 + sm.topL - pad && loc.lx <= sm.L * 0.5 - sm.midL && Math.abs(loc.lz - sm.laneHighZ) <= fwHalf;
+    const inTop = loc.lx >= sm.landingRect.lxMin - pad && loc.lx <= sm.landingRect.lxMax + pad && loc.lz >= sm.landingRect.lzMin - pad && loc.lz <= sm.landingRect.lzMax + pad;
+    if (!inLow && !inMid && !inUp && !inTop) return null;
+    let t;
+    if (loc.lx >= sm.L * 0.5 - sm.midL) {
+      t = 0.5;
+    } else if (loc.lz <= 0) {
+      t = 0.5 * Math.max(0, Math.min(1, (loc.lx + sm.L * 0.5) / Math.max(300, sm.runL)));
+    } else {
+      const upRun = Math.max(300, sm.L - sm.midL - sm.topL);
+      t = 0.5 + 0.5 * Math.max(0, Math.min(1, ((sm.L * 0.5 - sm.midL) - loc.lx) / upRun));
+    }
+    return { elevM: (baseMm + t * sm.H) * MM, t };
+  }
+
+  const halfL = sm.L * 0.5;
+  const halfW = sm.W * 0.5;
+  if (Math.abs(loc.lx) <= halfL + 320 && Math.abs(loc.lz) <= halfW + pad) {
+    const t = Math.max(0, Math.min(1, (loc.lx + halfL) / Math.max(600, sm.runL)));
+    return { elevM: (baseMm + t * sm.H) * MM, t };
+  }
+  return null;
+}
+
+function resolveWalkStairPose(wxM, wzM, activeLevelId, curElevM = null) {
+  const levels = store.factory?.levels || [];
+  const refElevM = Number.isFinite(curElevM)
+    ? curElevM
+    : (store.getLevelElevationMm?.(activeLevelId) || 0) * MM;
+  let best = null;
+  let bestDiffM = 1.21;
+  for (const p of store.factory?.parts || []) {
+    if (!isStairPart(p)) continue;
+    const fromLvId = p.levelId || 'lv-1';
+    const lvElevMm = store.getLevelElevationMm?.(fromLvId) || 0;
+    const sample = sampleStairPartPoseM(p, wxM, wzM, lvElevMm);
+    if (!sample) continue;
+    const diffM = Math.abs(sample.elevM - refElevM);
+    if (diffM > 1.20 || diffM >= bestDiffM) continue;
+    bestDiffM = diffM;
+    let destLvId = null;
+    if (levels.length >= 2 && (sample.t >= 0.86 || sample.t <= 0.14)) {
+      let bestLvDiffM = 0.38;
+      for (const lv of levels) {
+        if (!lv || lv.id === activeLevelId) continue;
+        const lvM = (store.getLevelElevationMm?.(lv.id) || 0) * MM;
+        const dLv = Math.abs(sample.elevM - lvM);
+        if (dLv <= bestLvDiffM) {
+          bestLvDiffM = dLv;
+          destLvId = lv.id;
+        }
+      }
+    }
+    best = {
+      part: p,
+      fromLvId,
+      t: sample.t,
+      elevM: sample.elevM,
+      destLvId
+    };
+  }
+  return best;
+}
+
 function applyFpsCameraPose() {
   if (scene3d.mode !== 'three' || !scene3d.camera || !presState.walkPosM) return;
-  const lvElevM = store.getLevelElevationMm(store.activeLevelId || 'lv-1') * MM;
+  const activeLvId = store.activeLevelId || 'lv-1';
+  const baseLvElevM = store.getLevelElevationMm(activeLvId) * MM;
+  const curElevM = Number.isFinite(presState.walkElevM) ? presState.walkElevM : baseLvElevM;
+  const stairPose = resolveWalkStairPose(presState.walkPosM.x, presState.walkPosM.z, activeLvId, curElevM);
+  const landingPose = !stairPose ? findRaisedLandingSlabAtM(presState.walkPosM.x, presState.walkPosM.z, activeLvId, curElevM, 0.22) : null;
+  const floorElevM = stairPose ? stairPose.elevM : (landingPose ? landingPose.elevM : baseLvElevM);
+  presState.walkElevM = floorElevM;
   const bob = Math.sin(presState.walkBobPhase * 2) * 0.015 * presState.walkMoveFactor;
   const eyeX = presState.walkPosM.x;
-  const eyeY = lvElevM + 1.62 + bob;
+  const eyeY = floorElevM + 1.62 + bob;
   const eyeZ = presState.walkPosM.z;
 
   const cp = Math.cos(presState.walkPitch);
@@ -11874,7 +12711,7 @@ function applyFpsCameraPose() {
     presState.walkBobPhase,
     presState.walkMoveFactor,
     presState.walkIdleClock,
-    lvElevM
+    floorElevM
   );
   scene3d._notifyCameraChange();
   scene3d.requestRender();
@@ -11885,6 +12722,7 @@ function enterFpsWalkMode(prof) {
   presState.walkColliders = scene3d.getWalkColliders(0.28);
   const sp = findClearWalkSpawn(prof, presState.walkColliders);
   presState.walkPosM = { x: sp.camPos.x * MM, z: sp.camPos.y * MM };
+  presState.walkElevM = (store.getLevelElevationMm?.(store.activeLevelId || 'lv-1') || 0) * MM;
   const dx = (sp.camTgt.x - sp.camPos.x) * MM;
   const dz = (sp.camTgt.y - sp.camPos.y) * MM;
   presState.walkYaw = Math.atan2(-dx, -dz);
@@ -11916,10 +12754,30 @@ function buildPresentationPlaylist() {
     ? allLines.filter(ln => activeSet.has(normalizeLabelKey(ln.lineKey)))
     : allLines;
 
-  const tracks = [{ key: 'ALL', code: 'ALL', label: t('all_factory') }];
+  const actWs = store.getActiveWorkshop?.();
+  const slabWsName = (store.factory.slabs || []).find(s => s?.workshopName)?.workshopName || '';
+  const wsTitle = String(actWs?.customName || slabWsName || store.factory.meta?.name || t('all_factory')).trim();
+
+  const tracks = [{
+    key: 'ALL',
+    code: 'ALL',
+    label: wsTitle,
+    lineName: wsTitle,
+    modelName: '',
+    yellowLengthM: 0
+  }];
   for (const ln of scopedLines) {
-    const lbl = ln.isAutoUnnamed ? ln.code || ln.lineCode : `${t('line_prefix')} ${ln.lineCode}`;
-    tracks.push({ key: ln.lineKey, code: ln.lineCode, label: lbl });
+    const cleanLineName = String(ln.lineCode || ln.code || '').trim() || t('line_prefix');
+    const cleanModel = String(ln.modelName || ln.segments?.[0] || '').trim();
+    const lbl = ln.isAutoUnnamed ? cleanLineName : `${cleanLineName}${cleanModel ? ` / ${cleanModel}` : ''}`;
+    tracks.push({
+      key: ln.lineKey,
+      code: ln.lineCode,
+      label: lbl,
+      lineName: cleanLineName,
+      modelName: cleanModel,
+      yellowLengthM: Number(ln.yellowLengthM || 0)
+    });
   }
   presState.tracks = tracks;
   if (presState.trackIdx >= tracks.length) presState.trackIdx = 0;
@@ -11938,17 +12796,55 @@ function renderPresentationPlaylistPop() {
   `).join('');
 }
 
+function _buildSparkSvgPaths(vals) {
+  const w = 220;
+  const h = 26;
+  if (!vals || vals.length < 2) {
+    return { areaD: '', lineD: '', lx: 0, ly: 0, showDot: false };
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < vals.length; i++) {
+    if (vals[i] < min) min = vals[i];
+    if (vals[i] > max) max = vals[i];
+  }
+  min -= 4;
+  max += 4;
+  const span = Math.max(1, max - min);
+  let lineD = '';
+  let lx = 0;
+  let ly = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const x = (i / Math.max(1, vals.length - 1)) * w;
+    const y = h - ((vals[i] - min) / span) * (h - 3) - 1.5;
+    lineD += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    lx = x;
+    ly = y;
+  }
+  const areaD = `${lineD} L${w},${h} L0,${h} Z`;
+  return { areaD, lineD, lx, ly, showDot: true };
+}
+
 function updatePresentationCardStatic() {
-  const cur = presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory') };
-  const idxTxt = `${presState.trackIdx + 1} / ${Math.max(1, presState.tracks.length)}`;
+  const cur = presState.tracks[presState.trackIdx] || { key: 'ALL', label: t('all_factory'), lineName: t('all_factory'), modelName: '', yellowLengthM: 0 };
   const idxShort = `${presState.trackIdx + 1}/${Math.max(1, presState.tracks.length)}`;
 
-  const elIdx = document.getElementById('lblPresTrackIdx');
   const elName = document.getElementById('lblPresLineName');
+  const elModel = document.getElementById('lblPresModelName');
+  const wsBody = document.getElementById('plcWorkshopBody');
+  const lineBody = document.getElementById('plcLineBody');
   const dIdx = document.getElementById('lblPresDeckIdx');
   const dName = document.getElementById('lblPresDeckName');
-  if (elIdx) elIdx.textContent = idxTxt;
-  if (elName) elName.textContent = cur.label;
+  const isWorkshop = cur.key === 'ALL';
+
+  if (elName) elName.textContent = cur.lineName || cur.label;
+  if (elModel) {
+    const showModel = !isWorkshop && Boolean(cur.modelName);
+    elModel.textContent = showModel ? cur.modelName : '';
+    elModel.classList.toggle('hidden', !showModel);
+  }
+  wsBody?.classList.toggle('hidden', !isWorkshop);
+  lineBody?.classList.toggle('hidden', isWorkshop);
   if (dIdx) dIdx.textContent = idxShort;
   if (dName) dName.textContent = cur.label;
 
@@ -11957,10 +12853,46 @@ function updatePresentationCardStatic() {
     store.factory.floorMarkings || [],
     cur.key
   );
-  const elConv = document.getElementById('plcConvM');
-  const elOps = document.getElementById('plcOps');
-  if (elConv) elConv.textContent = `${(bom.totals?.totalConveyorMeters || 0).toFixed(1)} m`;
-  if (elOps) elOps.textContent = String(bom.totals?.totalOperators || 0);
+  const totalOps = Number(bom.totals?.totalOperators || 0);
+  if (isWorkshop) {
+    const elWsLines = document.getElementById('plcWsLines');
+    const elWsOps = document.getElementById('plcWsOps');
+    const lineCount = Math.max(0, presState.tracks.filter(tr => tr.key !== 'ALL').length);
+    if (elWsLines) elWsLines.textContent = String(lineCount);
+    if (elWsOps) elWsOps.textContent = String(totalOps);
+  } else {
+    const elLen = document.getElementById('plcLineLenM');
+    const elOps = document.getElementById('plcOps');
+    const lineLenM = Number(cur.yellowLengthM) > 0
+      ? Number(cur.yellowLengthM)
+      : Number(bom.totals?.totalConveyorMeters || 0);
+    if (elLen) elLen.textContent = lineLenM.toFixed(1);
+    if (elOps) elOps.textContent = String(totalOps);
+
+    const balData = computeLineBalanceData(
+      store.factory.parts || [],
+      store.factory.floorMarkings || [],
+      cur.key,
+      bom
+    );
+    const lbe = Math.max(0, Math.min(100, Number(balData?.lbePct || 0)));
+    const elBalPct = document.getElementById('plcBalancePct');
+    const elBalBar = document.getElementById('plcBalanceBar');
+    if (elBalPct) {
+      elBalPct.textContent = `${lbe.toFixed(1)}%`;
+      elBalPct.dataset.tier = lbe >= 85 ? 'ok' : (lbe >= 70 ? 'warn' : 'bad');
+    }
+    if (elBalBar) {
+      elBalBar.style.transform = `scaleX(${(lbe / 100).toFixed(3)})`;
+      elBalBar.dataset.tier = lbe >= 85 ? 'ok' : (lbe >= 70 ? 'warn' : 'bad');
+    }
+  }
+
+  if (presState.lastSparkTrackKey !== cur.key) {
+    presState.lastSparkTrackKey = cur.key;
+    presState.uphSparkHistory = [];
+    presState.lastSparkSampleTs = 0;
+  }
 
   const dk = computeLineDesignKpis(cur.key);
   presState.designCtSec = dk.designCtSec;
@@ -11975,61 +12907,56 @@ function updatePresentationMetricsUI(m) {
     ? rep.byLine[cur.key].summary
     : (rep.summary || {});
 
-  const inTot = Number(scopedSum.inputTotal || 0);
   const outTot = Number(scopedSum.outputTotal || 0);
-  const ngTot = Number(scopedSum.ngTotal || 0);
   const simSec = Number(m.simTime || 0);
   const liveUph = Number(scopedSum.throughputPerHour || 0);
 
   const actualCt = outTot >= 2 && simSec > 0.5 ? (simSec / outTot) : 0;
   const displayCt = actualCt > 0 ? actualCt : presState.designCtSec;
   const displayUph = liveUph > 0 ? liveUph : presState.designTargetUph;
-  const testedTot = outTot + ngTot;
-  const yieldPct = testedTot > 0 ? Math.round((outTot / testedTot) * 1000) / 10 : 100;
 
-  const elIn = document.getElementById('plcInput');
-  const elOut = document.getElementById('plcOutput');
-  const elNg = document.getElementById('plcNg');
-  const elTime = document.getElementById('plcTime');
-  const elCtVal = document.getElementById('plcCtVal');
-  const elCtSub = document.getElementById('plcCtSub');
-  const elUphVal = document.getElementById('plcUphVal');
-  const elUphSub = document.getElementById('plcUphSub');
-  const elYieldPct = document.getElementById('plcYieldPct');
-  const elYieldBar = document.getElementById('plcYieldBar');
-  const elStatusPill = document.getElementById('plcStatusPill');
-  const elStatusLbl = document.getElementById('lblPresStatus');
+  if (cur.key !== 'ALL') {
+    const elCtVal = document.getElementById('plcCtVal');
+    const elUphVal = document.getElementById('plcUphVal');
+    if (elCtVal) elCtVal.textContent = displayCt > 0 ? displayCt.toFixed(1) : '—';
+    if (elUphVal) elUphVal.textContent = displayUph > 0 ? displayUph.toLocaleString('en-US') : '0';
 
-  if (elIn) elIn.textContent = String(inTot);
-  if (elOut) elOut.textContent = String(outTot);
-  if (elNg) elNg.textContent = String(ngTot);
-  if (elTime) elTime.textContent = `${simSec.toFixed(1)}s`;
-  if (elCtVal) elCtVal.textContent = displayCt > 0 ? displayCt.toFixed(1) : '—';
-  if (elCtSub) {
-    elCtSub.textContent = presState.designCtSec > 0
-      ? `${t('pres_target')}: ${presState.designCtSec.toFixed(1)}s`
-      : '—';
+    const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (!presState.lastSparkSampleTs || (nowTs - presState.lastSparkSampleTs) >= 950) {
+      presState.lastSparkSampleTs = nowTs;
+      const sampleVal = Math.max(0, Number(displayUph || 0));
+      if (!presState.uphSparkHistory.length) {
+        presState.uphSparkHistory.push(sampleVal, sampleVal);
+      } else {
+        presState.uphSparkHistory.push(sampleVal);
+        if (presState.uphSparkHistory.length > 16) presState.uphSparkHistory.shift();
+      }
+      const sp = _buildSparkSvgPaths(presState.uphSparkHistory);
+      document.getElementById('plcSparkArea')?.setAttribute('d', sp.areaD);
+      document.getElementById('plcSparkLine')?.setAttribute('d', sp.lineD);
+      const dotEl = document.getElementById('plcSparkDot');
+      if (dotEl) {
+        dotEl.setAttribute('cx', sp.lx.toFixed(1));
+        dotEl.setAttribute('cy', sp.ly.toFixed(1));
+        dotEl.setAttribute('opacity', sp.showDot ? '1' : '0');
+      }
+    }
   }
-  if (elUphVal) elUphVal.textContent = displayUph > 0 ? displayUph.toLocaleString('en-US') : '0';
-  if (elUphSub) {
-    elUphSub.textContent = presState.designTargetUph > 0
-      ? `${t('pres_target')}: ${presState.designTargetUph.toLocaleString('en-US')}/h`
-      : '—';
-  }
-  if (elYieldPct) elYieldPct.textContent = `${yieldPct}%`;
-  if (elYieldBar) elYieldBar.style.width = `${Math.max(0, Math.min(100, yieldPct))}%`;
-  if (elStatusPill) elStatusPill.classList.toggle('live', Boolean(m.running));
-  if (elStatusLbl) elStatusLbl.textContent = m.running ? t('pres_live') : t('pres_standby');
 
   const pBtn = document.getElementById('btnPresPlay');
   if (pBtn) {
+    const pKey = `${getLang()}|${m.running ? 1 : 0}`;
     pBtn.classList.toggle('running', Boolean(m.running));
-    pBtn.innerHTML = `${iconSvg(m.running ? 'pause' : 'play', 'ico sm')} <span>${m.running ? t('pause') : t('play')}</span>`;
+    if (pBtn.dataset.uiKey !== pKey) {
+      pBtn.dataset.uiKey = pKey;
+      pBtn.innerHTML = `${iconSvg(m.running ? 'pause' : 'play', 'ico sm')} <span>${m.running ? t('pause') : t('play')}</span>`;
+    }
   }
   const sBtn = document.getElementById('btnPresSpeed');
   if (sBtn) {
     const sv = Number(m.speed ?? 1);
-    sBtn.textContent = `${Number.isInteger(sv) ? sv : sv.toFixed(1)}×`;
+    const sTxt = `${Number.isInteger(sv) ? sv : sv.toFixed(1)}×`;
+    if (sBtn.textContent !== sTxt) sBtn.textContent = sTxt;
   }
 }
 
@@ -12183,8 +13110,16 @@ function tickPresentationCamera(rawDt, now) {
       const dirZ = moveZ / mLen;
       const col = presState.walkColliders || scene3d.getWalkColliders(0.28);
       const walkLvId = store.activeLevelId || 'lv-1';
-      const canStepTo = (nx, nz) =>
-        isWalkPointOnLevelSlab(nx, nz, walkLvId, 0.22) && !isWalkPointBlocked(nx, nz, col);
+      const curWalkElevM = Number.isFinite(presState.walkElevM)
+        ? presState.walkElevM
+        : (store.getLevelElevationMm?.(walkLvId) || 0) * MM;
+      const canStepTo = (nx, nz) => {
+        const sp = resolveWalkStairPose(nx, nz, walkLvId, curWalkElevM);
+        if (sp) return !isWalkPointBlocked(nx, nz, col, sp.elevM);
+        const lp = findRaisedLandingSlabAtM(nx, nz, walkLvId, curWalkElevM, 0.22);
+        if (lp) return !isWalkPointBlocked(nx, nz, col, lp.elevM);
+        return isWalkPointOnLevelSlab(nx, nz, walkLvId, 0.22, curWalkElevM) && !isWalkPointBlocked(nx, nz, col, curWalkElevM);
+      };
 
       for (let si = 0; si < nSub; si++) {
         const cx = presState.walkPosM.x;
@@ -12226,6 +13161,23 @@ function tickPresentationCamera(rawDt, now) {
     presState.walkMoveFactor += (targetMf - presState.walkMoveFactor) * Math.min(1, dt * 7.5);
     if (moved) {
       presState.walkBobPhase += dt * (presState.walkKeys.has('shift') ? 8.4 : 6.2);
+      const walkLvNow = store.activeLevelId || 'lv-1';
+      const curElevAfter = Number.isFinite(presState.walkElevM) ? presState.walkElevM : (store.getLevelElevationMm?.(walkLvNow) || 0) * MM;
+      const stairAfter = resolveWalkStairPose(presState.walkPosM.x, presState.walkPosM.z, walkLvNow, curElevAfter);
+      const landingAfter = !stairAfter ? findRaisedLandingSlabAtM(presState.walkPosM.x, presState.walkPosM.z, walkLvNow, curElevAfter, 0.22) : null;
+      if (stairAfter) presState.walkElevM = stairAfter.elevM;
+      else if (landingAfter) presState.walkElevM = landingAfter.elevM;
+      else presState.walkElevM = (store.getLevelElevationMm?.(walkLvNow) || 0) * MM;
+      if (stairAfter?.destLvId && stairAfter.destLvId !== store.activeLevelId) {
+        if (typeof store.setActiveLevel === 'function') {
+          store.setActiveLevel(stairAfter.destLvId);
+        } else {
+          store.activeLevelId = stairAfter.destLvId;
+        }
+        syncGroundPlaneToActiveLevel();
+        presState.walkColliders = scene3d.getWalkColliders(0.28);
+        renderLevelsBar();
+      }
     }
     applyFpsCameraPose();
     return;
@@ -12288,10 +13240,21 @@ function tickPresentationCamera(rawDt, now) {
     if (presState.tourShotIdx !== sIdx) {
       if (presState.tourShotIdx >= 0) {
         const curPose = scene3d.getCameraPoseMm();
-        presState.tourBlendFrom = { pos: { ...curPose.camPos }, tgt: { ...curPose.camTarget }, t: 0 };
-        presState.tourElapsed = acc; // Neo tại đầu shot mới chờ pha blend hoàn tất
+        const nextStart = shots[sIdx].fromPos;
+        const seamDistMm = Math.hypot(
+          (curPose.camPos.x || 0) - (nextStart.x || 0),
+          (curPose.camPos.y || 0) - (nextStart.y || 0),
+          (curPose.camPos.z || 0) - (nextStart.z || 0)
+        );
+        presState.tourShotIdx = sIdx;
+        if (seamDistMm >= 120) {
+          presState.tourBlendFrom = { pos: { ...curPose.camPos }, tgt: { ...curPose.camTarget }, t: 0 };
+          presState.tourElapsed = acc; // Neo tại đầu shot mới chờ pha blend hoàn tất
+          return;
+        }
+      } else {
+        presState.tourShotIdx = sIdx;
       }
-      presState.tourShotIdx = sIdx;
     }
 
     const sh = shots[sIdx];
@@ -12418,13 +13381,15 @@ function enterPresentationMode() {
   document.getElementById('lineResourceBoard')?.classList.add('hidden');
   document.getElementById('dynamicIsland')?.classList.add('hidden');
   document.getElementById('leftRail')?.classList.add('hidden');
-  document.getElementById('presentDeck')?.classList.remove('hidden');
-  document.getElementById('presentLineCard')?.classList.toggle('hidden', !presState.showCard);
+  setAnimatedVisibility(document.getElementById('presentDeck'), true, { durationMs: 220 });
+  setAnimatedVisibility(document.getElementById('presentLineCard'), Boolean(presState.showCard), { durationMs: 220 });
 
-  presState.savedCutaway = store.cutawayWalls;
-  presState.savedHideWalls = store.hideWalls;
-  presState.savedActiveLevelId = store.activeLevelId;
-  presState.savedLevelViewMode = store.levelViewMode;
+  if (presState.savedCutaway === null) {
+    presState.savedCutaway = store.cutawayWalls;
+    presState.savedHideWalls = store.hideWalls;
+    presState.savedActiveLevelId = store.activeLevelId;
+    presState.savedLevelViewMode = store.levelViewMode;
+  }
   let visChanged = false;
   if (!store.cutawayWalls) {
     store.cutawayWalls = true;
@@ -12473,8 +13438,8 @@ function exitPresentationMode() {
     });
   }
   document.getElementById('btnPresAutoNext')?.classList.remove('active');
-  document.getElementById('presentDeck')?.classList.add('hidden');
-  document.getElementById('presentLineCard')?.classList.add('hidden');
+  setAnimatedVisibility(document.getElementById('presentDeck'), false, { durationMs: 170 });
+  setAnimatedVisibility(document.getElementById('presentLineCard'), false, { durationMs: 170 });
   document.getElementById('presentInspectCard')?.classList.add('hidden');
   document.getElementById('dynamicIsland')?.classList.remove('hidden');
   document.getElementById('leftRail')?.classList.remove('hidden');
@@ -12617,8 +13582,8 @@ document.getElementById('btnPresAutoNext')?.addEventListener('click', (e) => {
 });
 document.getElementById('btnPresToggleCard')?.addEventListener('click', (e) => {
   presState.showCard = !presState.showCard;
-  e.currentTarget.classList.toggle('active', presState.showCard);
-  document.getElementById('presentLineCard')?.classList.toggle('hidden', !presState.showCard);
+  document.getElementById('btnPresToggleCard')?.classList.toggle('active', presState.showCard);
+  setAnimatedVisibility(document.getElementById('presentLineCard'), Boolean(presState.showCard), { durationMs: 180 });
 });
 document.getElementById('btnPresSnapshot')?.addEventListener('click', () => {
   const dataUrl = scene3d.captureHighResStudioPng?.(2560, 1440) || scene3d.captureScreenshotDataUrl();
@@ -13241,7 +14206,7 @@ onLangChange(() => {
   renderRoutingBoard();
   const moreBtn = document.getElementById('btnSimMoreKpi');
   if (moreBtn) {
-    const exp = document.getElementById('simBar')?.classList.contains('kpi-expanded');
+    const exp = document.getElementById('simBar')?.classList.contains('expanded');
     const sp = moreBtn.querySelector('span');
     if (sp) sp.textContent = exp ? t('less') : t('more');
   }
@@ -13260,6 +14225,7 @@ onLangChange(() => {
   scene3d.rebuildScene?.();
   updateSelToolbar();
   requestAnimationFrame(updateModeSliderThumb);
+  requestAnimationFrame(updateStudioSliderThumb);
 });
 
 applyDomI18n();
@@ -13271,6 +14237,7 @@ renderLevelsBar();
 renderViewChips();
 refreshSimLineOptions();
 requestAnimationFrame(updateModeSliderThumb);
+requestAnimationFrame(updateStudioSliderThumb);
 loadLibrary(store);
 const _wantShowcase = (() => {
   try { return new URLSearchParams(window.location.search).get('showcase') === '1'; } catch (_) { return false; }

@@ -7,6 +7,117 @@
 // 4. Chạm vùng trống / bên ngoài (click ngắn < 5px, không xung đột xoay 3D) để đóng
 // ==========================================================================
 
+const _animVisibilityTimers = new WeakMap();
+
+function _clearAnimatedVisibilityPending(el) {
+  const pending = _animVisibilityTimers.get(el);
+  if (!pending) return;
+  if (pending.timerId !== null && pending.timerId !== undefined) {
+    clearTimeout(pending.timerId);
+  }
+  if (pending.rafId !== null && pending.rafId !== undefined) {
+    if (typeof pending.cancelRaf === 'function') {
+      try { pending.cancelRaf(pending.rafId); } catch (_) {}
+    } else if (typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(pending.rafId); } catch (_) {}
+    } else {
+      clearTimeout(pending.rafId);
+    }
+  }
+  _animVisibilityTimers.delete(el);
+}
+
+function _shouldUseImmediateVisibility(opts) {
+  if (opts && opts.immediate === true) return true;
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)')?.matches) return true;
+    }
+  } catch (_) {}
+  try {
+    if (typeof document !== 'undefined' && document.documentElement?.dataset?.graphics === 'eco') {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * Toggle popup/panel visibility smoothly via `data-anim="entering|open|closing|hidden"` + `.hidden`,
+ * guarded by a WeakMap timer registry so rapid close -> re-open never leaves elements stuck hidden.
+ */
+export function setAnimatedVisibility(el, open, opts = {}) {
+  if (!el || typeof el !== 'object' || !el.classList) return;
+  const shouldOpen = Boolean(open);
+  const immediate = _shouldUseImmediateVisibility(opts);
+  const rawDur = Number(opts?.durationMs);
+  const durationMs = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : 180;
+
+  if (shouldOpen) {
+    const wasHidden = el.classList.contains('hidden');
+    const prevAnim = el.dataset ? el.dataset.anim : '';
+    _clearAnimatedVisibilityPending(el);
+    el.classList.remove('hidden');
+
+    if (immediate || (!wasHidden && prevAnim === 'open')) {
+      if (el.dataset) el.dataset.anim = 'open';
+      return;
+    }
+
+    if (el.dataset) el.dataset.anim = 'entering';
+    try { void el.offsetWidth; } catch (_) {}
+
+    const rafFn =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : null;
+    const cancelRafFn =
+      typeof cancelAnimationFrame === 'function'
+        ? cancelAnimationFrame
+        : typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function'
+          ? window.cancelAnimationFrame.bind(window)
+          : null;
+
+    if (rafFn) {
+      const rafId = rafFn(() => {
+        _animVisibilityTimers.delete(el);
+        if (!el.classList.contains('hidden') && el.dataset) {
+          el.dataset.anim = 'open';
+        }
+      });
+      _animVisibilityTimers.set(el, { timerId: null, rafId, cancelRaf: cancelRafFn });
+    } else {
+      const timerId = setTimeout(() => {
+        _animVisibilityTimers.delete(el);
+        if (!el.classList.contains('hidden') && el.dataset) {
+          el.dataset.anim = 'open';
+        }
+      }, 16);
+      _animVisibilityTimers.set(el, { timerId, rafId: null, cancelRaf: null });
+    }
+    return;
+  }
+
+  _clearAnimatedVisibilityPending(el);
+  if (el.classList.contains('hidden')) return;
+
+  if (immediate) {
+    if (el.dataset) el.dataset.anim = 'hidden';
+    el.classList.add('hidden');
+    return;
+  }
+
+  if (el.dataset) el.dataset.anim = 'closing';
+  const timerId = setTimeout(() => {
+    _animVisibilityTimers.delete(el);
+    if (el.dataset) el.dataset.anim = 'hidden';
+    el.classList.add('hidden');
+  }, durationMs);
+  _animVisibilityTimers.set(el, { timerId, rafId: null, cancelRaf: null });
+}
+
 export function rectOverlapArea(a, b) {
   const ox = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
   const oy = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
@@ -125,7 +236,14 @@ export class PopupManager {
 
   _applyAbsPos(el, left, top, opts = {}) {
     const { safeTop, safeLeft, safeRight, safeBottom } = { ...this._getSafeInsets(), ...opts };
-    const { width, height } = this._measure(el, opts.fallbackW, opts.fallbackH);
+    const hasCachedSize =
+      Number.isFinite(opts.cachedW) &&
+      opts.cachedW > 0 &&
+      Number.isFinite(opts.cachedH) &&
+      opts.cachedH > 0;
+    const { width, height } = hasCachedSize
+      ? { width: Math.round(opts.cachedW), height: Math.round(opts.cachedH) }
+      : this._measure(el, opts.fallbackW, opts.fallbackH);
     const vp = this._getViewportSize();
     const maxL = Math.max(safeLeft, vp.width - width - safeRight);
     const maxT = Math.max(safeTop, vp.height - height - safeBottom);
@@ -183,51 +301,104 @@ export class PopupManager {
 
     // Kéo di chuyển bằng thanh tiêu đề (delegation nên vẫn chạy tốt sau khi re-render innerHTML!)
     let drag = null;
+    const safeDragInsets = () => ({
+      safeTop: entry.safeTop ?? (entry.isModalBackdrop ? 16 : 74),
+      safeLeft: entry.safeLeft ?? (entry.isModalBackdrop ? 16 : 70)
+    });
+
+    const endWindowDrag = (e) => {
+      if (!drag) return;
+      if (
+        e &&
+        e.pointerId !== undefined &&
+        drag.pointerId !== undefined &&
+        e.pointerId !== drag.pointerId
+      ) {
+        return;
+      }
+      const cur = drag;
+      drag = null;
+      dragBox.classList.remove('is-dragging');
+      if (cur.captured && e?.type !== 'lostpointercapture' && cur.pointerId !== undefined) {
+        try { dragBox.releasePointerCapture?.(cur.pointerId); } catch (_) {}
+      }
+      if (cur.moved) {
+        const l = parseFloat(dragBox.style.left);
+        const t = parseFloat(dragBox.style.top);
+        if (Number.isFinite(l) && Number.isFinite(t)) {
+          // Re-measure once at drag end to clamp accurately without per-move layout thrashing
+          const finalPos = this._applyAbsPos(dragBox, l, t, safeDragInsets());
+          if (entry.storageKey) {
+            try {
+              localStorage.setItem(entry.storageKey, JSON.stringify({ left: finalPos.left, top: finalPos.top }));
+            } catch (_) {}
+          }
+        }
+      }
+    };
+
     dragBox.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       if (e.target.closest('button, input, select, textarea, a, label, .fc-palette, .fc-viewport')) return;
       const handle = e.target.closest(entry.handleSelector);
       if (!handle || !dragBox.contains(handle)) return;
-      const rect = dragBox.getBoundingClientRect();
+      const rect = typeof dragBox.getBoundingClientRect === 'function'
+        ? dragBox.getBoundingClientRect()
+        : { left: 0, top: 0, width: 0, height: 0 };
+      const cachedW = Math.round(rect.width || dragBox.offsetWidth || 340);
+      const cachedH = Math.round(rect.height || dragBox.offsetHeight || 260);
       drag = {
+        pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
         origLeft: rect.left,
         origTop: rect.top,
-        moved: false
+        cachedW,
+        cachedH,
+        moved: false,
+        captured: false
       };
       if (!entry.isModalBackdrop) this.bringToFront(id);
     });
 
-    window.addEventListener('pointermove', (e) => {
+    const onWindowPointerMove = (e) => {
       if (!drag) return;
+      if (
+        e.pointerId !== undefined &&
+        drag.pointerId !== undefined &&
+        e.pointerId !== drag.pointerId
+      ) {
+        return;
+      }
+      if (e.buttons === 0) {
+        endWindowDrag(e);
+        return;
+      }
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
       if (!drag.moved && Math.hypot(dx, dy) > 4) {
         drag.moved = true;
         entry.customMoved = true;
         dragBox.classList.add('is-dragging', 'is-custom-pos');
+        if (!drag.captured && drag.pointerId !== undefined && typeof dragBox.setPointerCapture === 'function') {
+          drag.captured = true;
+          try { dragBox.setPointerCapture(drag.pointerId); } catch (_) {}
+        }
       }
       if (!drag.moved) return;
       this._applyAbsPos(dragBox, drag.origLeft + dx, drag.origTop + dy, {
-        safeTop: entry.safeTop ?? (entry.isModalBackdrop ? 16 : 74),
-        safeLeft: entry.safeLeft ?? (entry.isModalBackdrop ? 16 : 70)
+        ...safeDragInsets(),
+        cachedW: drag.cachedW,
+        cachedH: drag.cachedH
       });
-    });
+    };
 
-    window.addEventListener('pointerup', () => {
-      if (!drag) return;
-      const moved = drag.moved;
-      drag = null;
-      dragBox.classList.remove('is-dragging');
-      if (moved && entry.storageKey) {
-        const l = parseFloat(dragBox.style.left);
-        const t = parseFloat(dragBox.style.top);
-        if (Number.isFinite(l) && Number.isFinite(t)) {
-          try { localStorage.setItem(entry.storageKey, JSON.stringify({ left: l, top: t })); } catch (_) {}
-        }
-      }
-    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pointermove', onWindowPointerMove);
+      window.addEventListener('pointerup', endWindowDrag);
+      window.addEventListener('pointercancel', endWindowDrag);
+    }
+    dragBox.addEventListener('lostpointercapture', endWindowDrag);
 
     // Nhấp đúp vào thanh tiêu đề để đưa cửa sổ về vị trí chuẩn
     dragBox.addEventListener('dblclick', (e) => {
@@ -655,13 +826,18 @@ export class PopupManager {
       const onHeadPointerDown = (e) => {
         if (e.button !== undefined && e.button !== 0) return;
         if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, input, select, textarea, a')) return;
-        const rect = typeof box.getBoundingClientRect === 'function' ? box.getBoundingClientRect() : { left: 0, top: 0 };
+        const rect = typeof box.getBoundingClientRect === 'function'
+          ? box.getBoundingClientRect()
+          : { left: 0, top: 0, width: 0, height: 0 };
         dragState = {
           pointerId: e.pointerId,
           startX: Number(e.clientX) || 0,
           startY: Number(e.clientY) || 0,
           origLeft: Number.isFinite(rect.left) && rect.left > 0 ? rect.left : (parseFloat(box.style.left) || 0),
-          origTop: Number.isFinite(rect.top) && rect.top > 0 ? rect.top : (parseFloat(box.style.top) || 0)
+          origTop: Number.isFinite(rect.top) && rect.top > 0 ? rect.top : (parseFloat(box.style.top) || 0),
+          cachedW: Math.round(rect.width || box.offsetWidth || 340),
+          cachedH: Math.round(rect.height || box.offsetHeight || 156),
+          moved: false
         };
         box.classList.add('is-dragging');
         if (e.pointerId !== undefined && typeof head.setPointerCapture === 'function') {
@@ -670,34 +846,49 @@ export class PopupManager {
         e.preventDefault?.();
       };
 
+      const onHeadPointerUp = (e) => {
+        if (!dragState) return;
+        if (dragState.pointerId !== undefined && e?.pointerId !== undefined && e.pointerId !== dragState.pointerId) return;
+        const cur = dragState;
+        dragState = null;
+        box.classList.remove('is-dragging');
+        if (e?.type !== 'lostpointercapture' && cur.pointerId !== undefined && typeof head.releasePointerCapture === 'function') {
+          try { head.releasePointerCapture(cur.pointerId); } catch (_) {}
+        }
+        if (cur.moved) {
+          const l = parseFloat(box.style.left);
+          const t = parseFloat(box.style.top);
+          if (Number.isFinite(l) && Number.isFinite(t)) {
+            this._applyAbsPos(box, l, t, { safeTop: 16, safeLeft: 16, fallbackW: 340, fallbackH: 156 });
+          }
+        }
+      };
+
       const onHeadPointerMove = (e) => {
         if (!dragState) return;
         if (dragState.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) return;
+        if (e.buttons === 0) {
+          onHeadPointerUp(e);
+          return;
+        }
         const dx = (Number(e.clientX) || 0) - dragState.startX;
         const dy = (Number(e.clientY) || 0) - dragState.startY;
+        dragState.moved = true;
         this._applyAbsPos(box, dragState.origLeft + dx, dragState.origTop + dy, {
           safeTop: 16,
           safeLeft: 16,
           fallbackW: 340,
-          fallbackH: 156
+          fallbackH: 156,
+          cachedW: dragState.cachedW,
+          cachedH: dragState.cachedH
         });
-      };
-
-      const onHeadPointerUp = (e) => {
-        if (!dragState) return;
-        if (dragState.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) return;
-        const pid = dragState.pointerId;
-        dragState = null;
-        box.classList.remove('is-dragging');
-        if (pid !== undefined && typeof head.releasePointerCapture === 'function') {
-          try { head.releasePointerCapture(pid); } catch (_) {}
-        }
       };
 
       head.addEventListener('pointerdown', onHeadPointerDown);
       head.addEventListener('pointermove', onHeadPointerMove);
       head.addEventListener('pointerup', onHeadPointerUp);
       head.addEventListener('pointercancel', onHeadPointerUp);
+      head.addEventListener('lostpointercapture', onHeadPointerUp);
 
       // Keyboard isolation: prevent Delete / Backspace / WASD / R / Space from leaking into 3D viewport shortcuts
       box.addEventListener('keydown', (e) => {

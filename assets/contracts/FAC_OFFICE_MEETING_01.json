@@ -1,0 +1,44 @@
+{
+  "asset_id": "FAC_OFFICE_MEETING_01",
+  "group_id": 10,
+  "name": "Bàn họp 6 người",
+  "display_name": "Bàn họp 6 người",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.38,
+      0.915,
+      1.801
+    ],
+    "color": "#c4a884"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.45,
+    "left": 0.3,
+    "right": 0.3
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "workbench": true,
+    "slots": [
+      {
+        "id": "center_slot",
+        "pos_m": [
+          0.0,
+          0.75,
+          0.0
+        ],
+        "accepts_asset_ids": [
+          "FAC_OFFICE_PC_01",
+          "FAC_OFFICE_DUAL_PC_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_MEETING_01.glb"
+}

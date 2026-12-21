@@ -1,0 +1,26 @@
+{
+  "asset_id": "STR_SMD_REEL_RACK_01",
+  "group_id": 8,
+  "name": "Kệ cuộn SMD",
+  "display_name": "Kệ cuộn SMD",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.2,
+      1.85,
+      0.5
+    ],
+    "color": "#475569"
+  },
+  "clearance_m": {
+    "front": 0.6,
+    "back": 0.2,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "storage": true
+  },
+  "mesh_url": "./assets/glb/STR_SMD_REEL_RACK_01.glb"
+}

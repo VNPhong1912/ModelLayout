@@ -45,6 +45,24 @@ export class ViewCube3D {
   }
 
   _bind() {
+    const endDrag = (e) => {
+      if (!this._drag) return;
+      if (
+        e &&
+        e.pointerId !== undefined &&
+        this._drag.pointerId !== undefined &&
+        e.pointerId !== this._drag.pointerId
+      ) {
+        return;
+      }
+      const { captured, pointerId, moved } = this._drag;
+      this._drag = null;
+      if (captured && e?.type !== 'lostpointercapture' && pointerId !== undefined) {
+        try { this.stageEl?.releasePointerCapture?.(pointerId); } catch (_) {}
+      }
+      if (moved) this._suppressClickUntil = Date.now() + 180;
+    };
+
     this.stageEl?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -59,15 +77,26 @@ export class ViewCube3D {
       };
     });
 
-    window.addEventListener('pointermove', (e) => {
+    const onPointerMove = (e) => {
       if (!this._drag) return;
+      if (
+        e.pointerId !== undefined &&
+        this._drag.pointerId !== undefined &&
+        e.pointerId !== this._drag.pointerId
+      ) {
+        return;
+      }
+      if (e.buttons === 0) {
+        endDrag(e);
+        return;
+      }
       const dx = e.clientX - this._drag.lx;
       const dy = e.clientY - this._drag.ly;
       this._drag.lx = e.clientX;
       this._drag.ly = e.clientY;
       if (!this._drag.moved && Math.hypot(e.clientX - this._drag.sx, e.clientY - this._drag.sy) > 5) {
         this._drag.moved = true;
-        if (!this._drag.captured) {
+        if (!this._drag.captured && this._drag.pointerId !== undefined) {
           this._drag.captured = true;
           try { this.stageEl?.setPointerCapture?.(this._drag.pointerId); } catch (_) {}
         }
@@ -75,16 +104,14 @@ export class ViewCube3D {
       if (this._drag.moved) {
         this.scene3d?.orbitByScreenDelta?.(dx * 1.4, dy * 1.4);
       }
-    });
+    };
 
-    window.addEventListener('pointerup', () => {
-      if (!this._drag) return;
-      if (this._drag.captured) {
-        try { this.stageEl?.releasePointerCapture?.(this._drag.pointerId); } catch (_) {}
-      }
-      if (this._drag.moved) this._suppressClickUntil = Date.now() + 180;
-      this._drag = null;
-    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+    }
+    this.stageEl?.addEventListener('lostpointercapture', endDrag);
 
     this.stageEl?.addEventListener('click', (e) => {
       if (Date.now() < this._suppressClickUntil) return;

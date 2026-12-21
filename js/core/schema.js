@@ -18,9 +18,39 @@ export function uid(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36).slice(-4)}${_uidSeq}`;
 }
 
+/**
+ * Bảo toàn gọn nhẹ siêu dữ liệu tham chiếu MOI trên `part.moiRef`
+ * (chỉ giữ 8 trường vô hướng, loại bỏ hoàn toàn ảnh/mảng phình to).
+ */
+export function sanitizeMoiRef(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const lineCode = String(raw.lineCode ?? '').trim().slice(0, 64);
+  const stationCode = String(raw.stationCode ?? '').trim().slice(0, 48);
+  const stationId = String(raw.stationId ?? '').trim().slice(0, 64);
+  const family = String(raw.family ?? '').trim().slice(0, 32);
+  const bomSummary = String(raw.bomSummary ?? '').trim().slice(0, 240);
+  const syncedAt = String(raw.syncedAt ?? '').trim().slice(0, 40);
+  const bomCountNum = Number(raw.bomCount);
+  const bomCount = Number.isFinite(bomCountNum) && bomCountNum >= 0 ? Math.round(bomCountNum) : 0;
+  const ctNum = Number(raw.ctMoiSec);
+  const ctMoiSec = Number.isFinite(ctNum) && ctNum >= 0 ? Number(ctNum.toFixed(2)) : 0;
+  if (!lineCode && !stationCode && !stationId) return null;
+  return {
+    lineCode,
+    stationCode,
+    stationId,
+    family,
+    bomCount,
+    bomSummary,
+    ctMoiSec,
+    syncedAt
+  };
+}
+
 export function createPartFromTemplate(tpl, overrides = {}) {
   const id = overrides.id || uid('part');
   const seqNum = overrides.seqNum || Math.floor(10 + Math.random() * 89);
+  const cleanMoiRef = sanitizeMoiRef(overrides.moiRef ?? tpl?.moiRef);
   return {
     id,
     tplId: tpl.tplId || 'custom',
@@ -142,10 +172,17 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     stackable: overrides.stackable ?? tpl.stackable ?? false,
     canSupportTop: overrides.canSupportTop ?? tpl.canSupportTop ?? false,
     cutsUpperSlab: overrides.cutsUpperSlab ?? tpl.cutsUpperSlab ?? false,
+    ...(Boolean(overrides.preserveHeight ?? tpl.preserveHeight) ? { preserveHeight: true } : {}),
+    ...((overrides.stairStyle || tpl.stairStyle) ? { stairStyle: overrides.stairStyle || tpl.stairStyle } : {}),
+    ...((overrides.railingStyle || tpl.railingStyle) ? { railingStyle: overrides.railingStyle || tpl.railingStyle } : {}),
+    ...((overrides.partitionStyle || tpl.partitionStyle) ? { partitionStyle: overrides.partitionStyle || tpl.partitionStyle } : {}),
+    ...((overrides.domain || tpl.domain) ? { domain: overrides.domain || tpl.domain } : {}),
+    ...(Boolean(overrides.officeTag ?? tpl.officeTag) ? { officeTag: true } : {}),
     workers: overrides.workers ?? tpl.workers ?? 0,
     cycle: overrides.cycle ?? tpl.cycle ?? 0,
     power: overrides.power ?? tpl.power ?? 0,
-    note: overrides.note || ''
+    note: overrides.note || '',
+    ...(cleanMoiRef ? { moiRef: cleanMoiRef } : {})
   };
 }
 
@@ -218,17 +255,60 @@ export function ensureMultiFloorSchema(project) {
     }));
   }
   const lv0 = project.levels[0].id;
+  for (const s of project.slabs) {
+    if (!s || typeof s !== 'object') continue;
+    if (!s.levelId) s.levelId = lv0;
+    const zVal = Number(s.z);
+    if (Number.isFinite(zVal) && Math.round(zVal) > 0) {
+      s.z = Math.round(zVal);
+    } else if ('z' in s) {
+      delete s.z;
+    }
+    if (Array.isArray(s.polys)) {
+      const cleanPolys = [];
+      for (const poly of s.polys) {
+        if (!poly || !Array.isArray(poly.outer) || poly.outer.length < 3) continue;
+        const outer = poly.outer
+          .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+          .map(pt => [Math.round(Number(pt[0])), Math.round(Number(pt[1]))]);
+        if (outer.length < 3) continue;
+        const holes = Array.isArray(poly.holes)
+          ? poly.holes
+              .filter(h => Array.isArray(h) && h.length >= 3)
+              .map(h =>
+                h
+                  .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                  .map(pt => [Math.round(Number(pt[0])), Math.round(Number(pt[1]))])
+              )
+              .filter(h => h.length >= 3)
+          : [];
+        cleanPolys.push({ outer, holes });
+      }
+      if (cleanPolys.length > 0) {
+        s.polys = cleanPolys;
+      } else {
+        delete s.polys;
+      }
+    } else if ('polys' in s) {
+      delete s.polys;
+    }
+  }
   let maxOrder = Number(project._partSeq || 0);
   (project.parts || []).forEach((p, idx) => {
     if (!p.levelId) p.levelId = lv0;
     if (!Number.isFinite(p.createdOrder)) p.createdOrder = idx + 1;
     if (p.createdOrder > maxOrder) maxOrder = p.createdOrder;
+    if (p.moiRef !== undefined) {
+      const cleanMoi = sanitizeMoiRef(p.moiRef);
+      if (cleanMoi) p.moiRef = cleanMoi;
+      else delete p.moiRef;
+    }
     if (p.shape === 'pallet' || p.shape === 'pallet_empty' || p.shape === 'tote') {
       p.stackable = true;
       p.canSupportTop = true;
     } else if (p.shape === 'workstation' || p.shape === 'rack') {
       p.canSupportTop = true;
-    } else if (p.shape === 'stairs' || p.shape === 'stairs_l') {
+    } else if (p.shape === 'stairs' || p.shape === 'stairs_l' || p.shape === 'stairs_u') {
       p.cutsUpperSlab = true;
     }
   });
@@ -1616,7 +1696,7 @@ export function createEms3FloorMegafactoryProject(catalog = []) {
         color: '#38bdf8'
       },
 
-      // Chuỗi 2: Đội Xe Thành phẩm (VF1..VF4) -> PF1..PF5 -> E3, E4 -> WH1..WH4 (move_only) -> HOME
+      // Chuỗi 2: Đội Xe Thành phẩm (VF1..VF4) -> PF1..PF5 -> E3, E4 -> WH1..WH4 (unload_reset) -> HOME
       {
         id: 'vn-act-vf',
         type: 'veh_actor',
@@ -1664,7 +1744,7 @@ export function createEms3FloorMegafactoryProject(catalog = []) {
         x: 715,
         y: 230,
         targetPattern: 'WHX',
-        action: 'move_only',
+        action: 'unload_reset',
         dwellSec: 1.2,
         title: 'Kho Thành phẩm Tầng 1 (WH1–WH4)',
         shape: 'rect',

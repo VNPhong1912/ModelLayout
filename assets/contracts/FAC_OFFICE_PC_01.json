@@ -1,0 +1,29 @@
+{
+  "asset_id": "FAC_OFFICE_PC_01",
+  "group_id": 10,
+  "name": "Bộ máy tính để bàn (PC)",
+  "display_name": "Bộ máy tính để bàn (PC)",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.752,
+      0.435,
+      0.46
+    ],
+    "color": "#334155"
+  },
+  "clearance_m": {
+    "front": 0.0,
+    "back": 0.0,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "stackable": true,
+    "stackable_on_surface": true,
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_PC_01.glb"
+}

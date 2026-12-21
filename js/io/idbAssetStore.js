@@ -26,6 +26,7 @@ const _ephemeralBlobUrls = new Map(); // partId -> blob:... | data:model/gltf-bi
 
 let _dbPromise = null;
 let _useMemoryFallback = false;
+let _dbOpenBlocked = false;
 
 function _hasIndexedDb() {
   if (_useMemoryFallback) return false;
@@ -34,6 +35,14 @@ function _hasIndexedDb() {
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * Kiểm tra kho IndexedDB có thực sự ghi bền vững qua phiên tải lại trang hay không
+ * (trả về false trên Node/headless, chế độ ẩn danh khóa IDB, hoặc khi đang dùng Map dự phòng trong RAM).
+ */
+export function isIdbDurable() {
+  return Boolean(!_useMemoryFallback && !_dbOpenBlocked && _hasIndexedDb());
 }
 
 function _getDb() {
@@ -52,6 +61,7 @@ function _getDb() {
       };
       req.onsuccess = () => {
         const db = req.result;
+        _dbOpenBlocked = false;
         db.onversionchange = () => {
           try { db.close(); } catch (_) {}
           _dbPromise = null;
@@ -65,6 +75,7 @@ function _getDb() {
       };
       req.onblocked = () => {
         // Không treo vô hạn nếu có kết nối cũ đang giữ khóa phiên bản
+        _dbOpenBlocked = true;
         resolve(null);
       };
     } catch (_) {
@@ -534,10 +545,10 @@ export async function saveProjectDraftIdb(key = 'autosave', projectObj = null) {
       const tx = db.transaction([STORE_DRAFTS], 'readwrite');
       tx.objectStore(STORE_DRAFTS).put({ key: draftKey, project: rawProject, updatedAt }, draftKey);
       await _txDone(tx);
-      return { ok: true, key: draftKey };
+      return { ok: true, durable: true, key: draftKey };
     } catch (err) {
       if (err?.name === 'QuotaExceededError') {
-        return { ok: false, key: draftKey, error: err.message || 'IndexedDB quota exceeded' };
+        return { ok: false, durable: false, key: draftKey, error: err.message || 'IndexedDB quota exceeded' };
       }
       if (err?.name === 'DataCloneError') {
         try {
@@ -545,10 +556,10 @@ export async function saveProjectDraftIdb(key = 'autosave', projectObj = null) {
           const retryTx = db.transaction([STORE_DRAFTS], 'readwrite');
           retryTx.objectStore(STORE_DRAFTS).put({ key: draftKey, project: cleanProject, updatedAt }, draftKey);
           await _txDone(retryTx);
-          return { ok: true, key: draftKey };
+          return { ok: true, durable: true, key: draftKey };
         } catch (retryErr) {
           if (retryErr?.name === 'QuotaExceededError') {
-            return { ok: false, key: draftKey, error: retryErr.message || 'IndexedDB quota exceeded' };
+            return { ok: false, durable: false, key: draftKey, error: retryErr.message || 'IndexedDB quota exceeded' };
           }
         }
       }
@@ -558,7 +569,7 @@ export async function saveProjectDraftIdb(key = 'autosave', projectObj = null) {
 
   const safeProject = _cloneJsonSafe(rawProject);
   _memStores[STORE_DRAFTS].set(draftKey, { key: draftKey, project: safeProject, updatedAt });
-  return { ok: true, key: draftKey };
+  return { ok: true, durable: false, key: draftKey };
 }
 
 /**

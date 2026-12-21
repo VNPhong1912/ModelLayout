@@ -1,0 +1,28 @@
+{
+  "asset_id": "MCH_DEPANEL_V_CUT_01",
+  "group_id": 6,
+  "name": "Máy cắt V-Cut",
+  "display_name": "Máy cắt V-Cut",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.58,
+      0.358,
+      0.42
+    ],
+    "color": "#1e3a5f"
+  },
+  "clearance_m": {
+    "front": 0.3,
+    "back": 0.15,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "workbench": true,
+    "stackable_on_surface": true,
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/MCH_DEPANEL_V_CUT_01.glb"
+}

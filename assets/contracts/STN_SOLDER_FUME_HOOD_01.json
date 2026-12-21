@@ -1,0 +1,33 @@
+{
+  "asset_id": "STN_SOLDER_FUME_HOOD_01",
+  "group_id": 6,
+  "name": "Chụp hút hàn",
+  "display_name": "Chụp hút hàn",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.538,
+      0.5,
+      0.446
+    ],
+    "color": "#0ea5e9"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.15,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "workbench": true,
+    "hand_solder": true,
+    "stackable_on_surface": true,
+    "processor": {
+      "cycle_time_s": 5.0,
+      "output_stage": "TU_OK",
+      "requires_operator": true
+    }
+  },
+  "mesh_url": "./assets/glb/STN_SOLDER_FUME_HOOD_01.glb"
+}

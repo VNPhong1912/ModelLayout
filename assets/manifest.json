@@ -2640,6 +2640,41 @@
       }
     },
     {
+      "asset_id": "MCH_ATE_RACK_STATION_01",
+      "group_id": 6,
+      "name": "Trạm test ATE",
+      "display_name": "Trạm test ATE",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.35,
+          1.64,
+          0.85
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 0.7,
+        "back": 0.3,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [
+        "press_head",
+        "status_led"
+      ],
+      "traits": {
+        "test_machine": true,
+        "offline_default": true,
+        "processor": {
+          "cycle_time_s": 8.0,
+          "output_stage": "TEST_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_ATE_RACK_STATION_01.glb"
+    },
+    {
       "asset_id": "MCH_BUFFER_NG_01",
       "group_id": 6,
       "name": "Bộ đệm & Phân loại NG (Buffer)",
@@ -2772,6 +2807,41 @@
         "semi_auto": true
       },
       "name": "Buồng lão hóa nhiệt (Burn-in Chamber)"
+    },
+    {
+      "asset_id": "MCH_BURNIN_WALKIN_01",
+      "group_id": 6,
+      "name": "Buồng Burn-In",
+      "display_name": "Buồng Burn-In",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.6,
+          2.3,
+          2.268
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 1.4,
+        "back": 0.3,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [
+        "door_left",
+        "door_right"
+      ],
+      "traits": {
+        "burnin_walkin": true,
+        "offline_default": true,
+        "processor": {
+          "cycle_time_s": 12.0,
+          "output_stage": "BURNIN_OK",
+          "requires_operator": false
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_BURNIN_WALKIN_01.glb"
     },
     {
       "asset_id": "MCH_CASE_SEALER_01",
@@ -2924,6 +2994,118 @@
       "name": "Máy cân kiểm tra & Đẩy NG (Checkweigher)"
     },
     {
+      "asset_id": "MCH_CLAMSHELL_ICT_01",
+      "group_id": 6,
+      "name": "ICT vỏ sò",
+      "display_name": "ICT vỏ sò",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.52,
+          0.305,
+          0.475
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [
+        "lid_pivot",
+        "status_led"
+      ],
+      "traits": {
+        "test_machine": true,
+        "offline_default": true,
+        "stackable_on_surface": true,
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "TEST_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_CLAMSHELL_ICT_01.glb"
+    },
+    {
+      "asset_id": "MCH_CONFORMAL_COAT_01",
+      "group_id": 6,
+      "name": "Máy phủ keo",
+      "display_name": "Máy phủ keo",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.4,
+          1.78,
+          1.16
+        ],
+        "color": "#6366f1"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.35,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.7,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.7,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.7,
+              0.8,
+              0.0
+            ],
+            [
+              0.7,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "COAT_OK",
+          "requires_operator": false
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_CONFORMAL_COAT_01.glb"
+    },
+    {
       "asset_id": "MCH_CURING_OVEN_01",
       "group_id": 6,
       "name": "Lò sấy băng tải (Curing Oven)",
@@ -3012,6 +3194,34 @@
           }
         ]
       }
+    },
+    {
+      "asset_id": "MCH_DEPANEL_V_CUT_01",
+      "group_id": 6,
+      "name": "Máy cắt V-Cut",
+      "display_name": "Máy cắt V-Cut",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.58,
+          0.358,
+          0.42
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 0.3,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "workbench": true,
+        "stackable_on_surface": true,
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/MCH_DEPANEL_V_CUT_01.glb"
     },
     {
       "asset_id": "MCH_DISPENSER_01",
@@ -3399,6 +3609,33 @@
       }
     },
     {
+      "asset_id": "MCH_LABEL_PRINTER_01",
+      "group_id": 6,
+      "name": "Máy in tem",
+      "display_name": "Máy in tem",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.26,
+          0.28,
+          0.371
+        ],
+        "color": "#334155"
+      },
+      "clearance_m": {
+        "front": 0.2,
+        "back": 0.1,
+        "left": 0.08,
+        "right": 0.08
+      },
+      "movable_nodes": [],
+      "traits": {
+        "stackable_on_surface": true,
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/MCH_LABEL_PRINTER_01.glb"
+    },
+    {
       "asset_id": "MCH_LASER_MARK_01",
       "group_id": 6,
       "name": "Máy khắc Laser QR tự động",
@@ -3561,6 +3798,42 @@
           }
         ]
       }
+    },
+    {
+      "asset_id": "MCH_MANUAL_JIG_BENCH_01",
+      "group_id": 6,
+      "name": "Khuôn test ép",
+      "display_name": "Khuôn test ép",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.46,
+          0.57,
+          0.444
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [
+        "press_head",
+        "status_led"
+      ],
+      "traits": {
+        "test_machine": true,
+        "offline_default": true,
+        "stackable_on_surface": true,
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "TEST_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_MANUAL_JIG_BENCH_01.glb"
     },
     {
       "asset_id": "MCH_PALLETIZER_01",
@@ -3727,7 +4000,8 @@
             "capacity": 1,
             "trigger_level": 0
           }
-        ]
+        ],
+        "supports_smt_feeder_acc": true
       }
     },
     {
@@ -3867,6 +4141,42 @@
           }
         ]
       }
+    },
+    {
+      "asset_id": "MCH_RF_SHIELD_BOX_01",
+      "group_id": 6,
+      "name": "Hộp test RF",
+      "display_name": "Hộp test RF",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.514,
+          0.387,
+          0.439
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [
+        "lid_pivot",
+        "status_led"
+      ],
+      "traits": {
+        "test_machine": true,
+        "offline_default": true,
+        "stackable_on_surface": true,
+        "processor": {
+          "cycle_time_s": 6.0,
+          "output_stage": "TEST_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_RF_SHIELD_BOX_01.glb"
     },
     {
       "asset_id": "MCH_ROUTER_CUT_01",
@@ -4141,6 +4451,160 @@
       }
     },
     {
+      "asset_id": "MCH_SHRINK_TUNNEL_01",
+      "group_id": 6,
+      "name": "Lò co màng",
+      "display_name": "Lò co màng",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.59,
+          1.35,
+          0.847
+        ],
+        "color": "#1e3a5f"
+      },
+      "clearance_m": {
+        "front": 0.55,
+        "back": 0.35,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "is_tunnel_oven": true,
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.8,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.8,
+              0.8,
+              0.0
+            ],
+            [
+              0.8,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 35
+        },
+        "processor": {
+          "cycle_time_s": 4.0,
+          "output_stage": "SHRINK_OK",
+          "requires_operator": false
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_SHRINK_TUNNEL_01.glb"
+    },
+    {
+      "asset_id": "MCH_SPI_INLINE_01",
+      "group_id": 6,
+      "name": "Máy SPI 3D",
+      "display_name": "Máy SPI 3D",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.65,
+          1.16
+        ],
+        "color": "#0284c7"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.35,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "test_machine": true,
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              0.0
+            ],
+            [
+              0.6,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.5,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 4.0,
+          "output_stage": "SPI_OK",
+          "requires_operator": false
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_SPI_INLINE_01.glb"
+    },
+    {
       "asset_id": "MCH_STENCIL_PRINT_01",
       "group_id": 6,
       "name": "Máy in kem thiếc (Stencil Printer)",
@@ -4329,6 +4793,39 @@
         }
       },
       "display_name": "Máy Test tự động (AOI / ICT)"
+    },
+    {
+      "asset_id": "MCH_ULTRASONIC_WELD_01",
+      "group_id": 6,
+      "name": "Hàn siêu âm",
+      "display_name": "Hàn siêu âm",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.62,
+          1.54,
+          0.68
+        ],
+        "color": "#2563eb"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.25,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [
+        "press_head"
+      ],
+      "traits": {
+        "offline_default": true,
+        "processor": {
+          "cycle_time_s": 4.5,
+          "output_stage": "WELD_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/MCH_ULTRASONIC_WELD_01.glb"
     },
     {
       "asset_id": "MCH_UNLOADER_OUT_01",
@@ -4919,6 +5416,39 @@
       "name": "Bàn QC Kính hiển vi & Đèn lúp"
     },
     {
+      "asset_id": "STN_SOLDER_FUME_HOOD_01",
+      "group_id": 6,
+      "name": "Chụp hút hàn",
+      "display_name": "Chụp hút hàn",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.538,
+          0.5,
+          0.446
+        ],
+        "color": "#0ea5e9"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.15,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "workbench": true,
+        "hand_solder": true,
+        "stackable_on_surface": true,
+        "processor": {
+          "cycle_time_s": 5.0,
+          "output_stage": "TU_OK",
+          "requires_operator": true
+        }
+      },
+      "mesh_url": "./assets/glb/STN_SOLDER_FUME_HOOD_01.glb"
+    },
+    {
       "asset_id": "STN_SOLDER_HAND_01",
       "group_id": 6,
       "name": "Trạm hàn tay có hút khói",
@@ -5196,6 +5726,63 @@
         }
       },
       "name": "Kỹ sư QC / Line Leader (Áo trắng + Tablet)"
+    },
+    {
+      "asset_id": "STR_BURNIN_CART_01",
+      "group_id": 8,
+      "name": "Xe Burn-In",
+      "display_name": "Xe Burn-In",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.006,
+          1.649,
+          0.65
+        ],
+        "color": "#64748b"
+      },
+      "clearance_m": {
+        "front": 0.3,
+        "back": 0.3,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "container": {
+          "capacity": 24,
+          "kind": "cart"
+        },
+        "underride_liftable": true,
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/STR_BURNIN_CART_01.glb"
+    },
+    {
+      "asset_id": "STR_CHEM_FRIDGE_01",
+      "group_id": 8,
+      "name": "Tủ hóa chất & kem",
+      "display_name": "Tủ hóa chất & kem",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.9,
+          1.62,
+          0.544
+        ],
+        "color": "#eab308"
+      },
+      "clearance_m": {
+        "front": 0.65,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "storage": true
+      },
+      "mesh_url": "./assets/glb/STR_CHEM_FRIDGE_01.glb"
     },
     {
       "asset_id": "STR_DRY_CABINET_01",
@@ -5607,6 +6194,32 @@
       "name": "Kệ trung tải 4 tầng đựng linh kiện"
     },
     {
+      "asset_id": "STR_SMD_REEL_RACK_01",
+      "group_id": 8,
+      "name": "Kệ cuộn SMD",
+      "display_name": "Kệ cuộn SMD",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.85,
+          0.5
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 0.6,
+        "back": 0.2,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "storage": true
+      },
+      "mesh_url": "./assets/glb/STR_SMD_REEL_RACK_01.glb"
+    },
+    {
       "asset_id": "STR_TOOL_CABINET_01",
       "group_id": 8,
       "display_name": "Tủ dụng cụ cơ khí 7 ngăn có khóa",
@@ -5890,6 +6503,32 @@
       "name": "Trạm phân loại rác 5S (3 ngăn)"
     },
     {
+      "asset_id": "LGC_TRASH_OP_01",
+      "group_id": 9,
+      "name": "Thùng rác OP",
+      "display_name": "Thùng rác OP",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.32,
+          0.414,
+          0.3
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.08,
+        "left": 0.08,
+        "right": 0.08
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/LGC_TRASH_OP_01.glb"
+    },
+    {
       "asset_id": "LGC_WAYPOINT_PIN_01",
       "group_id": 9,
       "name": "Ghim định vị điểm đến (Phạm vi bán kính m)",
@@ -6098,6 +6737,240 @@
       "movable_nodes": [],
       "traits": {},
       "name": "Phòng kính điều hành xưởng (Shopfloor Office)"
+    },
+    {
+      "asset_id": "FAC_OFFICE_CLUSTER_01",
+      "group_id": 10,
+      "name": "Cụm bàn văn phòng đôi",
+      "display_name": "Cụm bàn văn phòng đôi",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.4,
+          1.15,
+          1.721
+        ],
+        "color": "#e2e8f0"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "workbench": true,
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              0.0,
+              0.75,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "FAC_OFFICE_PC_01",
+              "FAC_OFFICE_DUAL_PC_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_CLUSTER_01.glb"
+    },
+    {
+      "asset_id": "FAC_OFFICE_DESK_01",
+      "group_id": 10,
+      "name": "Bàn làm việc đơn",
+      "display_name": "Bàn làm việc đơn",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.4,
+          0.915,
+          0.931
+        ],
+        "color": "#c7ab87"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.05,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "workbench": true,
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              0.0,
+              0.75,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "FAC_OFFICE_PC_01",
+              "FAC_OFFICE_DUAL_PC_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_DESK_01.glb"
+    },
+    {
+      "asset_id": "FAC_OFFICE_DUAL_PC_01",
+      "group_id": 10,
+      "name": "Bộ 2 màn hình & Laptop",
+      "display_name": "Bộ 2 màn hình & Laptop",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.094,
+          0.4,
+          0.45
+        ],
+        "color": "#475569"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.0,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "stackable": true,
+        "stackable_on_surface": true,
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_DUAL_PC_01.glb"
+    },
+    {
+      "asset_id": "FAC_OFFICE_MANAGER_DESK_01",
+      "group_id": 10,
+      "name": "Bàn quản lý chữ L",
+      "display_name": "Bàn quản lý chữ L",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          1.183,
+          1.54
+        ],
+        "color": "#c2a37d"
+      },
+      "clearance_m": {
+        "front": 0.5,
+        "back": 0.1,
+        "left": 0.1,
+        "right": 0.1
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "workbench": true,
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              -0.1,
+              0.75,
+              0.36
+            ],
+            "accepts_asset_ids": [
+              "FAC_OFFICE_PC_01",
+              "FAC_OFFICE_DUAL_PC_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_MANAGER_DESK_01.glb"
+    },
+    {
+      "asset_id": "FAC_OFFICE_MEETING_01",
+      "group_id": 10,
+      "name": "Bàn họp 6 người",
+      "display_name": "Bàn họp 6 người",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.38,
+          0.915,
+          1.801
+        ],
+        "color": "#c4a884"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.45,
+        "left": 0.3,
+        "right": 0.3
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "workbench": true,
+        "slots": [
+          {
+            "id": "center_slot",
+            "pos_m": [
+              0.0,
+              0.75,
+              0.0
+            ],
+            "accepts_asset_ids": [
+              "FAC_OFFICE_PC_01",
+              "FAC_OFFICE_DUAL_PC_01"
+            ],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ]
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_MEETING_01.glb"
+    },
+    {
+      "asset_id": "FAC_OFFICE_PC_01",
+      "group_id": 10,
+      "name": "Bộ máy tính để bàn (PC)",
+      "display_name": "Bộ máy tính để bàn (PC)",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.752,
+          0.435,
+          0.46
+        ],
+        "color": "#334155"
+      },
+      "clearance_m": {
+        "front": 0.0,
+        "back": 0.0,
+        "left": 0.0,
+        "right": 0.0
+      },
+      "movable_nodes": [],
+      "traits": {
+        "office": true,
+        "stackable": true,
+        "stackable_on_surface": true,
+        "grabbable": true
+      },
+      "mesh_url": "./assets/glb/FAC_OFFICE_PC_01.glb"
     }
   ]
 }

@@ -1,0 +1,33 @@
+{
+  "asset_id": "MCH_ULTRASONIC_WELD_01",
+  "group_id": 6,
+  "name": "Hàn siêu âm",
+  "display_name": "Hàn siêu âm",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.62,
+      1.54,
+      0.68
+    ],
+    "color": "#2563eb"
+  },
+  "clearance_m": {
+    "front": 0.6,
+    "back": 0.25,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [
+    "press_head"
+  ],
+  "traits": {
+    "offline_default": true,
+    "processor": {
+      "cycle_time_s": 4.5,
+      "output_stage": "WELD_OK",
+      "requires_operator": true
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_ULTRASONIC_WELD_01.glb"
+}

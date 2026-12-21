@@ -1,0 +1,29 @@
+{
+  "asset_id": "FAC_OFFICE_DUAL_PC_01",
+  "group_id": 10,
+  "name": "Bộ 2 màn hình & Laptop",
+  "display_name": "Bộ 2 màn hình & Laptop",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.094,
+      0.4,
+      0.45
+    ],
+    "color": "#475569"
+  },
+  "clearance_m": {
+    "front": 0.0,
+    "back": 0.0,
+    "left": 0.0,
+    "right": 0.0
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "stackable": true,
+    "stackable_on_surface": true,
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_DUAL_PC_01.glb"
+}

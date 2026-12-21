@@ -1,0 +1,31 @@
+{
+  "asset_id": "STR_BURNIN_CART_01",
+  "group_id": 8,
+  "name": "Xe Burn-In",
+  "display_name": "Xe Burn-In",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.006,
+      1.649,
+      0.65
+    ],
+    "color": "#64748b"
+  },
+  "clearance_m": {
+    "front": 0.3,
+    "back": 0.3,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "container": {
+      "capacity": 24,
+      "kind": "cart"
+    },
+    "underride_liftable": true,
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/STR_BURNIN_CART_01.glb"
+}

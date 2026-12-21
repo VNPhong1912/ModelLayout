@@ -1,0 +1,77 @@
+{
+  "asset_id": "MCH_SPI_INLINE_01",
+  "group_id": 6,
+  "name": "Máy SPI 3D",
+  "display_name": "Máy SPI 3D",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.2,
+      1.65,
+      1.16
+    ],
+    "color": "#0284c7"
+  },
+  "clearance_m": {
+    "front": 0.6,
+    "back": 0.35,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "test_machine": true,
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.6,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.6,
+          0.8,
+          0.0
+        ],
+        [
+          0.6,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.5,
+      "pitch_cm": 30
+    },
+    "processor": {
+      "cycle_time_s": 4.0,
+      "output_stage": "SPI_OK",
+      "requires_operator": false
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_SPI_INLINE_01.glb"
+}

@@ -31,6 +31,59 @@ function invalidProject(msg) {
 }
 
 /**
+ * Nhận diện nhanh loại tệp JSON khi kéo-thả hoặc mở tệp (không ném ngoại lệ):
+ * - `'moi_bridge'`: tệp cầu nối công đoạn MOI (`schema === 'moi_line_bridge_v1'`)
+ * - `'layout_feedback'`: tệp phản hồi mô phỏng 3D -> MOI (`schema === 'layout_to_moi_v1'`)
+ * - `'moi_machine_lib'`: tệp thư viện máy Inline (`schema === 'fc_moi_machine_lib_v1'`)
+ * - `'factory_project'`: dự án mặt bằng 3D `.factory.json` (`Array.isArray(parts)`)
+ * - `'unknown_json'` | `'invalid'`
+ */
+export function detectDroppedJsonKind(rawTextOrObj) {
+  const defaultErr = tr('proj_invalid_json', 'Tệp JSON dự án không hợp lệ hoặc bị hỏng cấu trúc');
+  let parsed = rawTextOrObj;
+
+  if (typeof rawTextOrObj === 'string') {
+    const cleaned = rawTextOrObj.replace(/^\uFEFF/, '').trim();
+    if (!cleaned) {
+      return { kind: 'invalid', schema: null, data: null, error: defaultErr };
+    }
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (_) {
+      return { kind: 'invalid', schema: null, data: null, error: defaultErr };
+    }
+  }
+
+  if (!isPlainObject(parsed)) {
+    return { kind: 'invalid', schema: null, data: null, error: defaultErr };
+  }
+
+  if (parsed.schema === 'moi_line_bridge_v1' && Array.isArray(parsed.stations)) {
+    return { kind: 'moi_bridge', schema: 'moi_line_bridge_v1', data: parsed, error: null };
+  }
+  if (parsed.schema === 'layout_to_moi_v1' && Array.isArray(parsed.stations)) {
+    return { kind: 'layout_feedback', schema: 'layout_to_moi_v1', data: parsed, error: null };
+  }
+  if (parsed.schema === 'fc_moi_machine_lib_v1' && Array.isArray(parsed.entries)) {
+    return { kind: 'moi_machine_lib', schema: 'fc_moi_machine_lib_v1', data: parsed, error: null };
+  }
+  if (Array.isArray(parsed.parts)) {
+    return {
+      kind: 'factory_project',
+      schema: typeof parsed.schema === 'string' ? parsed.schema : 'factory_project',
+      data: parsed,
+      error: null
+    };
+  }
+  return {
+    kind: 'unknown_json',
+    schema: typeof parsed.schema === 'string' ? parsed.schema : null,
+    data: parsed,
+    error: null
+  };
+}
+
+/**
  * Phân tích và kiểm tra hợp lệ tệp/đối tượng dự án `.factory.json` an toàn (không ném ngoại lệ).
  * Trả về `{ ok: true, project, error: null }` hoặc `{ ok: false, project: null, error }`.
  */
@@ -52,6 +105,20 @@ export function parseAndValidateProjectJson(rawTextOrObj) {
 
   if (!isPlainObject(parsed)) {
     return invalidProject(defaultErr);
+  }
+
+  if (parsed.schema === 'moi_line_bridge_v1' && Array.isArray(parsed.stations)) {
+    return {
+      ok: false,
+      project: null,
+      isMoiBridge: true,
+      kind: 'moi_bridge',
+      moiPayload: parsed,
+      error: tr(
+        'moi_bridge_json_detected',
+        'Tệp cầu nối dữ liệu MOI (.moilink.json) — mở bằng trình Đồng bộ MOI → 3D'
+      )
+    };
   }
 
   if (
@@ -160,9 +227,66 @@ export function parseAndValidateProjectJson(rawTextOrObj) {
       }))
     : [{ id: 'lv-1', name: 'Tầng 1', elevation: 0, height: 3600, visible: true }];
 
+  const finNum = (v, fb) => (Number.isFinite(Number(v)) ? Number(v) : fb);
+  const validLvIds = new Set(levels.map(l => l.id));
+  const defaultLvId = levels[0]?.id || 'lv-1';
+
   const zones = Array.isArray(parsed.zones)
-    ? parsed.zones
+    ? parsed.zones.map((z, idx) => ({
+        ...z,
+        id: String(z.id || `zone-${idx + 1}`),
+        name: String(z.name ?? `Khu ${idx + 1}`)
+      }))
     : [{ id: 'zone-a', name: 'Xưởng Chính A', x: 0, y: 0, w: meta.width, d: meta.depth, color: '#0ea5e9', visible: true }];
+
+  const seenPartIds = new Set();
+  const sanitizedParts = parsed.parts.map((p, idx) => {
+    let pid = String(p.id || '').trim();
+    if (!pid || seenPartIds.has(pid)) {
+      pid = `part-imp-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+    seenPartIds.add(pid);
+    const lvId = p.levelId && validLvIds.has(p.levelId) ? p.levelId : defaultLvId;
+    return {
+      ...p,
+      id: pid,
+      levelId: lvId,
+      x: finNum(p.x, 0),
+      y: finNum(p.y, 0),
+      z: Math.max(0, finNum(p.z, 0)),
+      l: Math.max(50, finNum(p.l, 1000)),
+      w: Math.max(50, finNum(p.w, 600)),
+      h: Math.max(20, finNum(p.h, 800)),
+      rotDeg: finNum(p.rotDeg, 0)
+    };
+  });
+
+  const sanitizedMarkings = Array.isArray(parsed.floorMarkings)
+    ? parsed.floorMarkings
+        .filter(fm => isPlainObject(fm))
+        .map(fm => ({
+          ...fm,
+          levelId: fm.levelId && validLvIds.has(fm.levelId) ? fm.levelId : defaultLvId,
+          x: finNum(fm.x, 0),
+          y: finNum(fm.y, 0),
+          w: Math.max(200, finNum(fm.w, 2000)),
+          d: Math.max(200, finNum(fm.d, 2000))
+        }))
+    : [];
+
+  const sanitizedSlabs = Array.isArray(parsed.slabs)
+    ? parsed.slabs
+        .filter(s => isPlainObject(s))
+        .map(s => ({
+          ...s,
+          levelId: s.levelId && validLvIds.has(s.levelId) ? s.levelId : defaultLvId,
+          x: finNum(s.x, 0),
+          y: finNum(s.y, 0),
+          w: Math.max(500, finNum(s.w, 4000)),
+          d: Math.max(500, finNum(s.d, 4000)),
+          ...(s.z !== undefined ? { z: finNum(s.z, 0) } : {})
+        }))
+    : null;
 
   const normalized = {
     ...parsed,
@@ -171,16 +295,16 @@ export function parseAndValidateProjectJson(rawTextOrObj) {
     levels,
     zones,
     lines: Array.isArray(parsed.lines) ? parsed.lines : [],
-    parts: parsed.parts,
+    parts: sanitizedParts,
     paths: Array.isArray(parsed.paths) ? parsed.paths : [],
-    floorMarkings: Array.isArray(parsed.floorMarkings) ? parsed.floorMarkings : [],
+    floorMarkings: sanitizedMarkings,
     floorTiles: Array.isArray(parsed.floorTiles) ? parsed.floorTiles : [],
     assemblies: Array.isArray(parsed.assemblies) ? parsed.assemblies : [],
     customCatalog: Array.isArray(parsed.customCatalog) ? parsed.customCatalog : [],
     bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : []
   };
 
-  if (Array.isArray(parsed.slabs)) normalized.slabs = parsed.slabs;
+  if (sanitizedSlabs) normalized.slabs = sanitizedSlabs;
   if (routing !== undefined) normalized.routing = routing;
   if (lineRoutings !== undefined) normalized.lineRoutings = lineRoutings;
   if (vehicleRouting !== undefined) normalized.vehicleRouting = vehicleRouting;

@@ -220,48 +220,66 @@
     <div id="viewCubeWidget" class="view-cube-widget"></div>
     <div id="fpsReticle" class="fps-reticle hidden" aria-hidden="true"></div>
 
-    <!-- CHẾ ĐỘ TRÌNH CHIẾU: BẢNG DASHBOARD KPI CAO CẤP (C.T · UPH · YIELD), XEM CHỈ-ĐỌC & PLAYLIST CHUYỂN CHUYỀN -->
+    <!-- CHẾ ĐỘ TRÌNH CHIẾU: THẺ KPI TỐI GIẢN ƯU TIÊN ICON (CẤP XƯỞNG & TỪNG CHUYỀN 2 DÒNG) -->
     <aside id="presentLineCard" class="present-line-card glass-surface hidden">
-      <div class="plc-top-bar">
-        <span class="plc-status-pill" id="plcStatusPill">
-          <i class="plc-dot"></i>
-          <em id="lblPresStatus" data-i18n="pres_standby">SẴN SÀNG</em>
-        </span>
-        <span class="plc-clock-pill"><i data-ico="clock" class="ico xs"></i> <span id="plcTime">0.0s</span></span>
+      <div class="plc-head">
+        <strong id="lblPresLineName" class="plc-name">SMT</strong>
+        <span id="lblPresModelName" class="plc-model hidden"></span>
       </div>
 
-      <div class="plc-title-row">
-        <span id="lblPresTrackIdx" class="plc-idx">1 / 1</span>
-        <strong id="lblPresLineName" class="plc-name">Toàn xưởng</strong>
-      </div>
-
-      <div class="plc-hero-grid">
-        <div class="plc-hero-tile ct">
-          <span class="plc-hero-lbl" data-i18n="pres_ct">C.T (Chu kỳ)</span>
-          <div class="plc-hero-val"><b id="plcCtVal">—</b><small>s</small></div>
-          <span class="plc-hero-sub" id="plcCtSub">—</span>
+      <div id="plcWorkshopBody" class="plc-ws-grid">
+        <div class="plc-ws-tile">
+          <span class="plc-tile-lbl"><i data-ico="layers" class="ico xs"></i> <span data-i18n="pres_lines_count">Số chuyền</span></span>
+          <b id="plcWsLines">0</b>
         </div>
-        <div class="plc-hero-tile uph">
-          <span class="plc-hero-lbl" data-i18n="pres_uph">UPH (SP/giờ)</span>
-          <div class="plc-hero-val"><b id="plcUphVal">0</b><small>/h</small></div>
-          <span class="plc-hero-sub" id="plcUphSub">—</span>
+        <div class="plc-ws-tile">
+          <span class="plc-tile-lbl"><i data-ico="user" class="ico xs"></i> <span data-i18n="pres_headcount">Nhân lực</span></span>
+          <b id="plcWsOps">0</b>
         </div>
       </div>
 
-      <div class="plc-telemetry">
-        <div><small data-i18n="pres_conveyors">Băng tải</small><b id="plcConvM">0.0 m</b></div>
-        <div><small data-i18n="operators">Nhân sự</small><b id="plcOps">0</b></div>
-        <div><small>Input</small><b id="plcInput">0</b></div>
-        <div class="ok"><small>Output</small><b id="plcOutput">0</b></div>
-      </div>
-
-      <div class="plc-yield-wrap">
-        <div class="plc-yield-meta">
-          <span><em data-i18n="pres_yield">Tỉ lệ đạt</em>: <strong id="plcYieldPct">100%</strong></span>
-          <span class="plc-ng-tag">NG: <b id="plcNg">0</b></span>
+      <div id="plcLineBody" class="plc-line-body hidden">
+        <div class="plc-kpi-grid">
+          <div class="plc-kpi-tile ct">
+            <span class="plc-tile-lbl"><i data-ico="clock" class="ico xs"></i> C.T</span>
+            <div class="plc-tile-val"><b id="plcCtVal">—</b><small>s</small></div>
+          </div>
+          <div class="plc-kpi-tile uph">
+            <span class="plc-tile-lbl"><i data-ico="bolt" class="ico xs"></i> UPH</span>
+            <div class="plc-tile-val"><b id="plcUphVal">0</b><small>/h</small></div>
+          </div>
+          <div class="plc-kpi-tile len">
+            <span class="plc-tile-lbl"><i data-ico="ruler" class="ico xs"></i> <span data-i18n="pres_line_len">Độ dài</span></span>
+            <div class="plc-tile-val"><b id="plcLineLenM">0.0</b><small>m</small></div>
+          </div>
+          <div class="plc-kpi-tile ops">
+            <span class="plc-tile-lbl"><i data-ico="user" class="ico xs"></i> <span data-i18n="pres_headcount">Nhân lực</span></span>
+            <div class="plc-tile-val"><b id="plcOps">0</b></div>
+          </div>
         </div>
-        <div class="plc-yield-track">
-          <div class="plc-yield-fill" id="plcYieldBar" style="width: 100%"></div>
+
+        <div class="plc-balance-wrap">
+          <div class="plc-balance-top">
+            <span><i data-ico="balance" class="ico xs"></i> <em data-i18n="pres_balance_rate">Balance Rate</em></span>
+            <strong id="plcBalancePct">0%</strong>
+          </div>
+          <div class="plc-balance-track">
+            <div class="plc-balance-fill" id="plcBalanceBar" style="transform: scaleX(0)"></div>
+          </div>
+        </div>
+
+        <div class="plc-spark-wrap" id="plcSparkWrap">
+          <svg id="plcSparkSvg" class="plc-spark-svg" viewBox="0 0 220 28" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="plcSparkFillGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#10b981" stop-opacity="0.30"/>
+                <stop offset="100%" stop-color="#10b981" stop-opacity="0.02"/>
+              </linearGradient>
+            </defs>
+            <path id="plcSparkArea" d="" fill="url(#plcSparkFillGrad)"/>
+            <path id="plcSparkLine" d="" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle id="plcSparkDot" cx="0" cy="0" r="3" fill="#10b981" stroke="#ffffff" stroke-width="1.4" opacity="0"/>
+          </svg>
         </div>
       </div>
     </aside>
@@ -824,11 +842,17 @@
           <span>m</span>
         </div>
         <div class="ae-row">
+          <span class="ae-lbl" data-i18n="slab_elev">Cao độ</span>
+          <input type="number" id="inpEditSlabZM" value="0" min="0" max="12" step="0.1" style="width:68px;" />
+          <span>m</span>
+        </div>
+        <div class="ae-row">
           <input type="text" id="inpEditSlabText" maxlength="40" data-i18n-placeholder="floor_text_ph" placeholder="Chữ sơn trên sàn…" />
           <button type="button" id="btnRotEditSlabText" class="btool-sub" data-i18n-title="rotate_text" title="Xoay chữ +90°"><i data-ico="rotate"></i></button>
         </div>
         <div class="ae-actions">
-          <button type="button" id="btnMergeEditSlab" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="merge">Gộp liền</span></button>
+          <button type="button" id="btnMergeEditSlab" class="btool-sub"><i data-ico="plus"></i> <span data-i18n="union_slab">Cộng khối</span></button>
+          <button type="button" id="btnSubtractEditSlab" class="btool-sub"><i data-ico="minus"></i> <span data-i18n="subtract_slab">Trừ khối</span></button>
           <button type="button" id="btnUnmergeEditSlab" class="btool-sub hidden"><i data-ico="x"></i> <span data-i18n="unmerge_slab">Tách gộp</span></button>
           <button type="button" id="btnDeleteEditSlab" class="btool-del"><i data-ico="trash"></i> <span data-i18n="delete">Xóa</span></button>
         </div>

@@ -1673,3 +1673,213 @@ export class FlowchartRoutingEditor {
     this._applyTransform();
   }
 }
+
+/**
+ * Sinh đồ thị lưu trình OP chuẩn `factory.lineRoutings[lineKey]` từ danh sách `stations` của cầu nối MOI:
+ * - Bỏ qua các nút máy Inline tự động (`kind === 'MACHINE'`), ngoại trừ trạm `UNJIG` có OP tháo khuôn
+ *   hoặc trạm `JIGLOAD` giữa chuyền khi `opts?.jigLoadHasOp === true`.
+ * - Các trạm `T` / `TEST` tự động sinh nút `decision` (hình thoi) với nhánh `OK` đi tiếp và nhánh `NG` rẽ xuống đầu ra `NG`.
+ */
+export function buildRoutingFromMoiStations(stations = [], lineKey = '', opts = {}) {
+  const rawList = Array.isArray(stations)
+    ? stations
+    : Array.isArray(stations?.stations)
+      ? stations.stations
+      : [];
+
+  const rawLk = String(lineKey || '').trim();
+  const effLk = rawLk ? normalizeLabelKey(rawLk) : DEFAULT_LINE_KEY;
+  const baseLk = effLk.includes('::') ? effLk.slice(0, effLk.indexOf('::')) : effLk;
+  const initLbl = String(opts?.initialLabel || 'A0').trim() || 'A0';
+
+  const stepItems = [];
+  const seenCodes = new Set();
+
+  for (let i = 0; i < rawList.length; i++) {
+    const st = rawList[i];
+    if (!st || typeof st !== 'object') continue;
+
+    const isMachine = st.kind === 'MACHINE' || Boolean(st.machineAssetId && st.kind !== 'OP');
+    const rawCode = String(st.stationCode || st.defaultCode || '').trim();
+    const normCode = normalizeLabelKey(rawCode);
+    const defCode = normalizeLabelKey(st.defaultCode || '');
+    const aid = String(st.machineAssetId || '').trim().toUpperCase();
+    const isJigLoad = Boolean(
+      st.isVirtualJigLoad ||
+        aid === 'VIRTUAL_JIGLOAD_STATION' ||
+        defCode === 'JIGLOAD' ||
+        normCode === 'JIGLOAD'
+    );
+    const isUnjig = Boolean(
+      st.isVirtualUnjig ||
+        aid === 'VIRTUAL_UNJIG_STATION' ||
+        defCode === 'UNJIG' ||
+        normCode === 'UNJIG'
+    );
+
+    if (isMachine) {
+      if (isJigLoad) {
+        if (opts?.jigLoadHasOp !== true) continue;
+      } else if (isUnjig) {
+        const unjigHasOp =
+          opts?.unjigHasOp !== undefined ? Boolean(opts.unjigHasOp) : st.hasDefaultOp !== false;
+        if (!unjigHasOp) continue;
+      } else {
+        continue;
+      }
+    }
+
+    const code = rawCode || (isUnjig ? 'UNJIG' : isJigLoad ? 'JIGLOAD' : `ST${i + 1}`);
+    const key = normalizeLabelKey(code);
+    if (!key || key === 'IN' || key === 'OUT' || key === 'NG' || seenCodes.has(key)) continue;
+    seenCodes.add(key);
+
+    const fam = String(st.family || '').trim().toUpperCase();
+    const isTest =
+      !isUnjig &&
+      !isJigLoad &&
+      (fam === 'TEST' ||
+        /^(T|FT|FCT|ICT|TST|TEST|ATE|HIPOT|BURN|AGING|RF)\d*$/i.test(code) ||
+        Boolean(st.isTest));
+
+    const rawPass = Number(st.passRatePct ?? opts?.defaultPassRatePct ?? 100);
+    const passRatePct = Number.isFinite(rawPass) ? Math.max(0, Math.min(100, rawPass)) : 100;
+
+    stepItems.push({
+      code,
+      key,
+      isTest,
+      passRatePct
+    });
+  }
+
+  const midY = 140;
+  const nodes = [
+    {
+      id: 'fn-in',
+      type: 'input',
+      lineKey: effLk,
+      x: 36,
+      y: midY,
+      opLabels: 'IN',
+      outputLabel: initLbl,
+      ngOutputLabel: '',
+      passRatePct: 100,
+      shape: 'pill',
+      color: '#06b6d4'
+    }
+  ];
+  const edges = [];
+  const decisionIds = [];
+  const usedNodeIds = new Set(['fn-in', 'fn-ok', 'fn-ng']);
+
+  let prevId = 'fn-in';
+  let col = 1;
+  let edgeSeq = 1;
+
+  for (let idx = 0; idx < stepItems.length; idx++) {
+    const item = stepItems[idx];
+    const isLast = idx === stepItems.length - 1;
+    const slug = item.key.toLowerCase().replace(/[^a-z0-9_-]/g, '') || `s${idx + 1}`;
+    let id = `fn-${slug}`;
+    if (usedNodeIds.has(id)) id = `fn-${slug}-${idx + 1}`;
+    usedNodeIds.add(id);
+
+    const outLabel = item.isTest ? (isLast ? 'OK' : item.code) : item.code;
+    const paletteColor = SWATCHES[(idx % (SWATCHES.length - 2)) + 1] || '#22c55e';
+
+    nodes.push({
+      id,
+      type: item.isTest ? 'decision' : 'process',
+      lineKey: effLk,
+      x: 36 + col * 190,
+      y: item.isTest ? midY - 14 : midY,
+      opLabels: item.code,
+      outputLabel: outLabel,
+      ngOutputLabel: item.isTest ? 'NG' : '',
+      passRatePct: item.isTest ? item.passRatePct : 100,
+      shape: item.isTest ? 'diamond' : 'rect',
+      color: item.isTest ? '#f59e0b' : paletteColor
+    });
+
+    edges.push({
+      id: `fe-${edgeSeq++}`,
+      from: prevId,
+      fromPort: 'right',
+      to: id,
+      toPort: 'left',
+      branch: 'ok'
+    });
+
+    if (item.isTest) decisionIds.push(id);
+    prevId = id;
+    col += 1;
+  }
+
+  const outX = 36 + col * 190;
+  const lastOutLabel = stepItems.length
+    ? String(nodes[nodes.length - 1]?.outputLabel || 'OK').trim() || 'OK'
+    : initLbl;
+
+  nodes.push({
+    id: 'fn-ok',
+    type: 'output',
+    lineKey: effLk,
+    x: outX,
+    y: decisionIds.length ? Math.max(70, midY - 45) : midY,
+    opLabels: 'OUT',
+    outputLabel: lastOutLabel,
+    ngOutputLabel: '',
+    passRatePct: 100,
+    shape: 'pill',
+    color: '#10b981'
+  });
+
+  edges.push({
+    id: 'fe-out',
+    from: prevId,
+    fromPort: 'right',
+    to: 'fn-ok',
+    toPort: 'left',
+    branch: 'ok'
+  });
+
+  if (decisionIds.length > 0) {
+    nodes.push({
+      id: 'fn-ng',
+      type: 'output',
+      lineKey: effLk,
+      x: outX,
+      y: 265,
+      opLabels: 'NG',
+      outputLabel: 'NG',
+      ngOutputLabel: '',
+      passRatePct: 100,
+      shape: 'pill',
+      color: '#f43f5e'
+    });
+
+    for (let i = 0; i < decisionIds.length; i++) {
+      edges.push({
+        id: `fe-ng-${i + 1}`,
+        from: decisionIds[i],
+        fromPort: 'bottom',
+        to: 'fn-ng',
+        toPort: 'left',
+        branch: 'ng'
+      });
+    }
+  }
+
+  return ensureRoutingGraph({
+    initialLabel: initLbl,
+    autoSync: opts?.autoSync === true,
+    lineKey: effLk,
+    baseLineKey: baseLk,
+    lineCode: rawLk || (effLk === DEFAULT_LINE_KEY ? '' : effLk),
+    streamCode: '',
+    streamLabel: rawLk && effLk !== DEFAULT_LINE_KEY ? `Chuyền ${rawLk}` : '',
+    nodes,
+    edges
+  });
+}

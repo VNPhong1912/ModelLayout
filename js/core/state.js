@@ -24,10 +24,21 @@ import {
   isElevatorPart,
   isMultiPurposeOpPart
 } from './assetContract.js';
-import { getPartSupportSurfaces, worldToPartLocal2D } from './snap.js';
+import {
+  getPartSupportSurfaces,
+  worldToPartLocal2D,
+  partLocalToWorld2D,
+  isStairPart,
+  isTrashChutePart,
+  getStairGeometryMetrics,
+  getSlabPolys,
+  booleanOpSlabPolys,
+  slabPolysOverlapOrTouch,
+  transformSlabPolys
+} from './snap.js';
 import { isPalletLikePart, buildVehicleRoutingFromScene, ensureVehicleRoutingGraph } from '../sim/vehicleFlow.js';
 import { buildCrowdRoutingFromScene, ensureCrowdRoutingGraph } from '../sim/crowdFlow.js';
-import { saveProjectDraftIdb, loadProjectDraftIdb } from '../io/idbAssetStore.js';
+import { saveProjectDraftIdb, loadProjectDraftIdb, isIdbDurable } from '../io/idbAssetStore.js';
 
 const STORAGE_KEY = 'web_factory_cad_project_v1';
 const isOpPart = (p) => isOpPartContract(p);
@@ -258,9 +269,14 @@ export class FactoryStore {
 
   async restoreAutosaveFromIdb() {
     try {
+      if (this.ephemeralShareSession) return false;
+      const epBefore = this._partsEpoch || 0;
       const rawLs = typeof localStorage !== 'undefined' ? (localStorage.getItem(STORAGE_KEY) || '') : '';
       const isIdbStub = rawLs.includes('"__idbOnly":true');
       const draft = await loadProjectDraftIdb('autosave');
+      if (this.ephemeralShareSession || (this._partsEpoch || 0) !== epBefore) {
+        return false;
+      }
       if (!draft || !Array.isArray(draft.parts) || !Array.isArray(draft.zones)) {
         if (isIdbStub) {
           try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* ignore */ }
@@ -327,6 +343,9 @@ export class FactoryStore {
   }
 
   emit(topic = 'change') {
+    if (topic === 'geometry' || topic === 'change' || topic === 'visibility') {
+      this._wsCacheDirty = true;
+    }
     if (topic === 'geometry') {
       this._partsEpoch = (this._partsEpoch || 0) + 1;
       this._reconcileTransientSpatialState();
@@ -340,15 +359,22 @@ export class FactoryStore {
   _scheduleAutoSave() {
     clearTimeout(this._saveTimer);
     if (this.ephemeralShareSession || this._suppressNextAutoSave) return;
-    this._saveTimer = setTimeout(() => {
+    this._saveTimer = setTimeout(async () => {
       if (this.ephemeralShareSession) return;
+      let idbSavedDurable = false;
       try {
         this.factory.meta = this.factory.meta || {};
         this.factory.meta.updatedAt = Date.now();
-        saveProjectDraftIdb('autosave', this.factory).catch(() => {});
-      } catch (_) {}
+        const res = await saveProjectDraftIdb('autosave', this.factory);
+        idbSavedDurable = Boolean(res?.ok && res?.durable && isIdbDurable());
+      } catch (_) {
+        idbSavedDurable = false;
+      }
+      // Kiểm tra lại sau await (Contract #6: không bao giờ ghi đè localStorage khi phiên chia sẻ vừa mở)
+      if (this.ephemeralShareSession) return;
       if (typeof localStorage === 'undefined') return;
       const writeIdbPointerStub = () => {
+        if (!idbSavedDurable) return;
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify({
             __idbOnly: true,
@@ -359,15 +385,28 @@ export class FactoryStore {
           }));
         } catch (___) {}
       };
-      // Dự án siêu lớn (> 3.200 đối tượng) vượt ngưỡng 5MB localStorage: ghi thẳng con trỏ nhẹ sang IndexedDB để tránh đóng băng luồng chính và ngăn nạp lại bản cũ < 5MB!
+      // Dự án siêu lớn (> 3.200 đối tượng) vượt ngưỡng 5MB localStorage: CHỈ ghi con trỏ sang IndexedDB khi bản lưu IDB thực sự bền vững!
       if ((this.factory?.parts?.length || 0) > 3200) {
-        writeIdbPointerStub();
-        return;
+        if (idbSavedDurable) {
+          writeIdbPointerStub();
+          return;
+        }
       }
       try {
         const serialized = JSON.stringify(this.factory);
         if (serialized.length > 3800000) {
-          writeIdbPointerStub();
+          if (idbSavedDurable) {
+            writeIdbPointerStub();
+            return;
+          }
+          const slim = {
+            ...this.factory,
+            floorTiles: (this.factory.floorTiles || []).map(ft => ({ ...ft, dataUrl: '' }))
+          };
+          const slimStr = JSON.stringify(slim);
+          if (slimStr.length <= 3800000) {
+            localStorage.setItem(STORAGE_KEY, slimStr);
+          }
           return;
         }
         localStorage.setItem(STORAGE_KEY, serialized);
@@ -524,8 +563,15 @@ export class FactoryStore {
   }
 
   snapshot() {
-    this.undoStack.push(this._packHistoryState());
+    const packed = this._packHistoryState();
+    this.undoStack.push(packed);
     if (this.undoStack.length > 35) this.undoStack.shift();
+    // Giới hạn tổng bộ nhớ Undo (<= 64 MB ký tự) để tránh phình RAM trên nhà máy siêu lớn, luôn giữ ít nhất 2 bước
+    let totalChars = 0;
+    for (let i = 0; i < this.undoStack.length; i++) totalChars += this.undoStack[i].length;
+    while (this.undoStack.length > 2 && totalChars > 64 * 1024 * 1024) {
+      totalChars -= this.undoStack.shift().length;
+    }
     this.redoStack = [];
   }
 
@@ -559,8 +605,84 @@ export class FactoryStore {
     return true;
   }
 
+  _sanitizeLoadedFactory(fac) {
+    if (!fac || typeof fac !== 'object') return fac;
+    const fin = (v, fb) => (Number.isFinite(Number(v)) ? Number(v) : fb);
+    if (Array.isArray(fac.levels)) {
+      fac.levels = fac.levels.filter(l => l && typeof l === 'object');
+    }
+    const validLvIds = new Set((fac.levels || []).map(l => l.id).filter(Boolean));
+    const defaultLvId = fac.levels?.[0]?.id || 'lv-1';
+    if (Array.isArray(fac.zones)) {
+      fac.zones = fac.zones.filter(z => z && typeof z === 'object');
+      for (const z of fac.zones) {
+        if (typeof z.name !== 'string') z.name = String(z.name ?? '');
+      }
+    }
+    if (Array.isArray(fac.slabs)) {
+      fac.slabs = fac.slabs.filter(s => s && typeof s === 'object');
+      for (const s of fac.slabs) {
+        s.x = fin(s.x, 0);
+        s.y = fin(s.y, 0);
+        s.w = Math.max(500, fin(s.w, 4000));
+        s.d = Math.max(500, fin(s.d, 4000));
+        if (s.z !== undefined) s.z = fin(s.z, 0);
+        if (validLvIds.size && !validLvIds.has(s.levelId)) s.levelId = defaultLvId;
+      }
+    }
+    if (Array.isArray(fac.floorMarkings)) {
+      fac.floorMarkings = fac.floorMarkings.filter(fm => fm && typeof fm === 'object');
+      for (const fm of fac.floorMarkings) {
+        fm.x = fin(fm.x, 0);
+        fm.y = fin(fm.y, 0);
+        fm.w = Math.max(200, fin(fm.w, 2000));
+        fm.d = Math.max(200, fin(fm.d, 2000));
+        if (validLvIds.size && fm.levelId && !validLvIds.has(fm.levelId)) fm.levelId = defaultLvId;
+      }
+    }
+    if (Array.isArray(fac.parts)) {
+      fac.parts = fac.parts.filter(p => p && typeof p === 'object');
+      const seenIds = new Set();
+      for (const p of fac.parts) {
+        if (!p.id || seenIds.has(p.id)) p.id = uid('part');
+        seenIds.add(p.id);
+        p.x = fin(p.x, 0);
+        p.y = fin(p.y, 0);
+        p.z = Math.max(0, fin(p.z, 0));
+        p.l = Math.max(50, fin(p.l, 1000));
+        p.w = Math.max(50, fin(p.w, 600));
+        p.h = Math.max(20, fin(p.h, 800));
+        p.rotDeg = fin(p.rotDeg, 0);
+        if (validLvIds.size && !validLvIds.has(p.levelId)) p.levelId = defaultLvId;
+      }
+    }
+    return fac;
+  }
+
+  _reconcileLineRoutingKeys() {
+    const lr = this.factory?.lineRoutings;
+    if (!lr || typeof lr !== 'object' || Array.isArray(lr)) return;
+    const idx = buildLineZonesIndex(this.factory.floorMarkings || [], this.factory.parts || [], this.factory.levels || null);
+    for (const [effKey, entry] of idx.linesByKey.entries()) {
+      if (lr[effKey]) continue;
+      if (effKey.includes('@')) {
+        const baseK = effKey.split('@')[0];
+        if (baseK && lr[baseK]) {
+          lr[effKey] = JSON.parse(JSON.stringify(lr[baseK]));
+        }
+      } else {
+        const slashHit = Object.keys(lr).find(k => normalizeLabelKey(k).startsWith(`${effKey}/`));
+        if (slashHit && lr[slashHit]) {
+          lr[effKey] = lr[slashHit];
+          delete lr[slashHit];
+        }
+      }
+    }
+  }
+
   loadProject(projectObj) {
-    this.factory = ensureMultiFloorSchema(projectObj);
+    this.factory = this._sanitizeLoadedFactory(ensureMultiFloorSchema(projectObj));
+    this._reconcileLineRoutingKeys();
     for (const p of this.factory.parts || []) {
       const aid = String(p?.assetId || '');
       const isHorizJig = aid === 'CNV_JIG_RETURN_HORIZ_01' || aid === 'CNV_JIG_XFER_CROSS_01' ||
@@ -589,9 +711,17 @@ export class FactoryStore {
     this.floorPickerOpen = false;
     this._explodedLevels = false;
     this.explodeProgress = 0;
+    for (const lv of this.factory.levels || []) {
+      if (!lv) continue;
+      lv.visible = true;
+      lv.ghost = false;
+    }
     this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'all' : 'cutaway';
     this.undoStack = [];
     this.redoStack = [];
+    if (this._historyBlobPool) this._historyBlobPool.clear();
+    if (this._historyBlobRev) this._historyBlobRev.clear();
+    this._wsCacheDirty = true;
     this._reconcileTransientSpatialState();
     this.emit('geometry');
   }
@@ -669,10 +799,14 @@ export class FactoryStore {
    */
   getUnexplodedLevelDisplayMode(levelId) {
     const lv = this.getLevelById(levelId);
-    if (!lv || lv.visible === false) return 'hidden';
-    if (lv.ghost === true) return 'ghost';
+    if (!lv) return 'hidden';
     const mode = this.levelViewMode || 'cutaway';
-    if (mode === 'all' || mode === 'custom') return 'full';
+    if (mode === 'custom') {
+      if (lv.visible === false) return 'hidden';
+      if (lv.ghost === true) return 'ghost';
+      return 'full';
+    }
+    if (mode === 'all') return 'full';
     const activeLv = this.getActiveLevel();
     if (!activeLv || lv.id === activeLv.id) return 'full';
     const activeElev = Number(activeLv.elevation || 0);
@@ -1062,11 +1196,15 @@ export class FactoryStore {
     this.factory.levels.push(lv);
     this.factory.levels.sort((a, b) => a.elevation - b.elevation);
 
-    // Sao chép nguyên tấm sàn từ tầng ngay dưới (hoặc bao theo chu vi tường tầng dưới nếu người dùng mới chỉ vẽ tường)
-    let srcSlabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === top.id);
-    if (!srcSlabs.length) {
-      srcSlabs = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === (sorted[0]?.id || 'lv-1'));
+    // Sao chép nguyên tấm sàn mặt bằng chính từ tầng ngay dưới (không nhân bản hành lang lửng z > 350mm; deep-clone s.polys)
+    let srcSlabsRaw = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === top.id);
+    if (!srcSlabsRaw.length) {
+      srcSlabsRaw = (this.factory.slabs || []).filter(s => (s.levelId || 'lv-1') === (sorted[0]?.id || 'lv-1'));
     }
+    const hasSrcGround = srcSlabsRaw.some(s => (Number(s?.z) || 0) <= 350);
+    const srcSlabs = hasSrcGround
+      ? srcSlabsRaw.filter(s => (Number(s?.z) || 0) <= 350)
+      : srcSlabsRaw;
     if (srcSlabs.length) {
       const wsRemap = new Map();
       for (const s of srcSlabs) {
@@ -1079,7 +1217,15 @@ export class FactoryStore {
           ...s,
           id: uid('slab'),
           levelId: lv.id,
-          name: `${lv.name} · ${s.name || 'Sàn'}`
+          name: `${lv.name} · ${s.name || 'Sàn'}`,
+          ...(Array.isArray(s.polys) && s.polys.length > 0
+            ? {
+                polys: s.polys.map(pl => ({
+                  outer: (pl.outer || []).map(pt => [pt[0], pt[1]]),
+                  holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0], pt[1]]))
+                }))
+              }
+            : {})
         };
         if (nextWsId) clonedSlab.workshopId = nextWsId;
         else delete clonedSlab.workshopId;
@@ -1242,6 +1388,8 @@ export class FactoryStore {
 
   addSlab(spec) {
     this.snapshot();
+    const zMm = Math.max(0, Math.round(Number(spec.z) || 0));
+    const hasPolys = Array.isArray(spec.polys) && spec.polys.length > 0;
     const slab = {
       id: uid('slab'),
       levelId: spec.levelId || this.activeLevelId,
@@ -1250,6 +1398,8 @@ export class FactoryStore {
       y: Math.round(spec.y),
       w: Math.max(500, Math.round(spec.w)),
       d: Math.max(500, Math.round(spec.d)),
+      ...(zMm > 0 ? { z: zMm } : {}),
+      ...(hasPolys ? { polys: spec.polys } : {}),
       surface: spec.surface || 'tile',
       tileW: Math.max(100, Math.round(spec.tileW || 600)),
       tileL: Math.max(100, Math.round(spec.tileL || 600)),
@@ -1281,7 +1431,19 @@ export class FactoryStore {
     const s = this.factory.slabs.find(x => x.id === slabId);
     if (!s) return;
     if (recordHistory) this.snapshot();
+    const oldBox = { x: s.x, y: s.y, w: s.w, d: s.d };
+    const sizeChanged = Boolean(
+      patch && (('x' in patch) || ('y' in patch) || ('w' in patch) || ('d' in patch)) && !('polys' in patch)
+    );
     Object.assign(s, patch);
+    if ('z' in (patch || {})) {
+      const zMm = Math.round(Number(s.z) || 0);
+      if (zMm > 0) s.z = zMm;
+      else delete s.z;
+    }
+    if (sizeChanged && Array.isArray(s.polys) && s.polys.length > 0) {
+      s.polys = transformSlabPolys(s.polys, oldBox, { x: s.x, y: s.y, w: s.w, d: s.d });
+    }
     this.emit('geometry');
   }
 
@@ -1556,6 +1718,63 @@ export class FactoryStore {
     return Boolean(allowBoundingUnion);
   }
 
+  _tryUnionSlabPolys(target, other, pA, pB, rel, tolMm = 260) {
+    let comps = booleanOpSlabPolys(pA, pB, 'union');
+    if (comps.length >= pA.length + pB.length && !rel.overlaps && tolMm > 0) {
+      // Thử kéo khít khe hở song song nhỏ (<= tolMm) trước khi cộng khối; tuyệt đối không gộp tấm chỉ chạm góc 0D!
+      const ax0 = target.x, ax1 = target.x + target.w, ay0 = target.y, ay1 = target.y + target.d;
+      const bx0 = other.x, bx1 = other.x + other.w, by0 = other.y, by1 = other.y + other.d;
+      const xGap = Math.max(ax0 - bx1, bx0 - ax1);
+      const yGap = Math.max(ay0 - by1, by0 - ay1);
+      let dx = 0;
+      let dy = 0;
+      if (xGap > 0 && xGap <= tolMm && yGap < -50) {
+        dx = ax1 <= bx0 ? -xGap : xGap;
+      } else if (yGap > 0 && yGap <= tolMm && xGap < -50) {
+        dy = ay1 <= by0 ? -yGap : yGap;
+      }
+      if (dx !== 0 || dy !== 0) {
+        const pBSnap = pB.map(pl => ({
+          outer: pl.outer.map(pt => [pt[0] + dx, pt[1] + dy]),
+          holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0] + dx, pt[1] + dy]))
+        }));
+        comps = booleanOpSlabPolys(pA, pBSnap, 'union');
+      }
+    }
+    if (!comps.length || comps.length >= pA.length + pB.length) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of comps) {
+      if (c.bbox.x < minX) minX = c.bbox.x;
+      if (c.bbox.y < minY) minY = c.bbox.y;
+      if (c.bbox.x + c.bbox.w > maxX) maxX = c.bbox.x + c.bbox.w;
+      if (c.bbox.y + c.bbox.d > maxY) maxY = c.bbox.y + c.bbox.d;
+    }
+    return {
+      comps,
+      bbox: {
+        x: Math.round(minX),
+        y: Math.round(minY),
+        w: Math.round(maxX - minX),
+        d: Math.round(maxY - minY)
+      }
+    };
+  }
+
+  _applyUnionResultToSlab(target, other, result) {
+    target.x = result.bbox.x;
+    target.y = result.bbox.y;
+    target.w = result.bbox.w;
+    target.d = result.bbox.d;
+    if (result.comps.length === 1 && result.comps[0].isRect) {
+      delete target.polys;
+    } else {
+      target.polys = result.comps.map(c => ({ outer: c.outer, holes: c.holes }));
+    }
+    if (other.workshopId && !target.workshopId) target.workshopId = other.workshopId;
+    if (other.workshopName && !target.workshopName) target.workshopName = other.workshopName;
+    target.name = `Sàn gộp ${(target.w / 1000).toFixed(1).replace(/\.0$/, '')}×${(target.d / 1000).toFixed(1).replace(/\.0$/, '')}m`;
+  }
+
   mergeSlabWithNeighbors(slabId, explicit = false, recordHistory = false, tolMm = 130) {
     // Tấm sàn KHÔNG BAO GIỜ tự động gộp khi chỉ đặt sát cạnh hút vào nhau; chỉ gộp khi kích hoạt chủ động (explicit = true)!
     if (!explicit) return 0;
@@ -1566,31 +1785,32 @@ export class FactoryStore {
     let snapTaken = false;
     let changed = true;
 
-    // Pha 1: Gộp liền các tấm sàn cùng chất liệu có cạnh thẳng hàng khít nhau thành 1 tấm chữ nhật liền khối
+    const targetZ = Number(target.z) || 0;
+    const sameElev = (a, b) => Math.abs((Number(a.z) || 0) - (Number(b.z) || 0)) <= 50;
+
+    // Pha 1: Gộp cộng khối (Boolean Union) chính xác cho các tấm sàn cùng tầng, cùng cao độ z, cùng chất liệu khi cạnh thẳng hàng khít nhau hoặc nằm đè chồng diện tích (GIỮ NGUYÊN BIÊN DẠNG, không phình thành khung bao)
     while (changed) {
       changed = false;
       for (let i = list.length - 1; i >= 0; i--) {
         const other = list[i];
         if (!other || other.id === target.id) continue;
         if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if (!sameElev(target, other)) continue;
         if ((other.surface || 'tile') !== (target.surface || 'tile')) continue;
-        if (!this._canRectsMerge(target, other, tolMm, false)) continue;
+        const pA = getSlabPolys(target);
+        const pB = getSlabPolys(other);
+        const rel = slabPolysOverlapOrTouch(pA, pB, tolMm);
+        const collinearRect = !target.polys && !other.polys && this._canRectsMerge(target, other, tolMm, false);
+        if (!rel.overlaps && !collinearRect) continue;
+
+        const unionRes = this._tryUnionSlabPolys(target, other, pA, pB, rel, tolMm);
+        if (!unionRes) continue;
 
         if (recordHistory && !snapTaken) {
           this.snapshot();
           snapTaken = true;
         }
-        const minX = Math.min(target.x, other.x);
-        const minY = Math.min(target.y, other.y);
-        const maxX = Math.max(target.x + target.w, other.x + other.w);
-        const maxY = Math.max(target.y + target.d, other.y + other.d);
-        target.x = Math.round(minX);
-        target.y = Math.round(minY);
-        target.w = Math.round(maxX - minX);
-        target.d = Math.round(maxY - minY);
-        if (other.workshopId && !target.workshopId) target.workshopId = other.workshopId;
-        if (other.workshopName && !target.workshopName) target.workshopName = other.workshopName;
-        target.name = `Sàn gộp ${(target.w / 1000).toFixed(1).replace(/\.0$/, '')}×${(target.d / 1000).toFixed(1).replace(/\.0$/, '')}m`;
+        this._applyUnionResultToSlab(target, other, unionRes);
         list.splice(i, 1);
         mergedCount += 1;
         changed = true;
@@ -1598,10 +1818,16 @@ export class FactoryStore {
       }
     }
 
-    // Pha 2: Với các tấm sàn chữ L / chữ T hoặc khác chất liệu chạm cạnh nhau -> liên kết chung workshopId thành 1 Xưởng gộp mà vẫn giữ nguyên biên dạng chữ L!
+    // Dọn workshopId cũ nếu sau Pha 1 không còn tấm sàn nào khác chia sẻ cùng workshopId
+    if (target.workshopId && !list.some(s => s && s.id !== target.id && s.workshopId === target.workshopId)) {
+      delete target.workshopId;
+    }
+
+    // Pha 2: Với các tấm sàn chữ L / chữ T chạm cạnh hoặc khác chất liệu (cùng cao độ z) -> liên kết chung workshopId thành 1 Xưởng gộp mà vẫn giữ nguyên biên dạng chữ L!
     for (const other of list) {
       if (!other || other.id === target.id) continue;
       if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+      if (Math.abs((Number(other.z) || 0) - targetZ) > 50) continue;
       if (target.workshopId && other.workshopId === target.workshopId) continue;
       if (!this._canRectsMerge(target, other, tolMm, true)) continue;
       if (recordHistory && !snapTaken) {
@@ -1620,6 +1846,150 @@ export class FactoryStore {
       this.emit('geometry');
     }
     return mergedCount;
+  }
+
+  /**
+   * Cộng khối Boolean Union chính xác cho mọi tấm sàn chạm cạnh hoặc đè nhau cùng tầng / cao độ / chất liệu.
+   * Giữ nguyên biên dạng chữ L / T / U / giật cấp / có lỗ; không bao giờ phình thành hình chữ nhật bao ngoài.
+   */
+  booleanUnionSlabWithNeighbors(slabId, recordHistory = true, tolMm = 260) {
+    const list = this.factory.slabs || [];
+    const target = list.find(s => s.id === slabId);
+    if (!target) return { fusedCount: 0, linkedCount: 0 };
+    let fusedCount = 0;
+    let linkedCount = 0;
+    let snapTaken = false;
+    let changed = true;
+
+    const sameElev = (a, b) => Math.abs((Number(a.z) || 0) - (Number(b.z) || 0)) <= 50;
+
+    while (changed) {
+      changed = false;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const other = list[i];
+        if (!other || other.id === target.id) continue;
+        if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if (!sameElev(target, other)) continue;
+        if ((other.surface || 'tile') !== (target.surface || 'tile')) continue;
+        const pA = getSlabPolys(target);
+        const pB = getSlabPolys(other);
+        const rel = slabPolysOverlapOrTouch(pA, pB, tolMm);
+        if (!rel.overlaps && !rel.touches) continue;
+
+        const unionRes = this._tryUnionSlabPolys(target, other, pA, pB, rel, tolMm);
+        if (!unionRes) continue;
+
+        if (recordHistory && !snapTaken) {
+          this.snapshot();
+          snapTaken = true;
+        }
+        this._applyUnionResultToSlab(target, other, unionRes);
+        list.splice(i, 1);
+        fusedCount += 1;
+        changed = true;
+        break;
+      }
+    }
+
+    if (target.workshopId && !list.some(s => s && s.id !== target.id && s.workshopId === target.workshopId)) {
+      delete target.workshopId;
+    }
+
+    // Fallback liên kết xưởng cho các tấm chạm cạnh khác chất liệu (cùng tầng & cùng cao độ)
+    if (fusedCount === 0) {
+      for (const other of list) {
+        if (!other || other.id === target.id) continue;
+        if ((other.levelId || 'lv-1') !== (target.levelId || 'lv-1')) continue;
+        if (!sameElev(target, other)) continue;
+        if (target.workshopId && other.workshopId === target.workshopId) continue;
+        const rel = slabPolysOverlapOrTouch(getSlabPolys(target), getSlabPolys(other), tolMm);
+        if (!rel.overlaps && !rel.touches) continue;
+        if (recordHistory && !snapTaken) {
+          this.snapshot();
+          snapTaken = true;
+        }
+        const wsId = target.workshopId || other.workshopId || uid('ws');
+        target.workshopId = wsId;
+        other.workshopId = wsId;
+        linkedCount += 1;
+      }
+    }
+
+    if (fusedCount > 0 || linkedCount > 0) {
+      this.selectedSlabId = target.id;
+      this.activeWorkshopId = target.workshopId || target.id;
+      this.emit('geometry');
+    }
+    return { fusedCount, linkedCount };
+  }
+
+  /**
+   * Trừ khối Boolean Subtract: lấy tấm sàn đang chọn làm dao cắt trừ khỏi mọi tấm sàn khác chồng lấn cùng tầng và cùng cao độ z, sau đó xóa dao cắt.
+   */
+  booleanSubtractSlabFromNeighbors(slabId, recordHistory = true) {
+    const list = this.factory.slabs || [];
+    const cutterIdx = list.findIndex(s => s.id === slabId);
+    if (cutterIdx < 0) return { affectedCount: 0, createdPieces: 0 };
+    const cutter = list[cutterIdx];
+    const cutterPolys = getSlabPolys(cutter);
+    const sameElev = (a, b) => Math.abs((Number(a.z) || 0) - (Number(b.z) || 0)) <= 50;
+
+    const hitTargets = [];
+    for (let i = 0; i < list.length; i++) {
+      const other = list[i];
+      if (!other || other.id === cutter.id) continue;
+      if ((other.levelId || 'lv-1') !== (cutter.levelId || 'lv-1')) continue;
+      if (!sameElev(cutter, other)) continue;
+      const rel = slabPolysOverlapOrTouch(getSlabPolys(other), cutterPolys, 0);
+      if (rel.overlaps) hitTargets.push(other);
+    }
+    if (!hitTargets.length) return { affectedCount: 0, createdPieces: 0 };
+
+    if (recordHistory) this.snapshot();
+    let affectedCount = 0;
+    let createdPieces = 0;
+    let firstSurvivingId = null;
+
+    for (const target of hitTargets) {
+      const comps = booleanOpSlabPolys(getSlabPolys(target), cutterPolys, 'subtract');
+      affectedCount += 1;
+      if (comps.length === 0) {
+        const rmIdx = list.findIndex(s => s.id === target.id);
+        if (rmIdx >= 0) list.splice(rmIdx, 1);
+        continue;
+      }
+      const c0 = comps[0];
+      target.x = Math.round(c0.bbox.x);
+      target.y = Math.round(c0.bbox.y);
+      target.w = Math.round(c0.bbox.w);
+      target.d = Math.round(c0.bbox.d);
+      if (c0.isRect) delete target.polys;
+      else target.polys = [{ outer: c0.outer, holes: c0.holes }];
+      if (!firstSurvivingId) firstSurvivingId = target.id;
+
+      for (let pi = 1; pi < comps.length; pi++) {
+        const cp = comps[pi];
+        const piece = {
+          ...target,
+          id: uid('slab'),
+          name: `${target.name || 'Sàn'} (${pi + 1})`,
+          x: Math.round(cp.bbox.x),
+          y: Math.round(cp.bbox.y),
+          w: Math.round(cp.bbox.w),
+          d: Math.round(cp.bbox.d)
+        };
+        if (cp.isRect) delete piece.polys;
+        else piece.polys = [{ outer: cp.outer, holes: cp.holes }];
+        list.push(piece);
+        createdPieces += 1;
+      }
+    }
+
+    const cutNowIdx = list.findIndex(s => s.id === cutter.id);
+    if (cutNowIdx >= 0) list.splice(cutNowIdx, 1);
+    this.selectedSlabId = firstSurvivingId;
+    this.emit('geometry');
+    return { affectedCount, createdPieces };
   }
 
   unmergeSlabWorkshop(slabId, recordHistory = true) {
@@ -1818,7 +2188,7 @@ export class FactoryStore {
     for (let i = 0; i < sls.length; i++) {
       const s = sls[i];
       if (s) {
-        sig += `${s.id}:${s.levelId || 'lv-1'}:${s.workshopId || ''}:${s.workshopName || ''}:${s.floorLabel || ''}:${s.x}:${s.y}:${s.w}:${s.d}:${s.wsVisible !== false ? 1 : 0}:${s.wsGhost === true ? 1 : 0};`;
+        sig += `${s.id}:${s.levelId || 'lv-1'}:${s.workshopId || ''}:${s.workshopName || ''}:${s.floorLabel || ''}:${s.x}:${s.y}:${s.w}:${s.d}:${s.z || 0}:${s.polys?.length || 0}:${s.wsVisible !== false ? 1 : 0}:${s.wsGhost === true ? 1 : 0};`;
       }
     }
     return sig;
@@ -1851,7 +2221,11 @@ export class FactoryStore {
     for (let li = 0; li < levelsAsc.length; li++) {
       const lv = levelsAsc[li];
       const lvIdx = li + 1;
-      const slabsOnLv = slabsByLv.get(lv.id) || [];
+      const slabsOnLvRaw = slabsByLv.get(lv.id) || [];
+      const hasGroundSlab = slabsOnLvRaw.some(s => (Number(s?.z) || 0) <= 350);
+      const slabsOnLv = hasGroundSlab
+        ? slabsOnLvRaw.filter(s => (Number(s?.z) || 0) <= 350)
+        : slabsOnLvRaw;
       const byWs = new Map();
       for (let si = 0; si < slabsOnLv.length; si++) {
         const s = slabsOnLv[si];
@@ -2064,7 +2438,13 @@ export class FactoryStore {
 
   resolveWorkshopIdForSlab(slab) {
     if (!slab) return null;
-    return slab.workshopId || slab.id;
+    const directId = slab.workshopId || slab.id;
+    if (this.getWorkshopById(directId)) return directId;
+    return this.resolveWorkshopIdForPoint(
+      slab.levelId || 'lv-1',
+      (Number(slab.x) || 0) + (Number(slab.w) || 0) * 0.5,
+      (Number(slab.y) || 0) + (Number(slab.d) || 0) * 0.5
+    ) || directId;
   }
 
   resolveWorkshopIdForPart(part) {
@@ -2673,6 +3053,85 @@ export class FactoryStore {
     if (sel.length !== 1) return null;
     const base = sel[0];
 
+    const baseCode = String(base.code || 'P');
+    const dedupStackFlowLabel = (rawLbl) => {
+      const lbl = String(rawLbl || '').trim();
+      if (!lbl) return rawLbl;
+      const used = new Set(this.factory.parts.map(p => String(p?.flowLabel || '').trim().toUpperCase()).filter(Boolean));
+      if (!used.has(lbl.toUpperCase())) return lbl;
+      const stem = lbl.replace(/-\d+$/, '');
+      for (let k = 2; k <= 99; k++) {
+        const cand = `${stem}-${k}`;
+        if (!used.has(cand.toUpperCase())) return cand;
+      }
+      return `${stem}-${Date.now().toString(36).slice(-3)}`;
+    };
+
+    if (isTrashChutePart(base)) {
+      const sortedLvs = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+      const curLvIdx = sortedLvs.findIndex(l => l.id === (base.levelId || 'lv-1'));
+      const nextLv = curLvIdx >= 0 ? sortedLvs[curLvIdx + 1] : null;
+      const baseH = Math.max(1200, Number(base.h) || 3600);
+      this.snapshot();
+      const copy = {
+        ...base,
+        id: uid('part'),
+        code: `${baseCode.replace(/-F\d+$/, '')}-F${Math.max(2, curLvIdx + 2)}`,
+        levelId: nextLv ? nextLv.id : (base.levelId || 'lv-1'),
+        z: nextLv ? 0 : Math.round((Number(base.z) || 0) + baseH),
+        targetLevelId: null,
+        hasCatchBin: false,
+        supportPartId: base.id
+      };
+      this.factory.parts.push(copy);
+      this.selectedIds = new Set([copy.id]);
+      this.emit('geometry');
+      return copy;
+    }
+
+    if (isStairPart(base)) {
+      const baseH = Math.max(600, Number(base.h) || 1800);
+      const nextZ = Math.round((Number(base.z) || 0) + baseH);
+      const lvH = Math.max(1200, Number(this.getActiveLevel()?.height) || 3600);
+      const remH = lvH - nextZ;
+      const nextH = (remH >= 600 && remH <= 2600) ? Math.round(remH) : Math.round(baseH);
+      const nextRot = (((Number(base.rotDeg) || 0) + 90) % 360 + 360) % 360;
+      const mBase = getStairGeometryMetrics(base);
+      const landW = partLocalToWorld2D(base, mBase.landingCenterLocal.lx, mBase.landingCenterLocal.lz);
+      const nextSpec = { ...base, h: nextH, rotDeg: nextRot };
+      const mNext = getStairGeometryMetrics(nextSpec);
+      const landSpan = Math.min(
+        mBase.landingRect.lxMax - mBase.landingRect.lxMin,
+        mBase.landingRect.lzMax - mBase.landingRect.lzMin
+      );
+      const edgeOff = Math.max(180, landSpan * 0.35);
+      const rad = (nextRot * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const entryOffX = mNext.entryLocal.lx * c - mNext.entryLocal.lz * s;
+      const entryOffY = mNext.entryLocal.lx * s + mNext.entryLocal.lz * c;
+      const nextX = Math.round(landW.x + c * edgeOff - entryOffX);
+      const nextY = Math.round(landW.y + s * edgeOff - entryOffY);
+
+      this.snapshot();
+      const copy = {
+        ...base,
+        id: uid('part'),
+        code: `${baseCode.replace(/-F\d+$/, '')}-F${Math.max(2, Math.round(nextZ / Math.max(600, baseH)) + 1)}`,
+        x: nextX,
+        y: nextY,
+        z: nextZ,
+        h: nextH,
+        rotDeg: nextRot,
+        supportPartId: base.id,
+        cutsUpperSlab: true
+      };
+      this.factory.parts.push(copy);
+      this.selectedIds = new Set([copy.id]);
+      this.emit('geometry');
+      return copy;
+    }
+
     const parentSup = base.supportPartId
       ? this.factory.parts.find(p => p.id === base.supportPartId)
       : null;
@@ -2720,7 +3179,8 @@ export class FactoryStore {
         const copy = {
           ...base,
           id: uid('part'),
-          code: `${base.code.replace(/-S\d+$/, '')}-S${Math.round(nextStackZ / Math.max(1, base.h)) + 1}`,
+          code: `${baseCode.replace(/-S\d+$/, '')}-S${Math.round(nextStackZ / Math.max(1, base.h)) + 1}`,
+          ...(base.flowLabel ? { flowLabel: dedupStackFlowLabel(base.flowLabel) } : {}),
           z: nextStackZ,
           supportPartId: highestInBay.id
         };
@@ -2747,7 +3207,8 @@ export class FactoryStore {
           const copy = {
             ...base,
             id: uid('part'),
-            code: `${base.code.replace(/-T\d+$/, '')}-T${candTier.tierIndex + 1}`,
+            code: `${baseCode.replace(/-T\d+$/, '')}-T${candTier.tierIndex + 1}`,
+            ...(base.flowLabel ? { flowLabel: dedupStackFlowLabel(base.flowLabel) } : {}),
             z: candTier.topZ,
             supportPartId: rackHost.id
           };
@@ -2775,7 +3236,8 @@ export class FactoryStore {
     const copy = {
       ...base,
       id: uid('part'),
-      code: `${base.code.replace(/-S\d+$/, '')}-S${Math.round(((highest.z || 0) + highest.h) / Math.max(1, base.h)) + 1}`,
+      code: `${baseCode.replace(/-S\d+$/, '')}-S${Math.round(((highest.z || 0) + highest.h) / Math.max(1, base.h)) + 1}`,
+      ...(base.flowLabel ? { flowLabel: dedupStackFlowLabel(base.flowLabel) } : {}),
       z: (highest.z || 0) + highest.h,
       supportPartId: highest.id
     };

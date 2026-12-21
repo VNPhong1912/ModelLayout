@@ -85,18 +85,26 @@ export function splitLabelList(raw = '') {
 export function parseLineZoneTag(rawLabel = '') {
   const raw = String(rawLabel || '').trim();
   if (!raw) return null;
+  let head = raw;
+  let slashModel = '';
+  const slashIdx = raw.indexOf('/');
+  if (slashIdx >= 0) {
+    head = raw.slice(0, slashIdx).trim();
+    slashModel = raw.slice(slashIdx + 1).trim();
+  }
+  if (!head) return null;
   // Giữ nguyên số thứ tự chuyền cho mã dạng chữ-số (VD: SMT-01..SMT-10, ASM-01..ASM-05, SMT-01-IN),
   // đồng thời giữ nguyên quy tắc tách đoạn cho mã đã có số từ gốc (VD: L1-ASM -> lineCode='L1', segmentNote='ASM')
-  const numberedLine = raw.match(/^([A-Za-zÀ-ỹ]+-\d+)(?:-(.+))?$/);
+  const numberedLine = head.match(/^([A-Za-zÀ-ỹ]+-\d+)(?:-(.+))?$/);
   let lineCode;
   let segmentNote;
   if (numberedLine) {
     lineCode = numberedLine[1].trim();
     segmentNote = (numberedLine[2] || '').trim();
   } else {
-    const dashIdx = raw.indexOf('-');
-    lineCode = (dashIdx >= 0 ? raw.slice(0, dashIdx) : raw).trim();
-    segmentNote = (dashIdx >= 0 ? raw.slice(dashIdx + 1) : '').trim();
+    const dashIdx = head.indexOf('-');
+    lineCode = (dashIdx >= 0 ? head.slice(0, dashIdx) : head).trim();
+    segmentNote = (dashIdx >= 0 ? head.slice(dashIdx + 1) : '').trim();
   }
   const lineKey = normalizeLabelKey(lineCode);
   if (!lineKey) return null;
@@ -104,6 +112,7 @@ export function parseLineZoneTag(rawLabel = '') {
     raw,
     lineCode,
     segmentNote,
+    modelName: slashModel,
     lineKey,
     hasSegment: Boolean(segmentNote)
   };
@@ -177,9 +186,18 @@ export function isCycleTimeControllablePart(part) {
   return Boolean(eff?.traits?.processor && !aid.startsWith('CNV_'));
 }
 
-export function buildLineZonesIndex(floorMarkings = [], parts = []) {
+export function buildLineZonesIndex(floorMarkings = [], parts = [], levels = null) {
   const linesByKey = new Map();
   let unnamedSeq = 0;
+  const levelLabelById = new Map();
+  if (Array.isArray(levels)) {
+    const sortedLvs = [...levels].sort((a, b) => (a?.elevation || 0) - (b?.elevation || 0));
+    sortedLvs.forEach((lv, idx) => {
+      if (!lv?.id) return;
+      const rawName = String(lv.name || '').trim();
+      levelLabelById.set(lv.id, rawName || `T${idx + 1}`);
+    });
+  }
 
   // Phát hiện trường hợp hai tầng khác nhau dùng trùng mã vạch chuyền sản xuất (VD: Tầng 2 và Tầng 3 cùng có vạch 'SMT-01'):
   // chỉ gắn hậu tố '@<levelId>' cho các mã bị trùng xuyên tầng, giữ nguyên 100% mã chuẩn khi mỗi chuyền nằm gọn trên một tầng.
@@ -227,26 +245,37 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
     const needFloorQualify = !isAutoUnnamed && multiFloorProdKeys.has(tag.lineKey);
     const effLineKey = needFloorQualify ? normalizeLabelKey(`${tag.lineKey}@${lvId}`) : tag.lineKey;
     const effLineCode = needFloorQualify ? `${tag.lineCode}@${lvId.toUpperCase()}` : tag.lineCode;
+    const floorTagReadable = levelLabelById.get(lvId) || lvId.replace(/^lv-/i, 'T').toUpperCase();
+    const displayLineCode = needFloorQualify ? `${tag.lineCode} (${floorTagReadable})` : tag.lineCode;
+    const fmModel = String(fm.modelName || fm.floorLabel || tag.modelName || '').trim();
     const fmUph = Math.max(0, Math.round(Number(fm.targetUph) || 0));
     let entry = linesByKey.get(effLineKey);
     if (!entry) {
       entry = {
         lineKey: effLineKey,
         lineCode: effLineCode,
+        displayLineCode,
         baseLineCode: tag.lineCode,
+        modelName: fmModel,
         isAutoUnnamed,
         targetUph: fmUph,
         taktSec: computeTaktSecFromUph(fmUph),
         segments: [],
         markingIds: [],
         rectsByLevel: new Map(),
+        yellowLengthM: 0,
         hasOperators: false,
         hasProductionParts: false
       };
       linesByKey.set(effLineKey, entry);
-    } else if (fmUph > 0 && !entry.targetUph) {
-      entry.targetUph = fmUph;
-      entry.taktSec = computeTaktSecFromUph(fmUph);
+    } else {
+      if (fmUph > 0 && !entry.targetUph) {
+        entry.targetUph = fmUph;
+        entry.taktSec = computeTaktSecFromUph(fmUph);
+      }
+      if (fmModel && !entry.modelName) {
+        entry.modelName = fmModel;
+      }
     }
     if (tag.segmentNote && !entry.segments.includes(tag.segmentNote)) {
       entry.segments.push(tag.segmentNote);
@@ -283,6 +312,7 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
   const rectCellsByLevel = new Map();
   let rectRegSeq = 0;
   for (const entry of linesByKey.values()) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const [lvId, rects] of entry.rectsByLevel.entries()) {
       let cellMap = rectCellsByLevel.get(lvId);
       if (!cellMap) {
@@ -291,6 +321,12 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
       }
       for (let i = 0; i < rects.length; i++) {
         const r = rects[i];
+        if (PROD_ZONE_MARKING_TYPES.has(r.markingType)) {
+          minX = Math.min(minX, Number(r.x) || 0);
+          maxX = Math.max(maxX, (Number(r.x) || 0) + (Number(r.w) || 0));
+          minY = Math.min(minY, Number(r.y) || 0);
+          maxY = Math.max(maxY, (Number(r.y) || 0) + (Number(r.d) || 0));
+        }
         r._regSeq = rectRegSeq++;
         const gx0 = Math.floor((r.x - ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
         const gx1 = Math.floor((r.x + r.w + ZONE_MAX_PAD_MM) / ZONE_CELL_MM);
@@ -305,6 +341,9 @@ export function buildLineZonesIndex(floorMarkings = [], parts = []) {
           }
         }
       }
+    }
+    if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+      entry.yellowLengthM = Math.round(Math.max(maxX - minX, maxY - minY) * 0.01) / 10;
     }
   }
 
@@ -558,7 +597,7 @@ export function isFlexibleMachinePart(part, contract = null) {
   ) {
     return false;
   }
-  if (['conveyor', 'operator', 'forklift', 'agv', 'tote', 'box', 'carton', 'pallet', 'pallet_empty', 'cart', 'rack', 'shelf', 'stool', 'chair', 'aux_table', 'accessory', 'column', 'stairs', 'stairs_l', 'door', 'roller_door', 'window'].includes(part.shape)) {
+  if (['conveyor', 'operator', 'forklift', 'agv', 'tote', 'box', 'carton', 'pallet', 'pallet_empty', 'cart', 'rack', 'shelf', 'stool', 'chair', 'aux_table', 'accessory', 'column', 'stairs', 'stairs_l', 'stairs_u', 'railing', 'partition', 'partition_door', 'door', 'roller_door', 'window'].includes(part.shape)) {
     return false;
   }
   if (aid.startsWith('MCH_')) return true;
@@ -574,8 +613,10 @@ export function isTestLikeMachinePart(part, contract = null) {
   const aid = String(part.assetId || contract?.asset_id || '').toUpperCase();
   const nm = String(part.name || '').toUpperCase();
   return Boolean(
-    /TEST|AOI|ICT|FCT|XRAY|INSPECT|CHECKWEIGH|BURNIN|QC_MICROSCOPE/.test(aid) ||
-    /TEST|AOI|ICT|FCT|X-RAY|KIỂM TRA/.test(nm)
+    part.traits?.test_machine ||
+    contract?.traits?.test_machine ||
+    /TEST|AOI|ICT|FCT|XRAY|INSPECT|CHECKWEIGH|BURNIN|QC_MICROSCOPE|SPI_INLINE|RF_SHIELD|ATE_RACK|CLAMSHELL|MANUAL_JIG_BENCH/.test(aid) ||
+    /TEST|AOI|ICT|FCT|X-RAY|SPI|KIỂM TRA/.test(nm)
   );
 }
 
@@ -1438,6 +1479,21 @@ export function getRoutingForLine(factory, lineKey = '') {
     if (k.includes('::')) {
       const baseK = extractBaseLineKey(k);
       if (baseK && map[baseK]) return ensureRoutingGraph(map[baseK]);
+    }
+    // Wave 45D (C1): tương thích ngược khi mã chuyền chuyển đổi giữa dạng đơn tầng (CODE) và đa tầng (CODE@LV-x) hoặc tên chứa dấu '/' cũ
+    if (k.includes('@')) {
+      const plainK = k.split('@')[0];
+      if (plainK && map[plainK]) return ensureRoutingGraph(map[plainK]);
+    } else if (k && k !== DEFAULT_LINE_KEY) {
+      const slashPrefix = `${k}/`;
+      const atPrefix = `${k}@`;
+      const matchedAt = [];
+      for (const mk of Object.keys(map)) {
+        const nmk = normalizeLabelKey(mk);
+        if (nmk.startsWith(slashPrefix) && map[mk]) return ensureRoutingGraph(map[mk]);
+        if (nmk.startsWith(atPrefix) && map[mk]) matchedAt.push(map[mk]);
+      }
+      if (matchedAt.length === 1) return ensureRoutingGraph(matchedAt[0]);
     }
     if (!lineKey && map[DEFAULT_LINE_KEY]) return ensureRoutingGraph(map[DEFAULT_LINE_KEY]);
     // Tuyệt đối không lấy nhầm lưu trình của chuyền khác!
@@ -2308,6 +2364,7 @@ export function getEditableSizeMode(part, contract = null) {
   const aid = String(part.assetId || contract?.asset_id || '');
   const tr = contract?.traits || part.traits || part.contract?.traits || {};
   if (tr.editable_size === 'lw' || tr.editable_size === 'lwh') return tr.editable_size;
+  if (['railing', 'partition', 'partition_door', 'stairs', 'stairs_l', 'stairs_u'].includes(part.shape)) return 'lwh';
   if (aid.startsWith('PRD_') || (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))) return 'lwh';
   if (aid === 'CNV_BALL_TRANSFER_01' || aid === 'STR_MAT_SHELF_01' || part.moduleId === 'material_shelf_rack') return 'lw';
   if (
@@ -2340,7 +2397,7 @@ export function isTrueWorkbenchPart(part, contract = null) {
     aid.startsWith('STN_ESD_TABLE') ||
     aid.startsWith('STN_IONIZER') ||
     aid.startsWith('STN_LINE_LEADER') ||
-    aid.startsWith('MCH_') ||
+    (aid.startsWith('MCH_') && aid !== 'MCH_DEPANEL_V_CUT_01') ||
     aid.startsWith('CNV_') ||
     aid.startsWith('CNT_') ||
     aid.startsWith('STR_') ||
@@ -2352,7 +2409,7 @@ export function isTrueWorkbenchPart(part, contract = null) {
   ) {
     return false;
   }
-  if (['stool', 'chair', 'aux_table', 'accessory', 'tote', 'pallet', 'pallet_empty', 'cart', 'rack', 'shelf', 'conveyor', 'machine', 'oven', 'robot', 'forklift', 'agv', 'operator', 'column', 'stairs', 'stairs_l', 'door', 'roller_door', 'window'].includes(part.shape)) {
+  if (aid !== 'MCH_DEPANEL_V_CUT_01' && ['stool', 'chair', 'aux_table', 'accessory', 'tote', 'pallet', 'pallet_empty', 'cart', 'rack', 'shelf', 'conveyor', 'machine', 'oven', 'robot', 'forklift', 'agv', 'operator', 'column', 'stairs', 'stairs_l', 'stairs_u', 'door', 'roller_door', 'window'].includes(part.shape)) {
     return false;
   }
   if (/ghế|stool|chair|bàn phụ|ionizer/i.test(nm)) {
@@ -2361,9 +2418,11 @@ export function isTrueWorkbenchPart(part, contract = null) {
   if (isContainerCapablePart(part) || isVehicleCapablePart(part, contract)) return false;
   if (contract?.traits?.conveyor_path || part.traits?.conveyor_path || contract?.traits?.operator) return false;
 
-    return Boolean(
+  return Boolean(
     aid.startsWith('STN_BENCH') ||
     aid.startsWith('STN_SOLDER') ||
+    aid === 'STN_SOLDER_FUME_HOOD_01' ||
+    aid === 'MCH_DEPANEL_V_CUT_01' ||
     aid.startsWith('STN_PACKING') ||
     aid.startsWith('STN_QC_') ||
     part.shape === 'workstation'
@@ -2379,8 +2438,10 @@ export function contractToTemplate(contract) {
   const traits = contract.traits || {};
   const ports = traits.snap_ports || [];
 
-  const domain =
-    (contract.group_id === 1 || contract.group_id === 2 || contract.group_id === 8)
+  const isOffice = Boolean(traits.office || String(contract.asset_id || '').startsWith('FAC_OFFICE_'));
+  const domain = isOffice
+    ? 'office'
+    : (contract.group_id === 1 || contract.group_id === 2 || contract.group_id === 8)
       ? 'warehouse'
       : 'factory';
 
@@ -2390,6 +2451,7 @@ export function contractToTemplate(contract) {
     groupId: contract.group_id,
     isContractAsset: true,
     domain,
+    ...(isOffice ? { officeTag: true } : {}),
     category: 'contract',
     shape: shapeHintFromContract(contract),
     moduleId: contract.parametric?.moduleId || null,
@@ -2401,7 +2463,7 @@ export function contractToTemplate(contract) {
     contract: JSON.parse(JSON.stringify(contract)),
     name: contract.name || contract.display_name || contract.asset_id,
     codePrefix: contract.asset_id.split('_')[0] || 'EQ',
-    layer: grp.layer,
+    layer: isOffice ? '9_OFFICE' : grp.layer,
     color: contract.placeholder?.color || grp.color,
     l,
     w,
@@ -2413,7 +2475,7 @@ export function contractToTemplate(contract) {
     autoInput: false,
     inputCycleSec: traits.auto_input?.cycle_time_s || undefined,
     stackable: Boolean(traits.stackable),
-    canSupportTop: Boolean(traits.stackable || (traits.slots && traits.slots.length > 0)),
+    canSupportTop: Boolean(traits.stackable || traits.workbench || (traits.slots && traits.slots.length > 0)),
     cutsUpperSlab: Boolean(traits.elevator),
     tags: [
       contract.asset_id.toLowerCase(),
@@ -2424,6 +2486,7 @@ export function contractToTemplate(contract) {
       ...(traits.multi_purpose_op ? ['op da nang', 'keo pallet', 'xe nang tay', 'pallet jack'] : []),
       ...(traits.elevator ? ['thang may', 'elevator', 'lift', 'da tang', 'nang ha'] : []),
       ...(traits.container_kind === 'jig' ? ['jig', 'khay jig', 'xe jig'] : []),
+      ...(isOffice ? ['van phong', 'ban', 'may tinh', 'office', 'desk', 'pc'] : []),
       ...(contract.group_id === 10 ? ['ha tang', 'nha xuong', 'phong sach', 'cua', 'dock'] : []),
       ...(contract.group_id === 9 ? ['5s', 'an toan', 'pccc', 'andon', 'plc', 'sac'] : [])
     ],

@@ -13,7 +13,8 @@ import {
   MOUNTED_ACC_I18N,
   ACC_ROW_I18N,
   CONV_GROUP_I18N,
-  OP_PRESET_I18N
+  OP_PRESET_I18N,
+  MARKING_NAMES_I18N
 } from './i18nAssets.js';
 
 const STORAGE_KEY = 'fc_lang';
@@ -198,6 +199,7 @@ const DICT = {
     mark_green_ok: 'Vạch xanh lá (OK / WIP / FG)',
     mark_red_ng: 'Vạch đỏ (NG / Phế phẩm)',
     mark_orange_inspect: 'Vạch cam (Chờ kiểm tra)',
+    mark_rubber_mat: 'Thảm chống trượt',
     // Production Report
     prod_title: 'Báo cáo sản lượng',
     prod_stations: 'Trạm & Nhân sự',
@@ -657,6 +659,7 @@ const DICT = {
     mark_s_green_ok: 'Xanh lá (OK/WIP/FG)',
     mark_s_red_ng: 'Đỏ (NG/Phế phẩm)',
     mark_s_orange_inspect: 'Cam (Chờ kiểm tra)',
+    mark_s_rubber_mat: 'Thảm chống trượt',
     // Common toasts
     toast_sim_reset: 'Đã đặt lại mô phỏng',
     toast_walls_hidden: 'Đã ẩn toàn bộ tường bao',
@@ -952,7 +955,106 @@ const DICT = {
     share_clone_confirm: 'Máy này đang có dự án lưu cục bộ. Ghi đè bằng bản sao từ mã {code} để chỉnh sửa?',
     share_cloned_ok: 'Đã lưu bản sao về máy — đã mở khóa toàn bộ công cụ Thiết kế',
     share_exited_ok: 'Đã thoát phiên xem chia sẻ và khôi phục dự án trên máy',
-    share_my_codes_label: 'Mã đã phát hành trên thiết bị này'
+    share_my_codes_label: 'Mã đã phát hành trên thiết bị này',
+    // Wave 38: MOI Studio <-> 3D Layout Bidirectional Integration
+    moi_switcher_btn: 'MOI Studio',
+    moi_switcher_back: '← Layout 3D',
+    moi_menu_import: 'Nạp dây chuyền từ MOI (.moilink)',
+    moi_menu_feedback: 'Gửi kết quả mô phỏng về MOI',
+    moi_menu_machinelib: 'Thư viện Máy Inline (MOI ⇄ 3D)',
+    moi_modal_title: 'Cấu hình đồng bộ MOI → Layout 3D',
+    moi_modal_sub: 'Hệ thống đã tự động điền theo lưu trình MOI. Tích chọn để thay đổi cấu trúc trước khi tạo.',
+    moi_sec_mode: 'Chế độ đồng bộ',
+    moi_mode_generate: 'Tạo mới dây chuyền 3D',
+    moi_mode_sync: 'Cập nhật chuyền hiện có',
+    moi_opt_sync_extra_ops: 'Tự bổ sung OP còn thiếu vào chuyền hiện có',
+    moi_sec_jig: 'Cấu trúc hồi khuôn (Jig)',
+    moi_jig_horiz90: 'Hồi Jig ngang 90°',
+    moi_jig_lifter: 'Thang nâng hồi dưới gầm',
+    moi_jig_none: 'Không hồi Jig',
+    moi_opt_unjig_op: 'Luôn bố trí 1 OP tháo khuôn tại trạm UNJIG',
+    moi_sec_conveyor: 'Loại băng tải theo khu vực',
+    moi_conv_hi_lbl: 'Đoạn cắm kiện (HI)',
+    moi_conv_hi_chain: 'Dây xích 2 bên (PTH)',
+    moi_conv_hi_pvc: 'Băng tải PVC',
+    moi_conv_asm_lbl: 'Đoạn lắp ráp / TU / VI',
+    moi_conv_asm_pvc: 'Băng tải PVC',
+    moi_conv_asm_manual: 'Băng tải đẩy tay',
+    moi_opt_asm_shelf: 'Gắn giá tầng trên (Thái bản)',
+    moi_conv_pack_lbl: 'Đoạn đóng gói (P)',
+    moi_conv_pack_roller: 'Con lăn 2m',
+    moi_conv_pack_pvc: 'Băng tải PVC',
+    moi_sec_op: 'Bố trí OP & Thùng liệu',
+    moi_op_side_single: 'Xếp 1 mặt',
+    moi_op_side_dual: 'Xếp 2 mặt đối diện',
+    moi_opt_sep_bins: 'Tách thùng liệu riêng cho từng OP nhân bản (1 mã liệu = 1 thùng)',
+    moi_sec_spacing: 'Khoảng cách & Thời gian thao tác',
+    moi_lbl_op_pitch: 'Chiều dài băng tải / OP',
+    moi_lbl_line_gap: 'Khoảng cách lối đi giữa các chuyền',
+    moi_lbl_pick_place: 'Thời gian Lấy lên / Đặt xuống (s)',
+    moi_opt_expand_slab: 'Tự mở rộng sàn tầng hiện tại nếu chuyền vượt biên',
+    moi_btn_cancel: 'Hủy',
+    moi_btn_apply: 'Áp dụng lên 3D',
+    moi_panel_ref_title: 'Liên kết MOI',
+    moi_panel_bom_lbl: 'Mã liệu BOM',
+    moi_panel_ct_lbl: 'C.T gốc MOI',
+    moi_toast_generated: 'Đã tạo dây chuyền 3D từ MOI',
+    moi_toast_synced: 'Đã đồng bộ thông số MOI vào chuyền hiện có',
+    moi_toast_feedback_sent: 'Đã gửi kết quả mô phỏng về MOI Studio',
+    // Wave 40: SMT Feeder Accessories
+    acc_smt_feeder_front: 'Feeder trước',
+    acc_smt_feeder_rear: 'Feeder sau',
+    // Wave 42: Floor Slab Boolean & Elevation Controls
+    union_slab: 'Cộng khối',
+    subtract_slab: 'Trừ khối',
+    slab_elev: 'Cao độ',
+    // Wave 43: Architectural Styles, Office Assets & Magnetic Snapping
+    grp_11: 'Văn phòng',
+    group_office: 'Văn phòng',
+    prop_arch_style: 'Kiểu dáng',
+    snap_stair_mag: 'Hít nam châm cầu thang',
+    snap_rail_edge: 'Hít lan can theo mép sàn',
+    snap_part_chain: 'Hít nối vách ngăn',
+    snap_office_row: 'Hít nối dãy bàn văn phòng',
+    style_stair_steel: 'Thép công nghiệp',
+    style_stair_tile: 'Gạch xám nhẹ',
+    style_stair_concrete: 'Bê tông chống trượt',
+    style_stair_glass: 'Kính & Inox',
+    style_stair_esd: 'Phòng sạch ESD',
+    style_stair_galv: 'Thép mạ kẽm hở',
+    style_rail_yellow: 'Thép vàng',
+    style_rail_inox: 'Inox 3 thanh',
+    style_rail_glass: 'Kính & Inox',
+    style_rail_parapet: 'Tường lửng gạch',
+    style_rail_mesh: 'Lưới thép',
+    style_rail_hazard: 'Vàng-đen cảnh báo',
+    style_part_glass: 'Kính khung nhôm',
+    style_part_half: 'Lửng nhôm kính',
+    style_part_cubicle: 'Vách thấp nỉ + kính',
+    style_part_door: 'Kính kèm cửa',
+    style_part_cleanroom: 'Panel phòng sạch',
+    style_part_acoustic: 'Vách đặc tiêu âm',
+    // Wave 46: Multi-Floor Waste Chutes (C1–C7)
+    style_chute_inclined: 'C1 · Ống thép nghiêng',
+    style_chute_vertical: 'C2 · Ống đứng phòng sạch',
+    style_chute_u_trough: 'C3 · Máng trượt chữ U',
+    style_chute_spiral: 'C4 · Máng xoắn ốc',
+    style_chute_hdpe: 'C5 · Ống nhựa HDPE',
+    style_chute_dual: 'C6 · Ống đôi phân loại',
+    style_chute_exterior: 'C7 · Ống áp ngoài tường',
+    prop_chute_top_level: 'Tầng đỉnh',
+    chute_single_floor: '1 tầng (theo H)',
+    prop_chute_intake_dir: 'Hướng nạp',
+    prop_chute_discharge_dir: 'Hướng xả',
+    prop_chute_cut_slab: 'Khoét sàn',
+    prop_chute_catch_bin: 'Thùng đón',
+    // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
+    pres_lines_count: 'Số chuyền',
+    pres_headcount: 'Nhân lực',
+    pres_line_len: 'Độ dài',
+    pres_balance_rate: 'Balance Rate',
+    studio_3d_short: '3D',
+    studio_moi_short: 'MOI'
   },
 
   zh: {
@@ -1133,6 +1235,7 @@ const DICT = {
     mark_green_ok: '绿线（良品 / WIP / 成品）',
     mark_red_ng: '红线（不良品 / 返工区）',
     mark_orange_inspect: '橙线（待检区）',
+    mark_rubber_mat: '防滑橡胶垫',
     // Production Report
     prod_title: '产量报表',
     prod_stations: '工位与人员',
@@ -1592,6 +1695,7 @@ const DICT = {
     mark_s_green_ok: '绿线 (OK/WIP/FG)',
     mark_s_red_ng: '红线 (NG/不良)',
     mark_s_orange_inspect: '橙线 (待检区)',
+    mark_s_rubber_mat: '防滑橡胶垫',
     // Common toasts
     toast_sim_reset: '已重置仿真状态',
     toast_walls_hidden: '已隐藏全部围墙',
@@ -1887,7 +1991,106 @@ const DICT = {
     share_clone_confirm: '当前设备已有本地项目，是否覆盖保存为分享码 {code} 的本地副本并开始编辑？',
     share_cloned_ok: '已保存本地副本，已解锁全部设计工具',
     share_exited_ok: '已退出分享会话并恢复本地项目',
-    share_my_codes_label: '当前设备已发布的分享码'
+    share_my_codes_label: '当前设备已发布的分享码',
+    // Wave 38: MOI Studio <-> 3D Layout Bidirectional Integration
+    moi_switcher_btn: 'MOI 作业指導',
+    moi_switcher_back: '← 3D 布局',
+    moi_menu_import: '从 MOI 导入产线 (.moilink)',
+    moi_menu_feedback: '回传仿真数据至 MOI',
+    moi_menu_machinelib: '在线设备代码库 (MOI ⇄ 3D)',
+    moi_modal_title: 'MOI → 3D 布局同步配置',
+    moi_modal_sub: '已根据 MOI 流程自动预填，可勾选调整产线结构。',
+    moi_sec_mode: '同步模式',
+    moi_mode_generate: '生成全新 3D 产线',
+    moi_mode_sync: '更新现有产线',
+    moi_opt_sync_extra_ops: '自动补齐现有产线缺失的 OP',
+    moi_sec_jig: '治具回流结构',
+    moi_jig_horiz90: '水平 90° 回流',
+    moi_jig_lifter: '升降机下层回流',
+    moi_jig_none: '无治具回流',
+    moi_opt_unjig_op: 'UNJIG 工位固定配置 1 名拆治具 OP',
+    moi_sec_conveyor: '各区段输送线类型',
+    moi_conv_hi_lbl: '插件段 (HI)',
+    moi_conv_hi_chain: '双链条线 (PTH)',
+    moi_conv_hi_pvc: 'PVC 皮带线',
+    moi_conv_asm_lbl: '组装 / 补焊 / 目检段',
+    moi_conv_asm_pvc: 'PVC 皮带线',
+    moi_conv_asm_manual: '手动滚轮线',
+    moi_opt_asm_shelf: '配上方物料架',
+    moi_conv_pack_lbl: '包装段 (P)',
+    moi_conv_pack_roller: '2m 滚筒线',
+    moi_conv_pack_pvc: 'PVC 皮带线',
+    moi_sec_op: 'OP 排布与料盒',
+    moi_op_side_single: '单侧排布',
+    moi_op_side_dual: '双侧对坐排布',
+    moi_opt_sep_bins: '复制 OP 各自独立配料盒 (1 料号 = 1 盒)',
+    moi_sec_spacing: '间距与取放节拍',
+    moi_lbl_op_pitch: '单 OP 线体长度',
+    moi_lbl_line_gap: '产线通道间距',
+    moi_lbl_pick_place: '取料 / 放料耗时 (秒)',
+    moi_opt_expand_slab: '产线超界时自动扩展当前楼板',
+    moi_btn_cancel: '取消',
+    moi_btn_apply: '应用至 3D 布局',
+    moi_panel_ref_title: 'MOI 关联信息',
+    moi_panel_bom_lbl: 'BOM 料号',
+    moi_panel_ct_lbl: 'MOI 原始 C.T',
+    moi_toast_generated: '已从 MOI 生成 3D 产线',
+    moi_toast_synced: '已将 MOI 参数同步至现有产线',
+    moi_toast_feedback_sent: '已将仿真结果回传至 MOI Studio',
+    // Wave 40: SMT Feeder Accessories
+    acc_smt_feeder_front: '前侧供料器',
+    acc_smt_feeder_rear: '后侧供料器',
+    // Wave 42: Floor Slab Boolean & Elevation Controls
+    union_slab: '合并面块',
+    subtract_slab: '裁切减去',
+    slab_elev: '标高',
+    // Wave 43: Architectural Styles, Office Assets & Magnetic Snapping
+    grp_11: '办公区',
+    group_office: '办公区',
+    prop_arch_style: '款式',
+    snap_stair_mag: '楼梯磁吸对接',
+    snap_rail_edge: '护栏边缘磁吸',
+    snap_part_chain: '隔断磁吸拼接',
+    snap_office_row: '办公桌磁吸成排',
+    style_stair_steel: '工业钢梯',
+    style_stair_tile: '浅灰瓷砖',
+    style_stair_concrete: '防滑混凝土',
+    style_stair_glass: '玻璃不锈钢',
+    style_stair_esd: 'ESD洁净室',
+    style_stair_galv: '镀锌钢格栅',
+    style_rail_yellow: '工业黄钢',
+    style_rail_inox: '不锈钢三横杆',
+    style_rail_glass: '玻璃不锈钢',
+    style_rail_parapet: '浅灰瓷砖矮墙',
+    style_rail_mesh: '钢丝网',
+    style_rail_hazard: '黄黑警示',
+    style_part_glass: '铝框玻璃',
+    style_part_half: '半高板玻璃',
+    style_part_cubicle: '布艺玻璃矮屏',
+    style_part_door: '带门玻璃',
+    style_part_cleanroom: '洁净室彩钢板',
+    style_part_acoustic: '隔音实心墙',
+    // Wave 46: Multi-Floor Waste Chutes (C1–C7)
+    style_chute_inclined: 'C1 · 倾斜钢管滑道',
+    style_chute_vertical: 'C2 · 洁净室立式管道',
+    style_chute_u_trough: 'C3 · U型敞开滑槽',
+    style_chute_spiral: 'C4 · 螺旋滑道',
+    style_chute_hdpe: 'C5 · HDPE套筒管道',
+    style_chute_dual: 'C6 · 双道分类滑道',
+    style_chute_exterior: 'C7 · 外墙附挂管道',
+    prop_chute_top_level: '贯通顶层',
+    chute_single_floor: '单层 (按高度H)',
+    prop_chute_intake_dir: '投料朝向',
+    prop_chute_discharge_dir: '排料朝向',
+    prop_chute_cut_slab: '楼板开孔',
+    prop_chute_catch_bin: '接料箱',
+    // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
+    pres_lines_count: '产线数',
+    pres_headcount: '人力',
+    pres_line_len: '线长',
+    pres_balance_rate: '平衡率',
+    studio_3d_short: '3D',
+    studio_moi_short: 'MOI'
   },
 
   en: {
@@ -2068,6 +2271,7 @@ const DICT = {
     mark_green_ok: 'Green Line (OK / WIP / FG)',
     mark_red_ng: 'Red Line (NG / Rework)',
     mark_orange_inspect: 'Orange Line (Inspection Hold)',
+    mark_rubber_mat: 'Anti-Slip Mat',
     // Production Report
     prod_title: 'Production Report',
     prod_stations: 'Stations & Operators',
@@ -2527,6 +2731,7 @@ const DICT = {
     mark_s_green_ok: 'Green (OK/WIP/FG)',
     mark_s_red_ng: 'Red (NG/Rework)',
     mark_s_orange_inspect: 'Orange (QC Hold)',
+    mark_s_rubber_mat: 'Anti-Slip Mat',
     // Common toasts
     toast_sim_reset: 'Simulation reset',
     toast_walls_hidden: 'All perimeter walls hidden',
@@ -2822,7 +3027,106 @@ const DICT = {
     share_clone_confirm: 'A local project already exists on this browser. Replace it with a local editable copy of {code}?',
     share_cloned_ok: 'Saved editable copy locally — Design tools unlocked',
     share_exited_ok: 'Exited shared view and restored local project',
-    share_my_codes_label: 'Codes Published from This Browser'
+    share_my_codes_label: 'Codes Published from This Browser',
+    // Wave 38: MOI Studio <-> 3D Layout Bidirectional Integration
+    moi_switcher_btn: 'MOI Studio',
+    moi_switcher_back: '← 3D Layout',
+    moi_menu_import: 'Import MOI Line (.moilink)',
+    moi_menu_feedback: 'Send Simulation Feedback to MOI',
+    moi_menu_machinelib: 'Inline Machine Library (MOI ⇄ 3D)',
+    moi_modal_title: 'MOI → 3D Layout Sync Configuration',
+    moi_modal_sub: 'Auto-populated from MOI flow. Toggle options to adjust line structure before applying.',
+    moi_sec_mode: 'Sync Mode',
+    moi_mode_generate: 'Generate New 3D Line',
+    moi_mode_sync: 'Sync Existing Line',
+    moi_opt_sync_extra_ops: 'Auto-spawn missing OPs on existing line',
+    moi_sec_jig: 'Jig Return Structure',
+    moi_jig_horiz90: 'Horizontal 90° Return',
+    moi_jig_lifter: 'Underbelt Lifter Return',
+    moi_jig_none: 'No Jig Return',
+    moi_opt_unjig_op: 'Always assign 1 unloading OP at UNJIG',
+    moi_sec_conveyor: 'Conveyor Type by Zone',
+    moi_conv_hi_lbl: 'Hand Insert (HI)',
+    moi_conv_hi_chain: 'Dual-Chain (PTH)',
+    moi_conv_hi_pvc: 'PVC Belt',
+    moi_conv_asm_lbl: 'Assembly / TU / VI',
+    moi_conv_asm_pvc: 'PVC Belt',
+    moi_conv_asm_manual: 'Manual Wheel',
+    moi_opt_asm_shelf: 'Attach upper shelf',
+    moi_conv_pack_lbl: 'Packing (P)',
+    moi_conv_pack_roller: '2m Roller',
+    moi_conv_pack_pvc: 'PVC Belt',
+    moi_sec_op: 'OP Layout & Material Bins',
+    moi_op_side_single: 'Single-Sided',
+    moi_op_side_dual: 'Dual-Sided Opposite',
+    moi_opt_sep_bins: 'Dedicated material bins per cloned OP (1 BOM P/N = 1 bin)',
+    moi_sec_spacing: 'Spacing & Handling Time',
+    moi_lbl_op_pitch: 'Conveyor Pitch / OP',
+    moi_lbl_line_gap: 'Line Aisle Clearance',
+    moi_lbl_pick_place: 'Pick / Place Time (s)',
+    moi_opt_expand_slab: 'Auto-expand active floor slab if needed',
+    moi_btn_cancel: 'Cancel',
+    moi_btn_apply: 'Apply to 3D',
+    moi_panel_ref_title: 'MOI Link',
+    moi_panel_bom_lbl: 'BOM Parts',
+    moi_panel_ct_lbl: 'MOI Base C.T.',
+    moi_toast_generated: 'Generated 3D line from MOI',
+    moi_toast_synced: 'Synced MOI parameters to existing line',
+    moi_toast_feedback_sent: 'Sent simulation feedback to MOI Studio',
+    // Wave 40: SMT Feeder Accessories
+    acc_smt_feeder_front: 'Front Feeder',
+    acc_smt_feeder_rear: 'Rear Feeder',
+    // Wave 42: Floor Slab Boolean & Elevation Controls
+    union_slab: 'Union',
+    subtract_slab: 'Subtract',
+    slab_elev: 'Elev',
+    // Wave 43: Architectural Styles, Office Assets & Magnetic Snapping
+    grp_11: 'Office',
+    group_office: 'Office',
+    prop_arch_style: 'Style',
+    snap_stair_mag: 'Magnetic stair snap',
+    snap_rail_edge: 'Guardrail edge snap',
+    snap_part_chain: 'Partition snap',
+    snap_office_row: 'Desk row snap',
+    style_stair_steel: 'Industrial Steel',
+    style_stair_tile: 'Light Gray Tile',
+    style_stair_concrete: 'Anti-Slip Concrete',
+    style_stair_glass: 'Glass & Inox',
+    style_stair_esd: 'Cleanroom ESD',
+    style_stair_galv: 'Open Galvanized',
+    style_rail_yellow: 'Yellow Steel',
+    style_rail_inox: 'Inox 3-Bar',
+    style_rail_glass: 'Glass & Inox',
+    style_rail_parapet: 'Gray Tile Parapet',
+    style_rail_mesh: 'Wire Mesh',
+    style_rail_hazard: 'Hazard Stripe',
+    style_part_glass: 'Aluminum Glass',
+    style_part_half: 'Half Panel & Glass',
+    style_part_cubicle: 'Low Cubicle',
+    style_part_door: 'Glass w/ Door',
+    style_part_cleanroom: 'Cleanroom Panel',
+    style_part_acoustic: 'Solid Acoustic',
+    // Wave 46: Multi-Floor Waste Chutes (C1–C7)
+    style_chute_inclined: 'C1 · Inclined Tube',
+    style_chute_vertical: 'C2 · Vertical Cleanroom Duct',
+    style_chute_u_trough: 'C3 · Open U-Trough Slide',
+    style_chute_spiral: 'C4 · Spiral Chute',
+    style_chute_hdpe: 'C5 · Modular HDPE Chute',
+    style_chute_dual: 'C6 · Dual Sorted Chutes',
+    style_chute_exterior: 'C7 · Exterior Wall Chute',
+    prop_chute_top_level: 'Top Floor',
+    chute_single_floor: '1 Floor (by H)',
+    prop_chute_intake_dir: 'Intake Dir',
+    prop_chute_discharge_dir: 'Outlet Dir',
+    prop_chute_cut_slab: 'Cut Slab',
+    prop_chute_catch_bin: 'Catch Bin',
+    // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
+    pres_lines_count: 'Lines',
+    pres_headcount: 'Headcount',
+    pres_line_len: 'Length',
+    pres_balance_rate: 'Balance Rate',
+    studio_3d_short: '3D',
+    studio_moi_short: 'MOI'
   }
 };
 
@@ -2884,6 +3188,9 @@ export function t(key, vars = null) {
 }
 
 export function getGroupLabel(groupId) {
+  if (groupId === 'office' || groupId === 'group_office' || Number(groupId) === 11) {
+    return t('group_office');
+  }
   return t(`grp_${Number(groupId) || 1}`);
 }
 
@@ -2912,9 +3219,11 @@ export function getMarkingName(markingType) {
     green_ok_wip_fg: 'mark_green_ok',
     red_ng: 'mark_red_ng',
     orange_inspect: 'mark_orange_inspect',
-    orange_hold_qc: 'mark_orange_inspect'
+    orange_hold_qc: 'mark_orange_inspect',
+    rubber_mat: 'mark_rubber_mat'
   };
-  return map[markingType] ? t(map[markingType]) : markingType;
+  if (map[markingType]) return t(map[markingType]);
+  return MARKING_NAMES_I18N?.[markingType]?.[currentLang] || markingType;
 }
 
 export function getMarkingShortName(markingType) {
@@ -2929,17 +3238,34 @@ export function getMarkingShortName(markingType) {
     green_ok_wip_fg: 'mark_s_green_ok',
     red_ng: 'mark_s_red_ng',
     orange_inspect: 'mark_s_orange_inspect',
-    orange_hold_qc: 'mark_s_orange_inspect'
+    orange_hold_qc: 'mark_s_orange_inspect',
+    rubber_mat: 'mark_s_rubber_mat'
   };
-  return map[markingType] ? t(map[markingType]) : markingType;
+  if (map[markingType]) return t(map[markingType]);
+  const e = MARKING_NAMES_I18N?.[markingType];
+  return (e && (e[`s_${currentLang}`] || e[currentLang])) || markingType;
 }
 
 export function getLocalizedAssetName(tplOrPart, short = false) {
   if (!tplOrPart) return '';
   const lang = currentLang;
+  if (typeof tplOrPart === 'string') {
+    const id = tplOrPart.trim();
+    const entry = (id && ASSET_NAMES_I18N[id]) || (id && TPL_NAMES_I18N[id]) || null;
+    if (entry) {
+      if (short && entry[`s_${lang}`]) return entry[`s_${lang}`];
+      if (entry[lang]) return entry[lang];
+    }
+    return id;
+  }
   const aid = String(tplOrPart.assetId || tplOrPart.asset_id || '').trim();
   const tid = String(tplOrPart.tplId || '').trim();
-  const entry = (aid && ASSET_NAMES_I18N[aid]) || (tid && TPL_NAMES_I18N[tid]) || null;
+  const entry =
+    (aid && ASSET_NAMES_I18N[aid]) ||
+    (tid && ASSET_NAMES_I18N[tid]) ||
+    (tid && TPL_NAMES_I18N[tid]) ||
+    (aid && TPL_NAMES_I18N[aid]) ||
+    null;
   if (entry) {
     if (short) {
       const sk = `s_${lang}`;

@@ -1,0 +1,27 @@
+{
+  "asset_id": "MCH_LABEL_PRINTER_01",
+  "group_id": 6,
+  "name": "Máy in tem",
+  "display_name": "Máy in tem",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.26,
+      0.28,
+      0.371
+    ],
+    "color": "#334155"
+  },
+  "clearance_m": {
+    "front": 0.2,
+    "back": 0.1,
+    "left": 0.08,
+    "right": 0.08
+  },
+  "movable_nodes": [],
+  "traits": {
+    "stackable_on_surface": true,
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/MCH_LABEL_PRINTER_01.glb"
+}

@@ -293,6 +293,18 @@ export const FLOOR_MARKING_TYPES = [
     keepClear: false,
     stepCost: 0.90,
     badgePrefix: '⏳ CHỜ KT'
+  },
+  {
+    id: 'rubber_mat',
+    name: 'Thảm chống trượt — Cao su ESD viền vàng',
+    short: 'Thảm chống trượt',
+    borderColor: '#facc15',
+    fillColor: '#1e242c',
+    fillAlpha: 0.94,
+    stripe: 'rubber_mat',
+    keepClear: false,
+    stepCost: 0.60,
+    badgePrefix: ''
   }
 ];
 
@@ -1309,9 +1321,9 @@ export class Pathfinder5S {
           if (Math.abs(lz) <= halfW + 0.28 && Math.abs(lx) >= clearHalfX && Math.abs(lx) <= halfL + 0.32) {
             this.blocked[idx] = 1;
             this.hardKeepOut[idx] = 1;
-          } else if (Math.abs(lz) <= halfW + 0.16 && Math.abs(lx) < clearHalfX) {
-            // Tăng nhẹ chi phí lòng cabin để xe đi ngang qua tầng tự động vòng ngoài lối đi thay vì cắt xuyên lòng thang rỗng
-            this.baseCost[idx] = Math.max(this.baseCost[idx], 2.40);
+          } else if (Math.abs(lz) <= halfW + 0.08 && Math.abs(lx) <= halfL + 0.08) {
+            // Khóa kín lòng giếng thang đối với lưu thông A* thông thường trên mọi tầng kết nối (cửa chờ ở halfW + 0.90m vẫn thông thoáng 100%)
+            this.blocked[idx] = 1;
           }
         }
       }
@@ -1327,7 +1339,25 @@ export class Pathfinder5S {
     // - Pallet / Thùng chứa (CNT_*) di chuyển vị trí trong mô phỏng -> xử lý bằng vật cản tọa độ sống curWorldPosM để xe KHÔNG BAO GIỜ đi đè lên Pallet cũ tại điểm tập kết!
     for (const p of parts) {
       if ((p.z || 0) > 450) continue; // Vật treo trên cao hoặc đặt trên mặt bàn không chặn dưới sàn
-      if (isVehicleCapablePart(p) || isElevatorPart(p)) continue;
+      if (isVehicleCapablePart(p)) continue;
+      if (isElevatorPart(p)) {
+        const ex = p.x * 0.001, ez = p.y * 0.001;
+        const eRadM = Math.hypot(p.l || 2580, p.w || 2822) * 0.0005 + 0.20;
+        const ec0 = Math.max(0, Math.floor((ex - eRadM - this.originX) / this.cellM));
+        const ec1 = Math.min(this.cols - 1, Math.ceil((ex + eRadM - this.originX) / this.cellM));
+        const er0 = Math.max(0, Math.floor((ez - eRadM - this.originZ) / this.cellM));
+        const er1 = Math.min(this.rows - 1, Math.ceil((ez + eRadM - this.originZ) / this.cellM));
+        for (let r = er0; r <= er1; r++) {
+          for (let c = ec0; c <= ec1; c++) {
+            const wx = this.originX + (c + 0.5) * this.cellM;
+            const wz = this.originZ + (r + 0.5) * this.cellM;
+            if (pointInRotatedPart(wx, wz, p, 0.08)) {
+              this.blocked[r * this.cols + c] = 1;
+            }
+          }
+        }
+        continue;
+      }
       const aid = String(p.assetId || '');
       if (aid.startsWith('OPR_') || p.shape === 'operator' || aid === 'LGC_WAYPOINT_PIN_01') continue;
       const isMovablePod = isPalletLikePart(p) || aid.startsWith('CNT_') || aid === 'STR_AGV_RACK_01' || Boolean(p.flowLabel && (aid.startsWith('STN_') || aid.startsWith('STR_')));
@@ -1649,7 +1679,7 @@ export class Pathfinder5S {
     return clean;
   }
 
-  findPath(startM, goalM, yM = 0, dynamicAvoidPts = []) {
+  findPath(startM, goalM, yM = 0, dynamicAvoidPts = [], maxExpansionsCap = 0) {
     if (this.enforceSlabBounds) {
       const startSupported = this.isOnWalkableSlab(startM.x, startM.z, 0) ||
         this._isRawPointOnLevelFloor(startM.x + 0.14, startM.z) ||
@@ -1751,7 +1781,8 @@ export class Pathfinder5S {
 
     let reached = false;
     let expansions = 0;
-    const maxExpansions = Math.max(22000, Math.min(180000, n));
+    const defaultMaxExp = Math.max(22000, Math.min(180000, n));
+    const maxExpansions = maxExpansionsCap > 0 ? Math.min(defaultMaxExp, maxExpansionsCap) : defaultMaxExp;
     while (heap.length > 0 && expansions < maxExpansions) {
       const cur = popHeap();
       if (closedGen[cur] === gen) continue;
@@ -1967,7 +1998,7 @@ export function computePalletDockPlan(
   const dockAvoidObs = [
     ...filteredPalObs,
     ...(liveOps || [])
-      .filter(op => op?.curPos && (op.part?.levelId || 'lv-1') === agvLvId)
+      .filter(op => op?.curPos && (op.currentLevelId || op.part?.levelId || 'lv-1') === agvLvId)
       .map(op => ({ x: op.curPos.x, z: op.curPos.z, radiusM: 1.38, isHuman: true }))
   ];
 
@@ -2002,7 +2033,7 @@ export function computePalletDockPlan(
     // Phạt nhẹ nếu điểm đứng lùi càng (stagingPosM) đè sát lưng OP đang thao tác trên chuyền để xe ưu tiên mặt thoáng đối diện
     let opProxPen = 0;
     for (const op of liveOps || []) {
-      if (!op?.curPos || (op.part?.levelId || 'lv-1') !== agvLvId) continue;
+      if (!op?.curPos || (op.currentLevelId || op.part?.levelId || 'lv-1') !== agvLvId) continue;
       const dOp = Math.hypot(stagingPosM.x - op.curPos.x, stagingPosM.z - op.curPos.z);
       if (dOp < 1.25) opProxPen += (1.25 - dOp) * 4.5;
     }
@@ -2252,6 +2283,18 @@ export class VehicleFlowCoordinator {
       if (agv.currentStepDest?.kind === 'zone_5s' && agv.currentStepDest.id && !validMarkingIds.has(agv.currentStepDest.id)) {
         agv.currentStepDest = null;
       }
+      if (Array.isArray(agv.pendingDeliveredClones) && agv.pendingDeliveredClones.length) {
+        agv.pendingDeliveredClones = agv.pendingDeliveredClones.filter(
+          e => !e?.rootContainerId || validPartIds.has(e.rootContainerId)
+        );
+      }
+      agv._waitClearBackoff = 0.75;
+      agv._detourBackoffSec = 0;
+      agv._detourBackoffUntil = 0;
+      agv._detourProgressAnchorM = null;
+      if (agv.flowState === 'WAIT_CLEAR_ENTRY') {
+        agv.waitTimer = Math.min(agv.waitTimer || 0.75, 0.75);
+      }
     }
     const levelIds = new Set((factory.levels || [{ id: 'lv-1' }]).map(l => l.id));
     for (const lvId of levelIds) {
@@ -2396,7 +2439,7 @@ export class VehicleFlowCoordinator {
   _getDynAvoidOps(operators, levelId, excludeOpId = null) {
     const pts = [];
     for (const op of operators || []) {
-      if ((op.part.levelId || 'lv-1') !== levelId) continue;
+      if ((op.currentLevelId || op.part?.levelId || 'lv-1') !== levelId) continue;
       if (excludeOpId && op.part.id === excludeOpId) continue;
       pts.push({ x: op.curPos.x, z: op.curPos.z, radiusM: 1.38, isHuman: true });
     }
@@ -2504,7 +2547,7 @@ export class VehicleFlowCoordinator {
 
     // 2. An toàn tuyệt đối với Công nhân (OP)
     for (const op of operators || []) {
-      if ((op.part.levelId || 'lv-1') !== lvId) continue;
+      if ((op.currentLevelId || op.part?.levelId || 'lv-1') !== lvId) continue;
       if (agv.pusherOpId && op.part.id === agv.pusherOpId) continue;
       const dxNow = op.curPos.x - agv.curPosM.x;
       const dzNow = op.curPos.z - agv.curPosM.z;
@@ -2571,8 +2614,28 @@ export class VehicleFlowCoordinator {
         }
         // Nhường đường có ưu tiên khi 2 xe tiến vào cùng hành lang phía trước
         if (latNext < minLat + 0.16 && alongNext > 0 && alongNext < minAlong + 0.45 && dNext < dNow - 1e-4) {
-          const otherPriority = (other.carryingCargo && !agv.carryingCargo) ||
-            ((Boolean(other.carryingCargo) === Boolean(agv.carryingCargo)) && String(other.part.id) < String(agv.part.id));
+          let waiterYieldsToExiting = false;
+          if (other.flowState === 'ELEV_WAIT_CABIN') {
+            if (agv.flowState === 'ELEV_ALIGHT') {
+              waiterYieldsToExiting = true;
+            } else {
+              const oAp = other.elevRide?.entryApronM;
+              if (oAp && Math.hypot(agv.curPosM.x - oAp.x, agv.curPosM.z - oAp.z) < 2.2) {
+                waiterYieldsToExiting = true;
+              } else {
+                for (const ev of this.elevators.values()) {
+                  if (Math.hypot(agv.curPosM.x - ev.centerXZ.x, agv.curPosM.z - ev.centerXZ.z) < ev.halfW + 2.2) {
+                    waiterYieldsToExiting = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          const otherPriority = !waiterYieldsToExiting && (
+            (other.carryingCargo && !agv.carryingCargo) ||
+            ((Boolean(other.carryingCargo) === Boolean(agv.carryingCargo)) && String(other.part.id) < String(agv.part.id))
+          );
           if (otherPriority) {
             return { blocked: true, reason: 'vehicle', blocker: other };
           }
@@ -2884,37 +2947,61 @@ export class VehicleFlowCoordinator {
     return null;
   }
 
-  _pickElevatorPortalApron(elev, levelId, yM, refPosM = null, dynAvoid = [], preferSide = 0) {
+  _pickElevatorPortalApron(elev, levelId, yM, refPosM = null, dynAvoid = [], preferSide = 0, opts = null) {
     const pf = this.getPathfinder(levelId);
     const apronDistM = elev.halfW + 0.90;
     const sides = preferSide === 1 ? [1, -1] : (preferSide === -1 ? [-1, 1] : [1, -1]);
-    let best = null;
-    let bestScore = Infinity;
+    const forExit = Boolean(opts?.forExit);
+    const pathAvoid = Array.isArray(opts?.pathAvoid) ? opts.pathAvoid : dynAvoid;
 
-    for (const side of sides) {
-      const posM = {
-        x: elev.centerXZ.x + elev.axisZ.x * side * apronDistM,
-        y: yM,
-        z: elev.centerXZ.z + elev.axisZ.z * side * apronDistM
-      };
-      const blocked = pf ? pf.isFootprintBlocked(posM.x, posM.z, 0.36, elev.id).blocked : false;
-      if (blocked) continue;
-      const dynCrowded = (pf && dynAvoid?.length) ? pf._isDynamicBlocked(posM.x, posM.z, dynAvoid) : false;
-      const path = (pf && refPosM) ? pf.findPath(refPosM, posM, yM, dynAvoid) : null;
-      if (pf && refPosM && path && !path.found) continue;
-      const baseCost = path
-        ? path.cost
-        : (refPosM ? Math.hypot(posM.x - refPosM.x, posM.z - refPosM.z) : 0);
-      const sideBias = (preferSide !== 0 && side === preferSide) ? -0.35 : 0;
-      const score = baseCost + sideBias + (dynCrowded ? 8.0 : 0);
-      if (score < bestScore) {
-        bestScore = score;
-        best = { side, posM, path, cost: baseCost };
+    const evalSides = (avoidPts) => {
+      let best = null;
+      let bestScore = Infinity;
+      for (const side of sides) {
+        const posM = {
+          x: elev.centerXZ.x + elev.axisZ.x * side * apronDistM,
+          y: yM,
+          z: elev.centerXZ.z + elev.axisZ.z * side * apronDistM
+        };
+        const blocked = pf ? pf.isBlockedAt(posM.x, posM.z, 0.36, elev.id) : false;
+        if (blocked) continue;
+        const dynCrowded = (pf && dynAvoid?.length) ? pf._isDynamicBlocked(posM.x, posM.z, dynAvoid) : false;
+        const path = (pf && refPosM)
+          ? (forExit ? pf.findPath(posM, refPosM, yM, avoidPts) : pf.findPath(refPosM, posM, yM, avoidPts))
+          : null;
+        if (pf && refPosM && path && !path.found) continue;
+        const baseCost = path
+          ? path.cost
+          : (refPosM ? Math.hypot(posM.x - refPosM.x, posM.z - refPosM.z) : 0);
+        const sideBias = (preferSide !== 0 && side === preferSide) ? -0.35 : 0;
+        const crowdPen = dynCrowded ? (path ? 3.5 : 8.0) : 0;
+        const score = baseCost + sideBias + crowdPen;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { side, posM, path, cost: baseCost };
+        }
       }
+      return best;
+    };
+
+    let best = evalSides(pathAvoid);
+    if (!best && pf && refPosM && pathAvoid?.length) {
+      // Dự phòng liên thông hình học tĩnh: vẫn loại bỏ hốc cụt sau lưng thang máy ngay cả khi có vật cản tạm thời trên lối đi
+      best = evalSides([]);
     }
 
     if (!best) {
-      const fallbackSide = preferSide || 1;
+      let fallbackSide = preferSide || 1;
+      if (pf) {
+        for (const side of sides) {
+          const tx = elev.centerXZ.x + elev.axisZ.x * side * apronDistM;
+          const tz = elev.centerXZ.z + elev.axisZ.z * side * apronDistM;
+          if (!pf.isBlockedAt(tx, tz, 0.36, elev.id)) {
+            fallbackSide = side;
+            break;
+          }
+        }
+      }
       const posM = {
         x: elev.centerXZ.x + elev.axisZ.x * fallbackSide * apronDistM,
         y: yM,
@@ -2926,6 +3013,161 @@ export class VehicleFlowCoordinator {
       return { side: fallbackSide, posM, path: unreachablePath, cost: refPosM ? Math.hypot(posM.x - refPosM.x, posM.z - refPosM.z) : 1.0 };
     }
     return best;
+  }
+
+  _resolveAlightTargetAnchor(agv, er, elev, factory, containersMap) {
+    const destLvId = er?.toLevelId || this._getAgvLevelId(agv);
+    const destY = er?.toY ?? this._getLevelElevationM(factory, destLvId);
+    const excludeIds = new Set();
+
+    if (er?.resumeKind === 'pickup') {
+      const srcId = agv.mission?.sourceContainerId;
+      const cnt = srcId ? containersMap?.get(srcId) : null;
+      if (cnt) {
+        const cntLv = this._getCntLevelId(cnt);
+        if (cntLv === destLvId) {
+          excludeIds.add(srcId);
+          const cp = cnt.curWorldPosM || cnt.homePosM || cnt.worldCenter;
+          if (cp) return { refPosM: { x: cp.x, y: destY, z: cp.z }, excludeIds };
+        } else {
+          const nh = this._findElevatorHop(destLvId, cntLv, null, '', elev.centerXZ);
+          if (nh?.elevator) {
+            return { refPosM: { x: nh.elevator.centerXZ.x, y: destY, z: nh.elevator.centerXZ.z }, excludeIds };
+          }
+        }
+      }
+    } else if (er?.resumeKind === 'return_home') {
+      const homeLv = this._getAgvHomeLevelId(agv);
+      if (homeLv === destLvId && agv.homePosM) {
+        return { refPosM: { x: agv.homePosM.x, y: destY, z: agv.homePosM.z }, excludeIds };
+      }
+      const nh = this._findElevatorHop(destLvId, homeLv, null, '', elev.centerXZ);
+      if (nh?.elevator) {
+        return { refPosM: { x: nh.elevator.centerXZ.x, y: destY, z: nh.elevator.centerXZ.z }, excludeIds };
+      }
+    }
+
+    const steps = agv.mission?.chain?.steps || [];
+    const startIdx = er?.resumeKind === 'explicit_step'
+      ? ((agv.mission?.stepIndex ?? 0) + 1)
+      : (agv.mission?.stepIndex ?? 0);
+    for (let si = startIdx; si < steps.length; si++) {
+      const s = steps[si];
+      if (!s || s.type === 'veh_elevator') continue;
+      const pat = String(s.targetPattern || 'HOME').trim();
+      const patKey = normalizeLabelKey(pat);
+      if (!pat || patKey === 'HOME' || patKey === 'PARK') {
+        if (this._getAgvHomeLevelId(agv) === destLvId && agv.homePosM) {
+          return { refPosM: { x: agv.homePosM.x, y: destY, z: agv.homePosM.z }, excludeIds };
+        }
+        break;
+      }
+
+      let bestAnchor = null;
+      let bestDist = Infinity;
+      const considerPt = (px, pz, exId = null) => {
+        const d = Math.hypot(px - elev.centerXZ.x, pz - elev.centerXZ.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestAnchor = { x: px, y: destY, z: pz, exId };
+        }
+      };
+
+      for (const m of factory?.floorMarkings || []) {
+        if ((m.levelId || 'lv-1') !== destLvId) continue;
+        const rawLbl = m.label || m.name || '';
+        const parsedMark = parseLineZoneTag(rawLbl);
+        const matched = matchesFlowLabelPattern(pat, rawLbl) ||
+          (Boolean(parsedMark?.segmentNote) && matchesFlowLabelPattern(pat, parsedMark.segmentNote));
+        if (matched) {
+          considerPt((m.x + m.w * 0.5) * 0.001, (m.y + m.d * 0.5) * 0.001, m.id);
+        }
+      }
+      if (!bestAnchor && containersMap) {
+        for (const [cid, cnt] of containersMap.entries()) {
+          if (this._getCntLevelId(cnt) !== destLvId || cnt.carriedByAgvId || cnt.carriedByOpId || cnt.movedAway) continue;
+          const lbl = this._getContainerFlowLabel(cnt);
+          if (lbl && matchesFlowLabelPattern(pat, lbl)) {
+            const cp = cnt.curWorldPosM || cnt.homePosM || cnt.worldCenter;
+            if (cp) considerPt(cp.x, cp.z, cid);
+          }
+        }
+      }
+      if (!bestAnchor) {
+        for (const p of factory?.parts || []) {
+          if ((p.levelId || 'lv-1') !== destLvId || isVehicleCapablePart(p) || isElevatorPart(p)) continue;
+          if (p.flowLabel && matchesFlowLabelPattern(pat, p.flowLabel)) {
+            considerPt(p.x * 0.001, p.y * 0.001, p.id);
+          }
+        }
+      }
+      if (bestAnchor) {
+        if (bestAnchor.exId) excludeIds.add(bestAnchor.exId);
+        return { refPosM: { x: bestAnchor.x, y: destY, z: bestAnchor.z }, excludeIds };
+      }
+      break;
+    }
+
+    if (this._getAgvHomeLevelId(agv) === destLvId && agv.homePosM) {
+      return { refPosM: { x: agv.homePosM.x, y: destY, z: agv.homePosM.z }, excludeIds };
+    }
+    return { refPosM: null, excludeIds };
+  }
+
+  _nudgeWaiterClearOfPortal(agv, er, elev, pf, activeVeh, isExitingOrAlighting, dt) {
+    if (!agv || !er || !elev || !activeVeh) return;
+    const dActive = Math.hypot(activeVeh.curPosM.x - agv.curPosM.x, activeVeh.curPosM.z - agv.curPosM.z);
+    const curLat = (agv.curPosM.x - elev.centerXZ.x) * elev.axisX.x + (agv.curPosM.z - elev.centerXZ.z) * elev.axisX.z;
+    const dApron = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z);
+    const actYielding = Boolean((activeVeh.yieldTimer || 0) > 0.25 || (activeVeh._detourBackoffUntil && activeVeh._detourBackoffUntil > 0));
+    const needsClearance = isExitingOrAlighting
+      ? (dActive < (actYielding ? 3.0 : 2.70) || (Math.abs(curLat) < 1.95 && dApron < 3.4))
+      : ((Math.abs(curLat) < 1.25 && dApron < 2.6) || dActive < 1.75);
+    if (!needsClearance) return;
+
+    const actLat = (activeVeh.curPosM.x - elev.centerXZ.x) * elev.axisX.x + (activeVeh.curPosM.z - elev.centerXZ.z) * elev.axisX.z;
+    const latDiffFromAct = curLat - actLat;
+    const prefSign = Math.abs(latDiffFromAct) > 0.12
+      ? Math.sign(latDiffFromAct)
+      : (Math.abs(curLat) > 0.12 ? Math.sign(curLat) : (er.entrySide || 1));
+    const nudgeM = 1.05 * dt;
+    let nudged = false;
+    if (Math.abs(curLat) < 2.35 || isExitingOrAlighting) {
+      for (const sgn of [prefSign, -prefSign]) {
+        if (sgn !== prefSign && Math.abs(curLat) >= 0.35 && !actYielding) break;
+        const nx = agv.curPosM.x + elev.axisX.x * sgn * nudgeM;
+        const nz = agv.curPosM.z + elev.axisX.z * sgn * nudgeM;
+        if (!pf || !pf.isBlockedAt(nx, nz, 0.34, elev.id)) {
+          agv.curPosM.x = nx;
+          agv.curPosM.z = nz;
+          nudged = true;
+          break;
+        }
+      }
+    }
+    if (!nudged) {
+      // Lùi trực tiếp khỏi xe đang thoát cửa thang hoặc lùi ra khỏi cửa thang
+      const rx = agv.curPosM.x - activeVeh.curPosM.x;
+      const rz = agv.curPosM.z - activeVeh.curPosM.z;
+      const rLen = Math.hypot(rx, rz);
+      if (rLen > 0.05) {
+        const bx = agv.curPosM.x + (rx / rLen) * nudgeM;
+        const bz = agv.curPosM.z + (rz / rLen) * nudgeM;
+        if (!pf || !pf.isBlockedAt(bx, bz, 0.34, elev.id)) {
+          agv.curPosM.x = bx;
+          agv.curPosM.z = bz;
+          nudged = true;
+        }
+      }
+    }
+    if (!nudged) {
+      const bx = agv.curPosM.x + elev.axisZ.x * (er.entrySide || 1) * nudgeM;
+      const bz = agv.curPosM.z + elev.axisZ.z * (er.entrySide || 1) * nudgeM;
+      if (!pf || !pf.isBlockedAt(bx, bz, 0.34, elev.id)) {
+        agv.curPosM.x = bx;
+        agv.curPosM.z = bz;
+      }
+    }
   }
 
   _cleanupAgvFromElevators(agvId) {
@@ -3614,7 +3856,7 @@ export class VehicleFlowCoordinator {
     const operatorsByLv = new Map();
     for (let i = 0; i < operators.length; i++) {
       const op = operators[i];
-      const opLv = op?.part?.levelId || 'lv-1';
+      const opLv = op?.currentLevelId || op?.part?.levelId || 'lv-1';
       let bucket = operatorsByLv.get(opLv);
       if (!bucket) {
         bucket = [];
@@ -3833,7 +4075,15 @@ export class VehicleFlowCoordinator {
               const targetY = this._getLevelElevationM(factory, cntLvId);
               const pfTarget = this.getPathfinder(cntLvId);
               const targetPalObs = getLivePalObs(cntLvId, targetY);
-              const exitApron = this._pickElevatorPortalApron(crossHop.elevator, cntLvId, targetY, null, targetPalObs, 0);
+              const exitApron = this._pickElevatorPortalApron(
+                crossHop.elevator,
+                cntLvId,
+                targetY,
+                cntLivePos ? { x: cntLivePos.x, y: targetY, z: cntLivePos.z } : null,
+                targetPalObs,
+                0,
+                { forExit: true, pathAvoid: targetPalObs.filter(po => po.id !== cid) }
+              );
               dockPlan = computePalletDockPlan(
                 agv,
                 cnt,
@@ -3874,6 +4124,11 @@ export class VehicleFlowCoordinator {
         }
 
         if (bestJob) {
+          agv._waitClearBackoff = 0.75;
+          agv._detourBackoffSec = 0;
+          agv._detourBackoffUntil = 0;
+          agv._detourProgressAnchorM = null;
+          agv.dockBlockedSec = 0;
           if (bestJob.crossHop) {
             agv._dispatchBackoffUntil = 0;
             this.claimedContainerIds.add(bestJob.containerId);
@@ -3920,6 +4175,7 @@ export class VehicleFlowCoordinator {
               agv.statusText = `Đi đường chính tới gần ${bestJob.label}`;
             } else {
               agv.activeRoute = null;
+              agv._waitClearBackoff = 0.75;
               agv.waitTimer = 0.75;
               agv.flowState = 'WAIT_CLEAR_ENTRY';
               agv.statusText = `⏸ Đứng chờ trên đường chính (Không có lối vào ${bestJob.label})`;
@@ -4034,7 +4290,12 @@ export class VehicleFlowCoordinator {
             }
           }
 
-          if ((safety.reason === 'op' || safety.reason === 'vehicle' || safety.reason === 'obstacle' || safety.reason === 'wall' || safety.reason === 'keepout') && agv.yieldTimer >= yieldThreshold && pf) {
+          if (
+            (safety.reason === 'op' || safety.reason === 'vehicle' || safety.reason === 'obstacle' || safety.reason === 'wall' || safety.reason === 'keepout') &&
+            agv.yieldTimer >= yieldThreshold &&
+            !(agv._detourBackoffUntil && simTime < agv._detourBackoffUntil) &&
+            pf
+          ) {
             const goalPt = rt.pts[rt.pts.length - 1];
             const dynOps = getDynOps(lvId, agv?.pusherOpId || null);
             const filteredLivePal = excludeTargetId ? livePalObs.filter(po => po.id !== excludeTargetId) : livePalObs;
@@ -4045,31 +4306,46 @@ export class VehicleFlowCoordinator {
               // Khi đã dừng nhường quá ngưỡng mà OP đang bận thao tác chưa tránh kịp -> cho phép lách vòng qua OP với biên an toàn >= minSafeOp
               dynAvoid.push({ x: safety.blocker.curPos.x, z: safety.blocker.curPos.z, radiusM: 1.48 });
             }
-            let detour = pf.findPath(agv.curPosM, goalPt, agv.baseY, dynAvoid);
-            // Nếu né trực tiếp không tìm được hoặc vẫn đi đâm vào hướng cũ -> thử bước né ngang vuông góc (sidestep ±1.2m / ±1.8m)
-            const detourStartsBlocked = detour?.found && detour.ptsWorldM.length >= 2 && (() => {
-              const p1 = detour.ptsWorldM[1];
-              const sdx = p1.x - agv.curPosM.x;
-              const sdz = p1.z - agv.curPosM.z;
-              const sl = Math.hypot(sdx, sdz) || 1;
-              const probe = { x: agv.curPosM.x + (sdx / sl) * 0.45, y: agv.baseY, z: agv.curPosM.z + (sdz / sl) * 0.45 };
-              return this._checkSafetyClearance(agv, probe, sdx / sl, sdz / sl, lvAgvs, lvOps, false, pf, excludeTargetId, livePalObs).blocked;
-            })();
-            if ((!detour?.found || detourStartsBlocked) && (safety.reason === 'vehicle' || safety.reason === 'op' || safety.reason === 'obstacle')) {
-              const perpX = -(dz / dLen);
-              const perpZ = dx / dLen;
-              const sideOrder = lowerPriorityYield ? [1.25, -1.25, 1.85, -1.85] : [-1.25, 1.25, -1.85, 1.85];
-              for (const lat of sideOrder) {
-                const sidePt = {
-                  x: agv.curPosM.x + perpX * lat,
-                  y: agv.baseY,
-                  z: agv.curPosM.z + perpZ * lat
-                };
-                const leg1 = pf.findPath(agv.curPosM, sidePt, agv.baseY, dynAvoid);
-                const leg2 = leg1?.found ? pf.findPath(sidePt, goalPt, agv.baseY, dynAvoid) : null;
-                if (leg1?.found && leg2?.found) {
-                  detour = { found: true, ptsWorldM: [...leg1.ptsWorldM, ...leg2.ptsWorldM.slice(1)] };
+            const routeStartsBlocked = (pts) => {
+              if (!pts || pts.length < 2) return true;
+              let pNext = null;
+              for (let pi = 1; pi < pts.length; pi++) {
+                if (Math.hypot(pts[pi].x - agv.curPosM.x, pts[pi].z - agv.curPosM.z) > 0.04) {
+                  pNext = pts[pi];
                   break;
+                }
+              }
+              if (!pNext) return true;
+              const sdx = pNext.x - agv.curPosM.x;
+              const sdz = pNext.z - agv.curPosM.z;
+              const sl = Math.hypot(sdx, sdz) || 1;
+              const probeLen = Math.min(0.45, sl);
+              const probe = { x: agv.curPosM.x + (sdx / sl) * probeLen, y: agv.baseY, z: agv.curPosM.z + (sdz / sl) * probeLen };
+              return this._checkSafetyClearance(agv, probe, sdx / sl, sdz / sl, lvAgvs, lvOps, false, pf, excludeTargetId, livePalObs).blocked;
+            };
+
+            let detour = pf.findPath(agv.curPosM, goalPt, agv.baseY, dynAvoid, 30000);
+            // Nếu né trực tiếp không tìm được hoặc bước đầu vẫn đi đâm vào hướng bị chặn -> xóa ngay detour bị chặn trước khi thử bước né ngang vuông góc
+            const detourStartsBlocked = Boolean(detour?.found && routeStartsBlocked(detour.ptsWorldM));
+            if (!detour?.found || detourStartsBlocked) {
+              detour = null;
+              if (safety.reason === 'vehicle' || safety.reason === 'op' || safety.reason === 'obstacle') {
+                const perpX = -(dz / dLen);
+                const perpZ = dx / dLen;
+                const sideOrder = lowerPriorityYield ? [1.25, -1.25, 1.85, -1.85] : [-1.25, 1.25, -1.85, 1.85];
+                for (const lat of sideOrder) {
+                  const sidePt = {
+                    x: agv.curPosM.x + perpX * lat,
+                    y: agv.baseY,
+                    z: agv.curPosM.z + perpZ * lat
+                  };
+                  const leg1 = pf.findPath(agv.curPosM, sidePt, agv.baseY, dynAvoid, 12000);
+                  if (!leg1?.found) continue;
+                  const leg2 = pf.findPath(sidePt, goalPt, agv.baseY, dynAvoid, 30000);
+                  if (leg2?.found) {
+                    detour = { found: true, ptsWorldM: [...leg1.ptsWorldM, ...leg2.ptsWorldM.slice(1)] };
+                    break;
+                  }
                 }
               }
             }
@@ -4078,9 +4354,16 @@ export class VehicleFlowCoordinator {
               agv.activeRoute = { pts: detour.ptsWorldM, cum: newComp.cum, total: newComp.total };
               agv.distM = 0;
               agv.yieldTimer = 0;
+              agv._detourBackoffSec = 0;
+              agv._detourBackoffUntil = 0;
+              agv._detourProgressAnchorM = { x: agv.curPosM.x, z: agv.curPosM.z };
               agv.statusText = '↪️ Đi vòng tránh vật cản';
             } else {
-              // Đặt lại yieldTimer để tránh gọi 9 lần A* liên tiếp trên MỌI khung hình khi bị kẹt
+              // Giãn nhịp cấp số nhân (0.8 -> 1.6 -> 3.2 -> 6.0s) để triệt tiêu gai CPU A* khi lối đi đang bị kẹt hoàn toàn
+              const nextBackoff = agv._detourBackoffSec ? Math.min(6.0, agv._detourBackoffSec * 2) : 0.8;
+              agv._detourBackoffSec = nextBackoff;
+              agv._detourBackoffUntil = simTime + nextBackoff;
+              agv._detourProgressAnchorM = { x: agv.curPosM.x, z: agv.curPosM.z };
               agv.yieldTimer = 0;
             }
           }
@@ -4093,6 +4376,14 @@ export class VehicleFlowCoordinator {
         agv.distanceM += stepM;
         const pos = sampleSpline(rt.pts, rt.cum, agv.distM);
         agv.curPosM = { ...pos };
+        if (agv._detourBackoffSec > 0 || agv._detourBackoffUntil > 0) {
+          const anc = agv._detourProgressAnchorM;
+          if (!anc || Math.hypot(agv.curPosM.x - anc.x, agv.curPosM.z - anc.z) > 0.15) {
+            agv._detourBackoffSec = 0;
+            agv._detourBackoffUntil = 0;
+            agv._detourProgressAnchorM = null;
+          }
+        }
         if (Math.hypot(dx, dz) > 1e-4) agv.yawRad = Math.atan2(dx, dz);
         if (agv.flowState === 'ELEV_APPROACH' && agv.elevRide) {
           const dApron = Math.hypot(agv.elevRide.entryApronM.x - agv.curPosM.x, agv.elevRide.entryApronM.z - agv.curPosM.z);
@@ -4108,11 +4399,13 @@ export class VehicleFlowCoordinator {
           } else if (agv.flowState === 'DRIVE_TO_WAIT_AISLE') {
             agv.activeRoute = null;
             agv.liftAction = 0;
+            agv._waitClearBackoff = 0.75;
             agv.waitTimer = 0.75;
             agv.flowState = 'WAIT_CLEAR_ENTRY';
             agv.statusText = `⏸ Đứng chờ trên đường chính (Không có lối vào ${agv.mission?.sourceLabel || 'Pallet'})`;
           } else if (agv.flowState === 'DRIVE_TO_PICK') {
             agv.liftAction = 0;
+            agv.dockBlockedSec = 0;
             agv.flowState = 'DOCK_IN_PICK';
             agv.statusText = `Căn càng vào gầm ${agv.mission?.sourceLabel || ''}`;
           } else if (agv.flowState === 'RETURNING_HOME') {
@@ -4169,9 +4462,33 @@ export class VehicleFlowCoordinator {
           true
         );
         if (safety.blocked) {
+          agv.dockBlockedSec = (agv.dockBlockedSec || 0) + dt;
+          if (agv.dockBlockedSec >= 6.0) {
+            agv.dockBlockedSec = 0;
+            const srcId = agv.mission?.sourceContainerId;
+            if (srcId) {
+              if (!agv.carryingCargo) this.claimedContainerIds.delete(srcId);
+              this._unreachableUntilByKey.set(`${agv.part.id}::${srcId}`, simTime + 5.0);
+            }
+            if (dp?.stagingPosM && (!pf || !pf.isFootprintBlocked(dp.stagingPosM.x, dp.stagingPosM.z, 0.36, srcId).blocked)) {
+              agv.curPosM.x = dp.stagingPosM.x;
+              agv.curPosM.z = dp.stagingPosM.z;
+            }
+            if (!agv.carryingCargo) {
+              agv.liftAction = 0;
+              agv.mission = null;
+              agv.activeRoute = null;
+              agv.flowState = 'IDLE';
+              agv.statusText = 'Chờ lệnh Flow';
+            } else {
+              agv.flowState = 'BACK_OUT_PICK';
+            }
+            continue;
+          }
           agv.statusText = '⚠️ Nhường OP trước khi vào khe';
           continue;
         }
+        agv.dockBlockedSec = 0;
         if (rem <= stepM + 0.015) {
           agv.curPosM.x = dp.dockPosM.x;
           agv.curPosM.z = dp.dockPosM.z;
@@ -4234,6 +4551,7 @@ export class VehicleFlowCoordinator {
             agv.liftAction = 0;
           }
           if (agv.mission?.dockPlan) {
+            agv.dockBlockedSec = 0;
             agv.flowState = 'BACK_OUT_PICK';
             agv.statusText = `Lùi ra cùng ${agv.mission?.sourceLabel || 'Pallet'}`;
           } else {
@@ -4256,17 +4574,56 @@ export class VehicleFlowCoordinator {
         const backSpd = Math.min(0.65, Math.max(0.35, agv.speed * 0.50));
         const stepM = backSpd * dt;
         if (rem <= stepM + 0.015) {
+          agv.dockBlockedSec = 0;
           agv.curPosM.x = dp.stagingPosM.x;
           agv.curPosM.z = dp.stagingPosM.z;
           if (agv.mission?.sourceContainerId && !agv.carryingCargo) this.claimedContainerIds.delete(agv.mission.sourceContainerId);
           this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);
         } else {
           const nextPt = { x: agv.curPosM.x + (dx / rem) * stepM, y: agv.baseY, z: agv.curPosM.z + (dz / rem) * stepM };
-          const safety = this._checkSafetyClearance(agv, nextPt, dp.outwardX, dp.outwardZ, agvsByLv.get(lvId) || [], operatorsByLv.get(lvId) || [], true);
+          const lvAgvsBack = agvsByLv.get(lvId) || [];
+          const lvOpsBack = operatorsByLv.get(lvId) || [];
+          const safety = this._checkSafetyClearance(agv, nextPt, dp.outwardX, dp.outwardZ, lvAgvsBack, lvOpsBack, true);
           if (safety.blocked) {
+            agv.dockBlockedSec = (agv.dockBlockedSec || 0) + dt;
+            if (agv.dockBlockedSec >= 6.0) {
+              agv.dockBlockedSec = 0;
+              const srcId = agv.mission?.sourceContainerId;
+              if (srcId) {
+                this._unreachableUntilByKey.set(`${agv.part.id}::${srcId}`, simTime + 5.0);
+              }
+              let escapePos = { x: dp.stagingPosM.x, z: dp.stagingPosM.z };
+              const latX = -dp.outwardZ;
+              const latZ = dp.outwardX;
+              for (const latOff of [0, 0.75, -0.75, 1.25, -1.25]) {
+                const cx = dp.stagingPosM.x + latX * latOff;
+                const cz = dp.stagingPosM.z + latZ * latOff;
+                if (pf && pf.isBlockedAt(cx, cz, 0.36, srcId)) continue;
+                const opHit = lvOpsBack.some(o => o?.curPos && Math.hypot(o.curPos.x - cx, o.curPos.z - cz) < 0.65);
+                const agvHit = lvAgvsBack.some(o => o !== agv && Math.hypot(o.curPosM.x - cx, o.curPosM.z - cz) < 0.85);
+                if (!opHit && !agvHit) {
+                  escapePos = { x: cx, z: cz };
+                  break;
+                }
+              }
+              agv.curPosM.x = escapePos.x;
+              agv.curPosM.z = escapePos.z;
+              if (!agv.carryingCargo) {
+                if (srcId) this.claimedContainerIds.delete(srcId);
+                agv.liftAction = 0;
+                agv.mission = null;
+                agv.activeRoute = null;
+                agv.flowState = 'IDLE';
+                agv.statusText = 'Chờ lệnh Flow';
+              } else {
+                this._advanceVehicleToNextStep(agv, factory, containersMap, computePathLengths, operators);
+              }
+              continue;
+            }
             agv.statusText = '⚠️ Nhường đường OP khi lùi';
             continue;
           }
+          agv.dockBlockedSec = 0;
           agv.isMovingNow = true;
           agv.curPosM.x = nextPt.x;
           agv.curPosM.z = nextPt.z;
@@ -4384,6 +4741,13 @@ export class VehicleFlowCoordinator {
                   levelId: this._getAgvLevelId(agv)
                 };
                 agv.pendingDeliveredClone = cloneEntry;
+                if (!Array.isArray(agv.pendingDeliveredClones)) {
+                  agv.pendingDeliveredClones = [];
+                }
+                while (agv.pendingDeliveredClones.length >= this.maxDeliveredVisuals) {
+                  agv.pendingDeliveredClones.shift();
+                }
+                agv.pendingDeliveredClones.push(cloneEntry);
                 this._recordDeliveredVisual(cloneEntry);
               }
               clearContainerTree(cargo.rootContainerId, containersMap, 'unload');
@@ -4549,19 +4913,23 @@ export class VehicleFlowCoordinator {
             }
             if (elev.doorOpen >= 1 - 1e-3) {
               elev.doorOpen = 1;
-              const doorwayBusyByExitingVeh = (agvsByLv.get(er.fromLevelId) || []).some(other => {
+              let exitingDoorwayVeh = null;
+              for (const other of agvsByLv.get(er.fromLevelId) || []) {
                 if (other === agv || other.flowState === 'ELEV_WAIT_CABIN' || other.flowState === 'ELEV_APPROACH' || other.flowState === 'ELEV_RIDE') {
-                  return false;
+                  continue;
                 }
                 const dAp = Math.hypot(other.curPosM.x - er.entryApronM.x, other.curPosM.z - er.entryApronM.z);
-                if (dAp < 1.65) return true;
                 const relX = other.curPosM.x - elev.centerXZ.x;
                 const relZ = other.curPosM.z - elev.centerXZ.z;
                 const lx = Math.abs(relX * elev.axisX.x + relZ * elev.axisX.z);
                 const lz = Math.abs(relX * elev.axisZ.x + relZ * elev.axisZ.z);
-                return lx < 1.12 && lz < elev.halfW + 1.55;
-              });
-              if (doorwayBusyByExitingVeh) {
+                if (dAp < 1.65 || (lx < 1.12 && lz < elev.halfW + 1.55)) {
+                  exitingDoorwayVeh = other;
+                  break;
+                }
+              }
+              if (exitingDoorwayVeh) {
+                this._nudgeWaiterClearOfPortal(agv, er, elev, pf, exitingDoorwayVeh, true, dt);
                 agv.statusText = `⏳ Chờ cửa thang ${elev.label} thông thoáng`;
                 continue;
               }
@@ -4603,37 +4971,14 @@ export class VehicleFlowCoordinator {
             const occIsAlightingHere = Boolean(occ && occ.flowState === 'ELEV_ALIGHT' && er.fromLevelId === occ.elevRide?.toLevelId);
             const occIsBoardingHere = Boolean(occ && occ.flowState === 'ELEV_BOARD' && occLvId === er.fromLevelId);
             if (occIsAlightingHere || occIsBoardingHere) {
-              const dOcc = Math.hypot(occ.curPosM.x - agv.curPosM.x, occ.curPosM.z - agv.curPosM.z);
-              const curLat = (agv.curPosM.x - elev.centerXZ.x) * elev.axisX.x + (agv.curPosM.z - elev.centerXZ.z) * elev.axisX.z;
-              const dApron = Math.hypot(er.entryApronM.x - agv.curPosM.x, er.entryApronM.z - agv.curPosM.z);
-              const needsClearance = occIsAlightingHere
-                ? (dOcc < 1.55)
-                : ((Math.abs(curLat) < 1.18 && dApron < 2.6) || dOcc < 1.55);
-              if (needsClearance) {
-                const prefSign = Math.abs(curLat) > 0.05 ? Math.sign(curLat) : (er.entrySide || 1);
-                const nudgeM = 0.85 * dt;
-                let nudged = false;
-                if (Math.abs(curLat) < 1.22 || occIsAlightingHere) {
-                  for (const sgn of [prefSign, -prefSign]) {
-                    if (sgn !== prefSign && Math.abs(curLat) >= 0.30) break;
-                    const nx = agv.curPosM.x + elev.axisX.x * sgn * nudgeM;
-                    const nz = agv.curPosM.z + elev.axisX.z * sgn * nudgeM;
-                    if (!pf || !pf.isBlockedAt(nx, nz, 0.34, elev.id)) {
-                      agv.curPosM.x = nx;
-                      agv.curPosM.z = nz;
-                      nudged = true;
-                      break;
-                    }
-                  }
-                }
-                if (!nudged) {
-                  const bx = agv.curPosM.x + elev.axisZ.x * (er.entrySide || 1) * nudgeM;
-                  const bz = agv.curPosM.z + elev.axisZ.z * (er.entrySide || 1) * nudgeM;
-                  if (!pf || !pf.isBlockedAt(bx, bz, 0.34, elev.id)) {
-                    agv.curPosM.x = bx;
-                    agv.curPosM.z = bz;
-                  }
-                }
+              this._nudgeWaiterClearOfPortal(agv, er, elev, pf, occ, occIsAlightingHere, dt);
+            }
+          } else {
+            for (const other of agvsByLv.get(er.fromLevelId) || []) {
+              if (other === agv || other.flowState === 'ELEV_WAIT_CABIN' || other.flowState === 'ELEV_APPROACH' || other.flowState === 'ELEV_RIDE') continue;
+              if (Math.hypot(other.curPosM.x - er.entryApronM.x, other.curPosM.z - er.entryApronM.z) < 1.85) {
+                this._nudgeWaiterClearOfPortal(agv, er, elev, pf, other, true, dt);
+                break;
               }
             }
           }
@@ -4854,8 +5199,27 @@ export class VehicleFlowCoordinator {
             const destVehObs = (agvsByLv.get(er.toLevelId) || [])
               .filter(o => o !== agv && this._getAgvLevelId(o) === er.toLevelId && o.flowState !== 'ELEV_RIDE')
               .map(o => ({ x: o.curPosM.x, z: o.curPosM.z, radiusM: 2.15 }));
-            // Ưu tiên chạy thẳng xuyên qua cửa đối diện (-entrySide); nếu phía đối diện có tường/vật cản/xe chờ thì chọn cửa thông thoáng hơn!
-            const exitPick = this._pickElevatorPortalApron(elev, er.toLevelId, er.toY, null, [...destDynOps, ...destPalObs, ...destVehObs], -er.entrySide);
+            const { refPosM: destRefPosM, excludeIds: destExclIds } = this._resolveAlightTargetAnchor(
+              agv,
+              er,
+              elev,
+              factory,
+              containersMap
+            );
+            const alightPathAvoid = [
+              ...destDynOps,
+              ...destPalObs.filter(po => !destExclIds.has(po.id))
+            ];
+            // Xác thực liên thông A* tới mục tiêu thực tế trên tầng đích để xe không bao giờ bước ra hốc cụt sau lưng thang máy
+            const exitPick = this._pickElevatorPortalApron(
+              elev,
+              er.toLevelId,
+              er.toY,
+              destRefPosM,
+              [...destDynOps, ...destPalObs, ...destVehObs],
+              -er.entrySide,
+              { forExit: true, pathAvoid: alightPathAvoid }
+            );
             er.exitSide = exitPick.side;
             er.exitApronM = { ...exitPick.posM, y: er.toY };
             agv.flowState = 'ELEV_ALIGHT';
@@ -4941,6 +5305,7 @@ export class VehicleFlowCoordinator {
             agv.mission.dockPlan = freshPlan;
             if (freshPlan.noClearEntry) {
               agv.activeRoute = null;
+              agv._waitClearBackoff = 0.75;
               agv.waitTimer = 0.75;
               agv.flowState = 'WAIT_CLEAR_ENTRY';
               agv.statusText = `⏸ Đứng chờ trên đường chính (${agv.mission.sourceLabel})`;
@@ -4950,6 +5315,7 @@ export class VehicleFlowCoordinator {
               agv.activeRoute = { pts, cum, total };
               agv.distM = 0;
               agv.yieldTimer = 0;
+              agv._waitClearBackoff = 0.75;
               agv.flowState = 'DRIVE_TO_PICK';
               agv.statusText = `Đến khe ${agv.mission.sourceLabel}`;
             }
@@ -4973,11 +5339,11 @@ export class VehicleFlowCoordinator {
         agv.waitTimer = (agv.waitTimer || 0) - dt;
         agv.statusText = `⏸ Đứng chờ trên đường chính (Không có lối vào ${agv.mission?.sourceLabel || 'Pallet'})`;
         if (agv.waitTimer <= 0) {
-          agv.waitTimer = 0.75;
           const srcId = agv.mission?.sourceContainerId;
           const cnt = srcId ? containersMap.get(srcId) : null;
           if (!cnt || cnt.movedAway || cnt.carriedByAgvId) {
             if (srcId) this.claimedContainerIds.delete(srcId);
+            agv._waitClearBackoff = 0.75;
             agv.mission = null;
             agv.flowState = 'IDLE';
             continue;
@@ -4992,6 +5358,7 @@ export class VehicleFlowCoordinator {
             agv.activeRoute = { pts, cum, total };
             agv.distM = 0;
             agv.yieldTimer = 0;
+            agv._waitClearBackoff = 0.75;
             agv.flowState = 'DRIVE_TO_PICK';
             agv.statusText = `Đến khe ${agv.mission.sourceLabel}`;
           } else {
@@ -5010,8 +5377,13 @@ export class VehicleFlowCoordinator {
             }
             if (hasOtherAccessible) {
               if (srcId) this.claimedContainerIds.delete(srcId);
+              agv._waitClearBackoff = 0.75;
               agv.mission = null;
               agv.flowState = 'IDLE';
+            } else {
+              const nextWait = Math.min(6.0, Math.max(0.75, (agv._waitClearBackoff || 0.75) * 2));
+              agv._waitClearBackoff = nextWait;
+              agv.waitTimer = nextWait;
             }
           }
         }
@@ -5108,6 +5480,9 @@ export class VehicleFlowCoordinator {
       agv.activeRoute = { pts, cum, total };
       agv.distM = 0;
       agv.yieldTimer = 0;
+      agv._detourBackoffSec = 0;
+      agv._detourBackoffUntil = 0;
+      agv._detourProgressAnchorM = null;
       agv.flowState = 'RETURNING_HOME';
       agv.statusText = 'Quay về HOME';
     } else {
@@ -5184,6 +5559,9 @@ export class VehicleFlowCoordinator {
         agv.activeRoute = { pts, cum, total };
         agv.distM = 0;
         agv.yieldTimer = 0;
+        agv._detourBackoffSec = 0;
+        agv._detourBackoffUntil = 0;
+        agv._detourProgressAnchorM = null;
         agv.currentStepDest = dest;
         agv.currentTargetLabel = dest.label;
         if (!agv.carryingCargo && dest.kind === 'home' && stepNd.type === 'veh_return' && agv.mission.stepIndex === steps.length - 1) {

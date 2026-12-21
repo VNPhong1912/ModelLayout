@@ -1,0 +1,44 @@
+{
+  "asset_id": "FAC_OFFICE_MANAGER_DESK_01",
+  "group_id": 10,
+  "name": "Bàn quản lý chữ L",
+  "display_name": "Bàn quản lý chữ L",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.8,
+      1.183,
+      1.54
+    ],
+    "color": "#c2a37d"
+  },
+  "clearance_m": {
+    "front": 0.5,
+    "back": 0.1,
+    "left": 0.1,
+    "right": 0.1
+  },
+  "movable_nodes": [],
+  "traits": {
+    "office": true,
+    "workbench": true,
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          -0.1,
+          0.75,
+          0.36
+        ],
+        "accepts_asset_ids": [
+          "FAC_OFFICE_PC_01",
+          "FAC_OFFICE_DUAL_PC_01"
+        ],
+        "accepts_stages": [],
+        "capacity": 1,
+        "trigger_level": 0
+      }
+    ]
+  },
+  "mesh_url": "./assets/glb/FAC_OFFICE_MANAGER_DESK_01.glb"
+}

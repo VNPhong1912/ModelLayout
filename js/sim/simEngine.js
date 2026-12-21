@@ -169,6 +169,7 @@ export class FactorySimEngine {
   }
 
   setActiveLines(lineKeysOrAll = 'ALL') {
+    this._lineActiveCache = null;
     if (lineKeysOrAll === 'ALL' || lineKeysOrAll === null || lineKeysOrAll === undefined) {
       this.activeLineFilter = 'ALL';
       this.activeLineKeys = null;
@@ -194,10 +195,14 @@ export class FactorySimEngine {
 
   _isLineActiveInSim(simLineKey = '') {
     // QUY TẮC BẮT BUỘC: CHỈ chuyền / OP / máy nằm TRONG vạch 5S quy định mới được chạy mô phỏng!
-    const norm = normalizeLabelKey(simLineKey || '');
-    if (!norm) return false;
-    if (this.activeLineKeys === null) return true;
-    return this.activeLineKeys.has(norm);
+    if (!simLineKey) return false;
+    if (!this._lineActiveCache) this._lineActiveCache = new Map();
+    const cached = this._lineActiveCache.get(simLineKey);
+    if (cached !== undefined) return cached;
+    const norm = normalizeLabelKey(simLineKey);
+    const res = !norm ? false : (this.activeLineKeys === null ? true : this.activeLineKeys.has(norm));
+    this._lineActiveCache.set(simLineKey, res);
+    return res;
   }
 
   setSimConfig(patch = {}) {
@@ -2426,6 +2431,7 @@ export class FactorySimEngine {
         const wb = nearOpBenches[bi];
         const bid = wb.part.id;
         if ((wb.part.levelId || 'lv-1') !== lvId) continue;
+        if (wb.part.linkedOpId && wb.part.linkedOpId !== part.id) continue;
         if (!this._canOpAccessLineTarget(opLineKey, wb.simLineKey, wb.slotWorld.x, wb.slotWorld.z, lvId)) continue;
         const meta = scoreTarget(wb.slotWorld.x, wb.slotWorld.z, 3.8);
         if (!meta) continue;
@@ -3226,6 +3232,9 @@ export class FactorySimEngine {
   }
 
   _reconcileAfterRebuild() {
+    this._lineActiveCache = null;
+    this._opTopoCache = null;
+    this._animPartEntries = null;
     this._finalizeBlockingSpatialGrid();
     this._refreshNodeAccCache(true);
     const validOpIds = new Set(this.operators.map(o => o.part.id));
@@ -4877,6 +4886,7 @@ export class FactorySimEngine {
       this._fastForwardState.cancelRequested = false;
       this._fastForwardState.progressPct = 100;
       this._syncVehicleVisuals();
+      this.crowdFlow?._sync3DVisuals?.();
       this._animateMovableNodes(0);
       this._syncVisuals();
       this.scene3d?.requestRender?.();
@@ -4895,24 +4905,18 @@ export class FactorySimEngine {
 
     let animDt = 0;
     if (liveRaf && !headless && !bypassRunning) {
-      // Vòng lặp trực tiếp trên trình duyệt: tích phân bước cố định độc lập FPS (1/60s ở <=2x, 0.05s ở 4x/8x)
-      // kèm trần tối đa 8 bước/khung hình chống dồn tải (anti-spiral-of-death) trên máy yếu.
+      // Chia đều frameSimDt thành các bước con <= MAX_SUBSTEP_DT (0.05s) với trần 8 bước/khung hình:
+      // mỗi khung hình tiến lượng thời gian đồng đều, triệt tiêu hoàn toàn nhịp giật 1-1-2 ở 4x và 0-2 ở 1x!
       const spd = Math.max(0.1, Number(this.speed) || 1);
-      const stepDt = spd > 2 ? MAX_SUBSTEP_DT : (1 / 60);
       const MAX_STEPS_PER_FRAME = 8;
       const clampedRaw = Math.min(0.05, Math.max(0.001, Number(rawDt) || (1 / 60)));
-      this._liveStepAccum = (this._liveStepAccum || 0) + clampedRaw * spd;
-      const maxAccum = stepDt * (MAX_STEPS_PER_FRAME + 0.5);
-      if (this._liveStepAccum > maxAccum) {
-        this._liveStepAccum = maxAccum;
+      const frameSimDt = Math.min(MAX_SUBSTEP_DT * MAX_STEPS_PER_FRAME, clampedRaw * spd);
+      const nSteps = Math.max(1, Math.min(MAX_STEPS_PER_FRAME, Math.ceil(frameSimDt / MAX_SUBSTEP_DT)));
+      const subDt = frameSimDt / nSteps;
+      for (let i = 0; i < nSteps; i++) {
+        this._stepPhysics(subDt, i < nSteps - 1);
       }
-      let stepsRun = 0;
-      while (this._liveStepAccum >= stepDt * 0.999 && stepsRun < MAX_STEPS_PER_FRAME) {
-        this._liveStepAccum = Math.max(0, this._liveStepAccum - stepDt);
-        stepsRun += 1;
-        this._stepPhysics(stepDt, this._liveStepAccum >= stepDt * 0.999 && stepsRun < MAX_STEPS_PER_FRAME);
-      }
-      animDt = stepsRun > 0 ? stepsRun * stepDt : clampedRaw * spd;
+      animDt = frameSimDt;
     } else {
       const maxRaw = headless ? 2.0 : 0.5;
       const mult = headless ? 1 : this.speed;
@@ -5111,16 +5115,26 @@ export class FactorySimEngine {
     // 3. Advance 2-Level Jig Lifters (strictly bounded [0.25m, 0.80m], offsetY in [-0.55, 0.0])
     this._stepLifters(dt);
 
-    // 4. Index flow items per node for anti-collision headway & whole-belt end-sensor stop
-    const byNode = new Map();
-    for (const it of this.items) {
+    // 4. Index flow items per node for anti-collision headway & whole-belt end-sensor stop (Wave 45D: reuse Map + array pool)
+    const byNode = this._physByNodeMap || (this._physByNodeMap = new Map());
+    const arrPool = this._physByNodePool || (this._physByNodePool = []);
+    for (const arr of byNode.values()) {
+      arr.length = 0;
+      arrPool.push(arr);
+    }
+    byNode.clear();
+    for (let ii = 0; ii < this.items.length; ii++) {
+      const it = this.items[ii];
       if (it.location !== 'flow') continue;
       let arr = byNode.get(it.nodeId);
-      if (!arr) { arr = []; byNode.set(it.nodeId, arr); }
+      if (!arr) {
+        arr = arrPool.length ? arrPool.pop() : [];
+        byNode.set(it.nodeId, arr);
+      }
       arr.push(it);
     }
     for (const arr of byNode.values()) {
-      arr.sort((a, b) => b.distM - a.distM);
+      if (arr.length > 1) arr.sort((a, b) => b.distM - a.distM);
       for (let i = 0; i < arr.length; i++) arr[i]._nodeSortIdx = i;
     }
 
@@ -5307,13 +5321,19 @@ export class FactorySimEngine {
           const isXfer = stName === 'STN_WAIT_TRANSFER' || stName === 'STN_PLACE_TRANSFER';
           const dropId = isXfer ? o.transferTarget?.conveyorId : (o.activeDropConvId || o.targetConveyorId);
           if (dropId) {
+            const dropNode = this.nodes.get(dropId);
             const mergeD = isXfer
               ? (o.activeDropDistM ?? o.transferTarget?.dropDistM ?? o.placeDistM)
               : (o.activeDropDistM ?? o.placeDistM);
-            const holdLine = Math.max(0.05, mergeD - 0.30);
-            let hArr = mergeHoldLinesByNode.get(dropId);
-            if (!hArr) { hArr = []; mergeHoldLinesByNode.set(dropId, hArr); }
-            hArr.push(holdLine);
+            // When transferring onto an empty Jig at the head of a Jig-loop conveyor,
+            // do not freeze newly placed products at 0.05m (they must advance forward so returning empty Jigs can enter).
+            const skipJigHeadHold = Boolean(isXfer && dropNode?.hasLineJigLoop && mergeD <= 0.45);
+            if (!skipJigHeadHold) {
+              const holdLine = Math.max(0.05, mergeD - 0.30);
+              let hArr = mergeHoldLinesByNode.get(dropId);
+              if (!hArr) { hArr = []; mergeHoldLinesByNode.set(dropId, hArr); }
+              hArr.push(holdLine);
+            }
           }
         }
       }
@@ -5613,7 +5633,11 @@ export class FactorySimEngine {
               it.onJig = false;
               this.jigsReleased += 1;
               this._bumpLineStat(node.simLineKey || it.simLineKey, 'jigsReleased', 1);
-              this._startLifterCycle(node, 'down_spawn_jig', null);
+              this._startLifterCycle(node, 'down_spawn_jig', null, {
+                jigType: it.jigType || node.lineJigType || 'JIG_CARRIER_01',
+                loopGroupId: it.loopGroupId || node.lineJigGroupId || null,
+                simLineKey: node.simLineKey || it.simLineKey || ''
+              });
             }
           } else if (it.onJig && normalizeLabelKey(it.stage) === 'NG' && !this._hasNgHandlerOnConveyor(node)) {
             // Unhandled NG reject on Jig reaching end-of-line Down Lifter -> eject NG & lower empty Jig cleanly into return loop!
@@ -6201,20 +6225,29 @@ export class FactorySimEngine {
     }
   }
 
-  _startLifterCycle(node, mode, item) {
+  _startLifterCycle(node, mode, item, spawnMeta = null) {
     const ls = node.lifterState;
     ls.active = true;
     ls.mode = mode;
     ls.timer = 0;
     ls.carryingItemId = item ? item.id : null;
     if (mode === 'down_spawn_jig') {
+      ls.carryJigType = spawnMeta?.jigType || node.lineJigType || 'JIG_CARRIER_01';
+      ls.carryLoopGroupId = spawnMeta?.loopGroupId ?? node.lineJigGroupId ?? null;
+      ls.carryLineKey = spawnMeta?.simLineKey || node.simLineKey || '';
       ls.phase = 'move_vertical';
       ls.offsetY = 0.0;
     } else if (mode === 'up_carry_jig') {
+      ls.carryJigType = null;
+      ls.carryLoopGroupId = null;
+      ls.carryLineKey = '';
       ls.phase = 'slide_in';
       ls.offsetY = -0.55;
       if (item && node.lowerInWorld) item.worldOverride = { ...node.lowerInWorld };
     } else {
+      ls.carryJigType = null;
+      ls.carryLoopGroupId = null;
+      ls.carryLineKey = '';
       ls.phase = 'slide_in';
       ls.offsetY = 0.0;
       if (item && node.upperInWorld) item.worldOverride = { ...node.upperInWorld };
@@ -6270,6 +6303,9 @@ export class FactorySimEngine {
             const spawned = {
               id: `jig-${this._itemSeq++}`,
               kind: 'jig',
+              jigType: ls.carryJigType || node.lineJigType || 'JIG_CARRIER_01',
+              loopGroupId: ls.carryLoopGroupId ?? node.lineJigGroupId ?? null,
+              simLineKey: ls.carryLineKey || node.simLineKey || '',
               location: 'lifter_ride',
               nodeId: node.part.id,
               distM: 0,
@@ -6932,13 +6968,37 @@ export class FactorySimEngine {
   }
 
   _createStepItemsIndex() {
-    const EMPTY = [];
-    const itemById = new Map();
-    const flowByNode = new Map();
-    const benchById = new Map();
-    const benchByLevel = new Map();
-    const benchCountById = new Map();
-    const jigCountByLine = new Map();
+    const EMPTY = this._stepIdxEmpty || (this._stepIdxEmpty = []);
+    const s = this._stepIdxScratch || (this._stepIdxScratch = {
+      itemById: new Map(),
+      flowByNode: new Map(),
+      benchById: new Map(),
+      benchByLevel: new Map(),
+      benchCountById: new Map(),
+      jigCountByLine: new Map(),
+      arrPool: []
+    });
+    const recycleMapArrs = (m) => {
+      for (const arr of m.values()) {
+        arr.length = 0;
+        s.arrPool.push(arr);
+      }
+      m.clear();
+    };
+    const takeArr = () => (s.arrPool.length ? s.arrPool.pop() : []);
+    s.itemById.clear();
+    recycleMapArrs(s.flowByNode);
+    recycleMapArrs(s.benchById);
+    recycleMapArrs(s.benchByLevel);
+    s.benchCountById.clear();
+    s.jigCountByLine.clear();
+
+    const itemById = s.itemById;
+    const flowByNode = s.flowByNode;
+    const benchById = s.benchById;
+    const benchByLevel = s.benchByLevel;
+    const benchCountById = s.benchCountById;
+    const jigCountByLine = s.jigCountByLine;
     let totalJigCount = 0;
     let nextArrIdx = 0;
     let liveCount = 0;
@@ -6958,17 +7018,17 @@ export class FactorySimEngine {
     const attach = (it) => {
       if (it.location === 'flow' && it.nodeId) {
         let arr = flowByNode.get(it.nodeId);
-        if (!arr) { arr = []; flowByNode.set(it.nodeId, arr); }
+        if (!arr) { arr = takeArr(); flowByNode.set(it.nodeId, arr); }
         insertOrdered(arr, it);
       } else if (it.location === 'bench' && it.benchId) {
         benchCountById.set(it.benchId, (benchCountById.get(it.benchId) || 0) + 1);
         let idArr = benchById.get(it.benchId);
-        if (!idArr) { idArr = []; benchById.set(it.benchId, idArr); }
+        if (!idArr) { idArr = takeArr(); benchById.set(it.benchId, idArr); }
         insertOrdered(idArr, it);
         const wb = this.workbenches.get(it.benchId);
         const blv = wb ? (wb.part.levelId || 'lv-1') : 'lv-1';
         let lvArr = benchByLevel.get(blv);
-        if (!lvArr) { lvArr = []; benchByLevel.set(blv, lvArr); }
+        if (!lvArr) { lvArr = takeArr(); benchByLevel.set(blv, lvArr); }
         insertOrdered(lvArr, it);
       }
     };
@@ -7096,11 +7156,8 @@ export class FactorySimEngine {
     };
   }
 
-  _stepOperators(dt) {
-    if (!this.operators.length) return;
-    const idx = this._createStepItemsIndex();
-    this._stepItemsIdx = idx;
-
+  _getOpTopoCache() {
+    if (this._opTopoCache) return this._opTopoCache;
     let hasBenchInputOp = false;
     const operatorById = new Map();
     const outOpsByScope = new Map();
@@ -7202,6 +7259,41 @@ export class FactorySimEngine {
       scopedTestStationsCache.set(ck, hit);
       return hit;
     };
+
+    this._opTopoCache = {
+      hasBenchInputOp,
+      operatorById,
+      outOpsByScope,
+      packersByScope,
+      opsByStream,
+      hasTestOpByStream,
+      palletStationById,
+      palletStationByOutOp,
+      palletStationsByScope,
+      getScopedContainers,
+      getScopedTestStations
+    };
+    return this._opTopoCache;
+  }
+
+  _stepOperators(dt) {
+    if (!this.operators.length) return;
+    const idx = this._createStepItemsIndex();
+    this._stepItemsIdx = idx;
+
+    const {
+      hasBenchInputOp,
+      operatorById,
+      outOpsByScope,
+      packersByScope,
+      opsByStream,
+      hasTestOpByStream,
+      palletStationById,
+      palletStationByOutOp,
+      palletStationsByScope,
+      getScopedContainers,
+      getScopedTestStations
+    } = this._getOpTopoCache();
 
     const itemMatchesOpStream = (it, op) => !it?.streamKey || !op?.streamKey || it.streamKey === op.streamKey;
 
@@ -9122,7 +9214,7 @@ export class FactorySimEngine {
             op.state = 'STN_PLACE_TRANSFER';
             op.timer = placeT;
           }
-        } else if (this._canPlaceOnConveyor(dropConv, dropD)) {
+        } else if (this._canPlaceOnConveyor(dropConv, dropD, null, true)) {
           op.state = 'STN_PLACE_TRANSFER';
           op.timer = placeT;
         }
@@ -9131,7 +9223,7 @@ export class FactorySimEngine {
         const dropConv = op.transferTarget ? this.nodes.get(op.transferTarget.conveyorId) : null;
         if (!item || !dropConv) { op.state = 'IDLE'; op.heldItemId = null; continue; }
         const targetDropD = op.activeDropDistM ?? op.transferTarget.dropDistM;
-        if (!this._canPlaceOnConveyor(dropConv, targetDropD, op.claimedBeltJigId)) {
+        if (!this._canPlaceOnConveyor(dropConv, targetDropD, op.claimedBeltJigId, true)) {
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           op.state = 'STN_WAIT_TRANSFER';
           continue;
@@ -9354,14 +9446,14 @@ export class FactorySimEngine {
             op.state = 'STN_PLACE';
             op.timer = placeT;
           }
-        } else if (this._canPlaceOnConveyor(convNode, op.placeDistM)) {
+        } else if (this._canPlaceOnConveyor(convNode, op.placeDistM, null, true)) {
           op.state = 'STN_PLACE';
           op.timer = placeT;
         }
       } else if (op.state === 'STN_PLACE') {
         const item = idx.get(op.heldItemId);
         if (!item || !convNode) { op.state = 'IDLE'; op.heldItemId = null; continue; }
-        if (!this._canPlaceOnConveyor(convNode, op.placeDistM, op.claimedBeltJigId)) {
+        if (!this._canPlaceOnConveyor(convNode, op.placeDistM, op.claimedBeltJigId, true)) {
           item.worldOverride = { x: op.curPos.x, y: op.curPos.y + 0.96, z: op.curPos.z };
           op.state = 'STN_WAIT_PLACE';
           continue;
@@ -9993,73 +10085,75 @@ export class FactorySimEngine {
       if (agv.pendingPlacedCargo) agv.pendingPlacedCargo = null;
 
       // Khi xe đặt hẳn cả cụm Pallet + thùng con sang điểm tập kết 5S (clone lưới 3D thật tại đích, giới hạn tối đa 64 cụm!)
-      if (agv.pendingDeliveredClone) {
-        const dc = agv.pendingDeliveredClone;
-        agv.pendingDeliveredClone = null;
-        if (THREE && this.scene3d.simGroup?.parent && pGroups) {
+      const pendingClones = (Array.isArray(agv.pendingDeliveredClones) && agv.pendingDeliveredClones.length)
+        ? agv.pendingDeliveredClones.splice(0, agv.pendingDeliveredClones.length)
+        : (agv.pendingDeliveredClone ? [agv.pendingDeliveredClone] : []);
+      agv.pendingDeliveredClone = null;
+      if (pendingClones.length && THREE && this.scene3d.simGroup?.parent && pGroups) {
+        const sanitizeDeliveredClone = (rootClone) => {
+          const dropNodes = [];
+          rootClone.traverse(o => {
+            if (o.userData) o.userData.partId = null;
+            if (o.userData?.isOpLinkBadge || o.userData?.isFlowBadge || o.isLineSegments) {
+              dropNodes.push(o);
+            }
+          });
+          for (const dn of dropNodes) dn.parent?.remove?.(dn);
+        };
+        for (let dci = 0; dci < pendingClones.length; dci++) {
+          const dc = pendingClones[dci];
           const rootGrp = pGroups.get(dc.rootContainerId)?.group;
-          if (rootGrp?.clone) {
-            if (!this.deliveredGroup) {
-              this.deliveredGroup = new THREE.Group();
-              this.deliveredGroup.name = 'simDeliveredPallets';
-              this.scene3d.simGroup.parent.add(this.deliveredGroup);
-            }
-            while (this.deliveredGroup.children.length >= 64) {
-              const oldest = this.deliveredGroup.children[0];
-              this.deliveredGroup.remove(oldest);
-              this._disposeDeliveredObject(oldest);
-            }
-            const cloneLvId = dc.levelId || agv.currentLevelId || agv.part?.levelId || 'lv-1';
-            const spOff = this.store.getSpatialPointExplodeOffsetMm
-              ? this.store.getSpatialPointExplodeOffsetMm(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
-              : { dx: 0, dy: this.store.getLevelExplodeOffsetMm?.(cloneLvId) || 0, dz: 0, workshopId: null };
-            const ptMode = this.store.getSpatialPointDisplayMode
-              ? this.store.getSpatialPointDisplayMode(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
-              : (this._isLevelShownInView(cloneLvId) ? 'full' : 'hidden');
-            const cloneVis = this.store?.floorPickerOpen ? (ptMode !== 'hidden') : (ptMode === 'full');
-
-            const cluster = new THREE.Group();
-            cluster.userData = {
-              levelId: cloneLvId,
-              workshopId: spOff.workshopId || null,
-              baseRealX: dc.dropPosM.x,
-              baseRealY: dc.dropPosM.y,
-              baseRealZ: dc.dropPosM.z
-            };
-            cluster.position.set(dc.dropPosM.x + spOff.dx * 0.001, dc.dropPosM.y + spOff.dy * 0.001, dc.dropPosM.z + spOff.dz * 0.001);
-            cluster.visible = cloneVis;
-
-            const sanitizeDeliveredClone = (rootClone) => {
-              const dropNodes = [];
-              rootClone.traverse(o => {
-                if (o.userData) o.userData.partId = null;
-                if (o.userData?.isOpLinkBadge || o.userData?.isFlowBadge || o.isLineSegments) {
-                  dropNodes.push(o);
-                }
-              });
-              for (const dn of dropNodes) dn.parent?.remove?.(dn);
-            };
-            const clonedRoot = rootGrp.clone();
-            clonedRoot.position.set(0, 0, 0);
-            clonedRoot.rotation.y = dc.dropRotY;
-            sanitizeDeliveredClone(clonedRoot);
-            cluster.add(clonedRoot);
-
-            const cosD = Math.cos(dc.dropRotY);
-            const sinD = Math.sin(dc.dropRotY);
-            for (const ch of dc.carriedChildren || []) {
-              const cGrp = pGroups.get(ch.id)?.group;
-              if (!cGrp?.clone) continue;
-              const clonedCh = cGrp.clone();
-              const rx = ch.relX * cosD + ch.relZ * sinD;
-              const rz = -ch.relX * sinD + ch.relZ * cosD;
-              clonedCh.position.set(rx, ch.relY, rz);
-              clonedCh.rotation.y = dc.dropRotY + ch.relRotY;
-              sanitizeDeliveredClone(clonedCh);
-              cluster.add(clonedCh);
-            }
-            this.deliveredGroup.add(cluster);
+          if (!rootGrp?.clone) continue;
+          if (!this.deliveredGroup) {
+            this.deliveredGroup = new THREE.Group();
+            this.deliveredGroup.name = 'simDeliveredPallets';
+            this.scene3d.simGroup.parent.add(this.deliveredGroup);
           }
+          while (this.deliveredGroup.children.length >= 64) {
+            const oldest = this.deliveredGroup.children[0];
+            this.deliveredGroup.remove(oldest);
+            this._disposeDeliveredObject(oldest);
+          }
+          const cloneLvId = dc.levelId || agv.currentLevelId || agv.part?.levelId || 'lv-1';
+          const spOff = this.store.getSpatialPointExplodeOffsetMm
+            ? this.store.getSpatialPointExplodeOffsetMm(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
+            : { dx: 0, dy: this.store.getLevelExplodeOffsetMm?.(cloneLvId) || 0, dz: 0, workshopId: null };
+          const ptMode = this.store.getSpatialPointDisplayMode
+            ? this.store.getSpatialPointDisplayMode(cloneLvId, dc.dropPosM.x * 1000, dc.dropPosM.z * 1000)
+            : (this._isLevelShownInView(cloneLvId) ? 'full' : 'hidden');
+          const cloneVis = this.store?.floorPickerOpen ? (ptMode !== 'hidden') : (ptMode === 'full');
+
+          const cluster = new THREE.Group();
+          cluster.userData = {
+            levelId: cloneLvId,
+            workshopId: spOff.workshopId || null,
+            baseRealX: dc.dropPosM.x,
+            baseRealY: dc.dropPosM.y,
+            baseRealZ: dc.dropPosM.z
+          };
+          cluster.position.set(dc.dropPosM.x + spOff.dx * 0.001, dc.dropPosM.y + spOff.dy * 0.001, dc.dropPosM.z + spOff.dz * 0.001);
+          cluster.visible = cloneVis;
+
+          const clonedRoot = rootGrp.clone();
+          clonedRoot.position.set(0, 0, 0);
+          clonedRoot.rotation.y = dc.dropRotY;
+          sanitizeDeliveredClone(clonedRoot);
+          cluster.add(clonedRoot);
+
+          const cosD = Math.cos(dc.dropRotY);
+          const sinD = Math.sin(dc.dropRotY);
+          for (const ch of dc.carriedChildren || []) {
+            const cGrp = pGroups.get(ch.id)?.group;
+            if (!cGrp?.clone) continue;
+            const clonedCh = cGrp.clone();
+            const rx = ch.relX * cosD + ch.relZ * sinD;
+            const rz = -ch.relX * sinD + ch.relZ * cosD;
+            clonedCh.position.set(rx, ch.relY, rz);
+            clonedCh.rotation.y = dc.dropRotY + ch.relRotY;
+            sanitizeDeliveredClone(clonedCh);
+            cluster.add(clonedCh);
+          }
+          this.deliveredGroup.add(cluster);
         }
       }
 
@@ -10100,11 +10194,51 @@ export class FactorySimEngine {
       if (it.holdRemaining > 0) inlineBusyNodes.add(it.nodeId);
     }
 
-    for (const [partId, entry] of pGroups.entries()) {
+    // Wave 45B: chỉ duyệt các thiết bị thực sự có movableNodes hoặc là thang hàng (bỏ qua ~300+ kết cấu tĩnh mỗi khung hình)
+    const pGroupSize = pGroups.size;
+    if (!this._animPartEntries || this._animPartGroupsRef !== pGroups || this._animPartGroupsSize !== pGroupSize) {
+      const list = [];
+      for (const [partId, entry] of pGroups.entries()) {
+        const mNodes = entry?.movableNodes;
+        const hasMov = Boolean(
+          mNodes && (
+            mNodes.roller_group || mNodes.belt_pitch_marks || mNodes.end_sensor_led ||
+            (Array.isArray(mNodes.andonNodes) && mNodes.andonNodes.length) ||
+            mNodes.stopper_pin || mNodes.lifter_platform || mNodes.door_panel ||
+            mNodes.lid_pivot || mNodes.press_head || mNodes.door_left || mNodes.door_right || mNodes.status_led ||
+            (Array.isArray(mNodes.pthCoolingFans) && mNodes.pthCoolingFans.length) ||
+            mNodes.lane_y1 || mNodes.lane_y2 || mNodes.lane_y_center || mNodes.gantry_x_head ||
+            this.nodes.get(partId)?._cachedRailDevices?.length ||
+            this.vehicleFlow?.elevators?.has(partId)
+          )
+        );
+        if (hasMov) list.push([partId, entry]);
+      }
+      this._animPartEntries = list;
+      this._animPartGroupsRef = pGroups;
+      this._animPartGroupsSize = pGroupSize;
+    }
+
+    const levelVisCache = this._animLevelVisCache || (this._animLevelVisCache = new Map());
+    levelVisCache.clear();
+    const isLvVisible = (lvId) => {
+      if (dt <= 0) return true;
+      let v = levelVisCache.get(lvId);
+      if (v === undefined) {
+        v = this._isLevelShownInView(lvId);
+        levelVisCache.set(lvId, v);
+      }
+      return v;
+    };
+
+    const animEntries = this._animPartEntries;
+    for (let ai = 0; ai < animEntries.length; ai++) {
+      const partId = animEntries[ai][0];
+      const entry = animEntries[ai][1];
       const mNodes = entry.movableNodes || {};
       const sNode = this.nodes.get(partId);
       const pLvId = entry.part?.levelId || 'lv-1';
-      const levelVisible = dt <= 0 || this._isLevelShownInView(pLvId);
+      const levelVisible = isLvVisible(pLvId);
 
       // 1. Roller rotation (ONLY around local axle pivot!) + Belt Pitch Marks scrolling + End Sensor LED
       // QUY TẮC BẮT BUỘC: Băng tải nằm ngoài vạch vàng 5S hoặc thuộc chuyền đang bỏ tích chọn TUYỆT ĐỐI KHÔNG QUAY / KHÔNG CUỘN!
@@ -10152,9 +10286,12 @@ export class FactorySimEngine {
         const trig = Boolean(sNode?.sensorTriggered);
         mNodes.end_sensor_led.visible = activeOn;
         if (mNodes.end_sensor_beam) mNodes.end_sensor_beam.visible = activeOn;
-        const col = trig ? '#ef4444' : '#22c55e';
-        mNodes.end_sensor_led.material.color.set(col);
-        mNodes.end_sensor_led.material.emissive.set(trig ? '#b91c1c' : '#16a34a');
+        const colHex = trig ? 0xef4444 : 0x22c55e;
+        if (mNodes.end_sensor_led.userData._lastLedHex !== colHex) {
+          mNodes.end_sensor_led.userData._lastLedHex = colHex;
+          mNodes.end_sensor_led.material.color.setHex(colHex);
+          mNodes.end_sensor_led.material.emissive.setHex(trig ? 0xb91c1c : 0x16a34a);
+        }
       }
 
       // 1a. Tháp đèn Andon 3 tầng sống (Xanh = Đang chạy · Vàng nhấp nháy = Dừng/Chờ cảm biến · Đỏ = Báo lỗi MTTR)
@@ -10175,19 +10312,16 @@ export class FactorySimEngine {
           } else if (nd.name === 'andon_red' && nd.material) {
             nd.material.emissiveIntensity = stateMode === 'red' ? (1.4 + 0.9 * pulse) : 0.14;
           } else if (nd.name === 'andon_halo' && nd.material) {
-            if (stateMode === 'green') {
-              nd.material.color.set('#22c55e');
-              nd.material.opacity = 0.44;
-            } else if (stateMode === 'amber') {
-              nd.material.color.set('#f59e0b');
-              nd.material.opacity = 0.30 + 0.34 * pulse;
-            } else if (stateMode === 'red') {
-              nd.material.color.set('#ef4444');
-              nd.material.opacity = 0.45 + 0.35 * pulse;
-            } else {
-              nd.material.color.set('#22c55e');
-              nd.material.opacity = 0.16;
+            const haloHex = stateMode === 'amber' ? 0xf59e0b : (stateMode === 'red' ? 0xef4444 : 0x22c55e);
+            if (nd.userData._lastHaloHex !== haloHex) {
+              nd.userData._lastHaloHex = haloHex;
+              nd.material.color.setHex(haloHex);
             }
+            nd.material.opacity = stateMode === 'green'
+              ? 0.44
+              : (stateMode === 'amber'
+                  ? (0.30 + 0.34 * pulse)
+                  : (stateMode === 'red' ? (0.45 + 0.35 * pulse) : 0.16));
           }
         }
       }
@@ -10204,20 +10338,31 @@ export class FactorySimEngine {
           if (dev.kind === 'start_button') {
             const waitingBelt = dev.scope === 'belt' && Boolean(sNode.waitingForStartButton);
             const holdingJig = dev.scope === 'jig' && stoppedRailKeys.has(`${partId}\0${dev.id}`);
-            const col = recentlyPulsed ? '#4ade80' : (waitingBelt || holdingJig ? '#f59e0b' : '#22c55e');
-            const emi = recentlyPulsed ? '#22c55e' : (waitingBelt || holdingJig ? '#b45309' : '#15803d');
-            led.material.color.set(col);
-            led.material.emissive.set(emi);
+            const colHex = recentlyPulsed ? 0x4ade80 : (waitingBelt || holdingJig ? 0xf59e0b : 0x22c55e);
+            const emiHex = recentlyPulsed ? 0x22c55e : (waitingBelt || holdingJig ? 0xb45309 : 0x15803d);
+            if (led.userData._lastColHex !== colHex) {
+              led.userData._lastColHex = colHex;
+              led.material.color.setHex(colHex);
+              led.material.emissive.setHex(emiHex);
+            }
             if ('emissiveIntensity' in led.material) {
               led.material.emissiveIntensity = recentlyPulsed ? 1.15 : (waitingBelt || holdingJig ? 0.85 : 0.4);
             }
           } else if (dev.kind === 'stop_sensor') {
             const triggered = stoppedRailKeys.has(`${partId}\0${dev.id}`);
-            led.material.color.set(triggered ? '#ef4444' : '#f97316');
-            led.material.emissive.set(triggered ? '#b91c1c' : '#7c2d12');
+            const colHex = triggered ? 0xef4444 : 0xf97316;
+            if (led.userData._lastColHex !== colHex) {
+              led.userData._lastColHex = colHex;
+              led.material.color.setHex(colHex);
+              led.material.emissive.setHex(triggered ? 0xb91c1c : 0x7c2d12);
+            }
           } else {
-            led.material.color.set(recentlyPulsed ? '#38bdf8' : '#0284c7');
-            led.material.emissive.set(recentlyPulsed ? '#0ea5e9' : '#0369a1');
+            const colHex = recentlyPulsed ? 0x38bdf8 : 0x0284c7;
+            if (led.userData._lastColHex !== colHex) {
+              led.userData._lastColHex = colHex;
+              led.material.color.setHex(colHex);
+              led.material.emissive.setHex(recentlyPulsed ? 0x0ea5e9 : 0x0369a1);
+            }
           }
         }
       }
@@ -10248,6 +10393,52 @@ export class FactorySimEngine {
         const testBusy = Boolean(tsEntry && (tsEntry.state === 'TESTING' || tsEntry.state === 'LOADING'));
         const base = mNodes.door_panel.userData._basePos || { x: 0, y: mNodes.door_panel.position.y, z: 0 };
         mNodes.door_panel.position.y = base.y + (inlineBusy || testBusy ? -0.18 : 0.18);
+      }
+
+      // 4a. Wave 40 Lightweight 1-2 Joint Animations (Clamshell Lid, Press Head, Walk-In Burn-In Double Doors, Status LED)
+      if (levelVisible && (mNodes.lid_pivot || mNodes.press_head || mNodes.door_left || mNodes.door_right || mNodes.status_led)) {
+        const inlineBusy = inlineBusyNodes.has(partId);
+        const tsEntry = this.testStations.get(partId);
+        const isTesting = Boolean(inlineBusy || (tsEntry && tsEntry.state === 'TESTING'));
+        const isLoading = Boolean(tsEntry && (tsEntry.state === 'LOADING' || tsEntry.state === 'DONE_WAIT_UNLOAD' || tsEntry.state === 'RESERVED_UNLOAD'));
+        const lerpK = dt > 0 ? Math.min(1, dt * 8.5) : 1;
+
+        if (mNodes.lid_pivot) {
+          const baseR = mNodes.lid_pivot.userData._baseRot || { x: 0, y: 0, z: 0 };
+          const tgtX = isTesting ? baseR.x : baseR.x - 0.92;
+          mNodes.lid_pivot.rotation.x += (tgtX - mNodes.lid_pivot.rotation.x) * lerpK;
+        }
+        if (mNodes.press_head) {
+          const baseP = mNodes.press_head.userData._basePos || { x: mNodes.press_head.position.x, y: mNodes.press_head.position.y, z: mNodes.press_head.position.z };
+          const tgtY = isTesting ? baseP.y - 0.105 : baseP.y;
+          mNodes.press_head.position.y += (tgtY - mNodes.press_head.position.y) * lerpK;
+        }
+        if (mNodes.door_left) {
+          const baseR = mNodes.door_left.userData._baseRot || { x: 0, y: 0, z: 0 };
+          const tgtY = isLoading ? baseR.y - 0.95 : baseR.y;
+          mNodes.door_left.rotation.y += (tgtY - mNodes.door_left.rotation.y) * lerpK;
+        }
+        if (mNodes.door_right) {
+          const baseR = mNodes.door_right.userData._baseRot || { x: 0, y: 0, z: 0 };
+          const tgtY = isLoading ? baseR.y + 0.95 : baseR.y;
+          mNodes.door_right.rotation.y += (tgtY - mNodes.door_right.rotation.y) * lerpK;
+        }
+        if (mNodes.status_led && mNodes.status_led.material && !Array.isArray(mNodes.status_led.material) && mNodes.status_led.material.emissive) {
+          if (!mNodes.status_led.userData._clonedLedMat) {
+            mNodes.status_led.material = mNodes.status_led.material.clone();
+            mNodes.status_led.material.userData = { ...(mNodes.status_led.material.userData || {}), _sharedCached: false };
+            mNodes.status_led.userData._clonedLedMat = true;
+          }
+          if (mNodes.status_led.userData._baseColorHex === undefined && mNodes.status_led.material.color) {
+            mNodes.status_led.userData._baseColorHex = mNodes.status_led.material.color.getHex();
+          }
+          if (mNodes.status_led.userData._baseEmissiveHex === undefined) {
+            mNodes.status_led.userData._baseEmissiveHex = mNodes.status_led.material.emissive.getHex();
+          }
+          const hex = isTesting ? 0xf59e0b : (tsEntry?.lastResult === 'NG' ? 0xef4444 : 0x22c55e);
+          mNodes.status_led.material.color.setHex(hex);
+          mNodes.status_led.material.emissive.setHex(hex);
+        }
       }
 
       // 4b. PTH Chain Conveyor Overhead Cooling Fan Bank (pth_cooling_fan_*)
@@ -10399,6 +10590,14 @@ export class FactorySimEngine {
         }
         if (obj.name === 'static_demo_jigs') {
           obj.visible = true;
+        }
+        if (
+          (obj.name === 'status_led' || obj === entry.movableNodes?.status_led) &&
+          obj.material &&
+          !Array.isArray(obj.material)
+        ) {
+          if (obj.material.color) obj.material.color.setHex(obj.userData._baseColorHex ?? 0x22c55e);
+          if (obj.material.emissive) obj.material.emissive.setHex(obj.userData._baseEmissiveHex ?? 0x22c55e);
         }
       }
     }
@@ -10849,18 +11048,59 @@ export class FactorySimEngine {
         }
       }
 
+      const isUnexplodedNormal = Boolean(
+        !this.store?.floorPickerOpen &&
+        !this.store?._explodedLevels &&
+        !((this.store?.explodeProgress || 0) > 0.001) &&
+        this.store?.spatialScopeMode !== 'workshop' &&
+        !this.store?.workshopCustomFlags
+      );
+      const fastLvSpatial = isUnexplodedNormal ? (this._syncFastLvSpatial || (this._syncFastLvSpatial = new Map())) : null;
+      if (fastLvSpatial) fastLvSpatial.clear();
+      const zeroOff = { dx: 0, dy: 0, dz: 0, workshopId: null };
+
       for (let i = 0; i < entryCount; i++) {
         const ent = entryPool[i];
         const lvId = ent.levelId || 'lv-1';
-        const rxMm = ent.px * 1000;
-        const rzMm = ent.pz * 1000;
-        const ptMode = this.store?.getSpatialPointDisplayMode
-          ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
-          : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
-
-        const spOff = this.store?.getSpatialPointExplodeOffsetMm
-          ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
-          : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
+        let ptMode = 'full';
+        let spOff = zeroOff;
+        if (fastLvSpatial) {
+          let lvRec = fastLvSpatial.get(lvId);
+          if (!lvRec) {
+            const wsList = this.store?.getWorkshopsForLevel ? this.store.getWorkshopsForLevel(lvId) : null;
+            if (!wsList || wsList.length <= 1) {
+              const mode = this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full';
+              lvRec = { single: true, ptMode: mode, spOff: { dx: 0, dy: 0, dz: 0, workshopId: wsList?.[0]?.id || null } };
+            } else {
+              lvRec = { single: false };
+            }
+            fastLvSpatial.set(lvId, lvRec);
+          }
+          if (lvRec.single) {
+            ptMode = lvRec.ptMode;
+            spOff = lvRec.spOff;
+            if (ptMode === 'hidden') continue;
+          } else {
+            const rxMm = ent.px * 1000;
+            const rzMm = ent.pz * 1000;
+            ptMode = this.store?.getSpatialPointDisplayMode
+              ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
+              : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+            if (ptMode === 'hidden') continue;
+            spOff = this.store?.getSpatialPointExplodeOffsetMm
+              ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
+              : zeroOff;
+          }
+        } else {
+          const rxMm = ent.px * 1000;
+          const rzMm = ent.pz * 1000;
+          ptMode = this.store?.getSpatialPointDisplayMode
+            ? this.store.getSpatialPointDisplayMode(lvId, rxMm, rzMm)
+            : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+          spOff = this.store?.getSpatialPointExplodeOffsetMm
+            ? this.store.getSpatialPointExplodeOffsetMm(lvId, rxMm, rzMm)
+            : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(lvId) : 0, dz: 0, workshopId: null };
+        }
         const wsId = spOff.workshopId || '';
         const spKey = `${lvId}|${wsId}`;
         let spRec = this._instSimGroups.get(spKey);
@@ -10924,7 +11164,7 @@ export class FactorySimEngine {
               spRec.group.remove(batch.instMesh);
               batch.instMesh.dispose?.();
             }
-            let cap = Math.max(16, batch.capacity || 16);
+            let cap = Math.max(64, batch.capacity || 64);
             while (cap < n) cap *= 2;
             const inst = new THREE.InstancedMesh(batch.geo, batch.mat, cap);
             if (inst.instanceMatrix?.setUsage && THREE.DynamicDrawUsage) {

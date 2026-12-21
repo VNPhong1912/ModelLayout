@@ -85,6 +85,7 @@
         "capacity": 1,
         "trigger_level": 0
       }
-    ]
+    ],
+    "supports_smt_feeder_acc": true
   }
 }

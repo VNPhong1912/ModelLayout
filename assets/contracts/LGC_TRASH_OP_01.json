@@ -1,0 +1,26 @@
+{
+  "asset_id": "LGC_TRASH_OP_01",
+  "group_id": 9,
+  "name": "Thùng rác OP",
+  "display_name": "Thùng rác OP",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.32,
+      0.414,
+      0.3
+    ],
+    "color": "#1e293b"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.08,
+    "left": 0.08,
+    "right": 0.08
+  },
+  "movable_nodes": [],
+  "traits": {
+    "grabbable": true
+  },
+  "mesh_url": "./assets/glb/LGC_TRASH_OP_01.glb"
+}

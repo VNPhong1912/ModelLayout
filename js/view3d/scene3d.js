@@ -4,7 +4,18 @@
 //         Kèm Chế độ Dự phòng 3D Offline thuần Canvas nếu mất mạng Internet!
 // ==========================================================================
 
-import { degToRad, getPartWorldPorts } from '../core/snap.js';
+import {
+  degToRad,
+  getPartWorldPorts,
+  isStairPart,
+  isRailingPart,
+  isPartitionPart,
+  isPartitionDoorPart,
+  isTrashChutePart,
+  resolveTrashChuteSpan,
+  getStairGeometryMetrics,
+  getBarrierWallSegmentsWorldM
+} from '../core/snap.js';
 import {
   resolveOpRoutingRule,
   resolveStageColor,
@@ -29,6 +40,1012 @@ import { FLOOR_MARKING_BY_ID, FLOOR_MARKING_TYPES, isPalletLikePart } from '../s
 import { formatLineLabel, t } from '../core/i18n.js';
 
 const MM_TO_M = 0.001; // 1000 mm = 1.0 unit (meter) trong không gian 3D để chống Z-fighting
+
+const _archResCache = new WeakMap();
+
+function _getArchPool(THREE) {
+  let pool = _archResCache.get(THREE);
+  if (!pool) {
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    unitBox.userData = { ...(unitBox.userData || {}), _sharedCached: true };
+    const unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
+    unitCyl.userData = { ...(unitCyl.userData || {}), _sharedCached: true };
+    pool = { unitBox, unitCyl, mats: new Map() };
+    _archResCache.set(THREE, pool);
+  }
+  return pool;
+}
+
+function _getArchMat(THREE, pool, key, spec) {
+  if (pool.mats.has(key)) return pool.mats.get(key);
+  const m = new THREE.MeshStandardMaterial(spec);
+  m.userData = { ...(m.userData || {}), _sharedCached: true };
+  pool.mats.set(key, m);
+  return m;
+}
+
+function _buildArchMaterials(THREE, pool, tex, isThumb = false) {
+  const mat = (key, spec) => _getArchMat(THREE, pool, key, spec);
+  const pbrTex = tex || {};
+  return {
+    tile: mat(pbrTex.lightGrayTileMap ? 'tile_map' : 'tile_flat', {
+      color: 0xe6eaef,
+      map: pbrTex.lightGrayTileMap || null,
+      roughness: 0.72,
+      metalness: 0.04
+    }),
+    tileCap: mat('tile_cap', { color: 0xd8dde3, roughness: 0.58, metalness: 0.08 }),
+    concrete: mat('concrete', { color: 0xcbd2d9, roughness: 0.82, metalness: 0.04 }),
+    stoneCool: mat('stone_cool', { color: 0xc8d1db, roughness: 0.62, metalness: 0.06 }),
+    esdPearl: mat('esd_pearl', { color: 0xe2e8f0, roughness: 0.38, metalness: 0.06 }),
+    nosingDark: mat('nosing_dark', { color: 0x334155, roughness: 0.38, metalness: 0.68 }),
+    nosingHazard: mat(pbrTex.hazardStripeMap ? 'nosing_hazard_map' : 'nosing_hazard_flat', {
+      color: pbrTex.hazardStripeMap ? 0xffffff : 0xfacc15,
+      map: pbrTex.hazardStripeMap || null,
+      roughness: 0.45,
+      metalness: 0.14
+    }),
+    hazard: mat(pbrTex.hazardStripeMap ? 'hazard_map' : 'hazard_flat', {
+      color: pbrTex.hazardStripeMap ? 0xffffff : 0xeab308,
+      map: pbrTex.hazardStripeMap || null,
+      roughness: 0.42,
+      metalness: 0.22
+    }),
+    steelDark: mat('steel_dark', { color: 0x3b4654, roughness: 0.42, metalness: 0.72 }),
+    steelTread: mat('steel_tread', { color: 0x8f9aa8, roughness: 0.36, metalness: 0.78 }),
+    galvFrame: mat('galv_frame', { color: 0xaab4be, roughness: 0.40, metalness: 0.80 }),
+    galvGrate: mat(pbrTex.galvGratingMap ? 'galv_grate_map' : 'galv_grate_flat', {
+      color: pbrTex.galvGratingMap ? 0xdbe2e8 : 0x9ca3af,
+      map: pbrTex.galvGratingMap || null,
+      roughness: 0.44,
+      metalness: 0.76
+    }),
+    inox: mat('inox', { color: 0xd9e1e8, roughness: 0.24, metalness: 0.90 }),
+    aluSilver: mat('alu_silver', { color: 0xc2cbd4, roughness: 0.30, metalness: 0.82 }),
+    aluDark: mat('alu_dark', { color: 0x2f3742, roughness: 0.36, metalness: 0.70 }),
+    whiteCoat: mat('white_coat', { color: 0xf1f5f9, roughness: 0.36, metalness: 0.18 }),
+    yellow: mat('rail_yellow', { color: 0xf5b70a, roughness: 0.36, metalness: 0.28 }),
+    red: mat('rail_red', { color: 0xdc2626, roughness: 0.38, metalness: 0.26 }),
+    glassClear: mat(isThumb ? 'glass_clear_thumb' : 'glass_clear', {
+      color: 0xc8e8f6,
+      roughness: 0.08,
+      metalness: 0.08,
+      transparent: true,
+      opacity: isThumb ? 0.42 : 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    }),
+    glassFrostBand: mat(pbrTex.frostedBandGlassMap ? 'glass_frost_band_map' : 'glass_frost_band_flat', {
+      color: 0xdcecf5,
+      map: pbrTex.frostedBandGlassMap || null,
+      alphaMap: pbrTex.frostedBandAlphaMap || null,
+      roughness: 0.18,
+      metalness: 0.06,
+      transparent: true,
+      opacity: pbrTex.frostedBandAlphaMap ? 0.95 : 0.45,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    }),
+    glassFrost: mat('glass_frost', {
+      color: 0xdde8f0,
+      roughness: 0.34,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    }),
+    wireMesh: mat(pbrTex.wireMeshMap ? 'wire_mesh_map' : 'wire_mesh_flat', {
+      color: pbrTex.wireMeshMap ? 0xffffff : 0x475569,
+      map: pbrTex.wireMeshMap || null,
+      alphaMap: pbrTex.wireMeshAlphaMap || null,
+      roughness: 0.45,
+      metalness: 0.62,
+      transparent: true,
+      alphaTest: pbrTex.wireMeshAlphaMap ? 0.30 : 0.0,
+      opacity: pbrTex.wireMeshAlphaMap ? 1.0 : 0.52,
+      side: THREE.DoubleSide
+    }),
+    felt: mat(pbrTex.acousticFeltMap ? 'felt_map' : 'felt_flat', {
+      color: 0xd2d8df,
+      map: pbrTex.acousticFeltMap || null,
+      roughness: 0.88,
+      metalness: 0.02
+    }),
+    panelGray: mat('panel_gray', { color: 0xd5dbe1, roughness: 0.56, metalness: 0.08 }),
+    cleanPanel: mat('clean_panel', { color: 0xf2f0ea, roughness: 0.38, metalness: 0.08 }),
+    gasket: mat('gasket', { color: 0x262c34, roughness: 0.72, metalness: 0.10 }),
+    slabThumb: mat('slab_thumb', { color: 0xbec6cf, roughness: 0.80, metalness: 0.04 }),
+    hdpeYellow: mat('chute_hdpe_yellow', { color: 0xf0b914, roughness: 0.42, metalness: 0.06 }),
+    hdpeCharcoal: mat('chute_hdpe_charcoal', { color: 0x374151, roughness: 0.50, metalness: 0.14 }),
+    binGreen: mat('chute_bin_green', { color: 0x2f8548, roughness: 0.44, metalness: 0.10 }),
+    binAmber: mat('chute_bin_amber', { color: 0xc2863a, roughness: 0.44, metalness: 0.10 })
+  };
+}
+
+/**
+ * Dựng hình học 3D PBR dùng chung cho Cầu thang (S1–S6), Lan can (R1–R6) và Vách ngăn văn phòng (P1–P6).
+ * Tái sử dụng chung unitBox/unitCyl & bảng vật liệu `_sharedCached: true` giữa Scene3D và StudioThumbRenderer.
+ */
+export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
+  const pool = _getArchPool(THREE);
+  const tex = getStudioPbrTextures(THREE);
+  const isThumb = Boolean(opts.isThumb);
+  const state = opts.state || 'full';
+  const canPick = Boolean(opts.canPick);
+  const pickList = opts.pickables || null;
+  const customGetMat = typeof opts.getMat === 'function' ? opts.getMat : null;
+  const partId = part?.id || '__arch__';
+  const lib = _buildArchMaterials(THREE, pool, tex, isThumb);
+
+  const g = new THREE.Group();
+  const resolveMat = (matObj, fallbackHex) => {
+    if (customGetMat && state !== 'full') {
+      return customGetMat(fallbackHex || '#94a3b8', state, Boolean(opts.isSel), matObj?.transparent ? (matObj.opacity ?? 0.45) : 1);
+    }
+    if (opts.isSel && customGetMat && !matObj?.transparent) {
+      return customGetMat(fallbackHex || '#38bdf8', 'full', true, 1);
+    }
+    return matObj;
+  };
+  const addBox = (sx, sy, sz, px, py, pz, matObj, fallbackHex, target = g, rotZ = 0, cast = true) => {
+    const m = new THREE.Mesh(pool.unitBox, resolveMat(matObj, fallbackHex));
+    m.scale.set(Math.max(0.004, sx), Math.max(0.004, sy), Math.max(0.004, sz));
+    m.position.set(px, py, pz);
+    if (rotZ) m.rotation.z = rotZ;
+    m.castShadow = cast && state === 'full' && !isThumb && !matObj?.transparent;
+    m.receiveShadow = state === 'full' && !isThumb;
+    m.userData.partId = partId;
+    target.add(m);
+    if (canPick && pickList) pickList.push(m);
+    return m;
+  };
+  const addCyl = (d, h, px, py, pz, matObj, fallbackHex, target = g, rotZ = 0) => {
+    const m = new THREE.Mesh(pool.unitCyl, resolveMat(matObj, fallbackHex));
+    m.scale.set(Math.max(0.006, d), Math.max(0.006, h), Math.max(0.006, d));
+    m.position.set(px, py, pz);
+    if (rotZ) m.rotation.z = rotZ;
+    m.castShadow = state === 'full' && !isThumb;
+    m.receiveShadow = state === 'full' && !isThumb;
+    m.userData.partId = partId;
+    target.add(m);
+    if (canPick && pickList) pickList.push(m);
+    return m;
+  };
+
+  // --- 1. CẦU THANG (6 kiểu S1–S6 × thẳng / chữ L / chữ U) ---
+  if (isStairPart(part)) {
+    const sm = getStairGeometryMetrics(part);
+    const style = part.stairStyle || 'steel_industrial';
+    const isSolid = style === 'light_gray_tile' || style === 'concrete_nosing' || style === 'glass_inox' || style === 'cleanroom_esd';
+    const bodyMat =
+      style === 'light_gray_tile' ? lib.tile :
+      style === 'concrete_nosing' ? lib.concrete :
+      style === 'glass_inox' ? lib.stoneCool :
+      style === 'cleanroom_esd' ? lib.esdPearl :
+      style === 'open_galvanized' ? lib.galvFrame :
+      lib.steelDark;
+    const treadMat =
+      style === 'light_gray_tile' ? lib.tile :
+      style === 'concrete_nosing' ? lib.concrete :
+      style === 'glass_inox' ? lib.stoneCool :
+      style === 'cleanroom_esd' ? lib.esdPearl :
+      style === 'open_galvanized' ? lib.galvGrate :
+      lib.steelTread;
+    const nosingMat =
+      style === 'concrete_nosing' ? lib.nosingHazard :
+      style === 'light_gray_tile' ? lib.nosingDark :
+      style === 'cleanroom_esd' ? lib.aluSilver :
+      null;
+    const railMat =
+      style === 'light_gray_tile' || style === 'glass_inox' ? lib.inox :
+      style === 'concrete_nosing' ? lib.aluDark :
+      style === 'cleanroom_esd' ? lib.whiteCoat :
+      style === 'open_galvanized' ? lib.red :
+      lib.yellow;
+    const railHex = style === 'open_galvanized' ? '#dc2626' : (style === 'steel_industrial' ? '#f5b70a' : '#cbd5e1');
+    const useGlassPanel = style === 'glass_inox';
+    const useMidRail = style === 'steel_industrial' || style === 'open_galvanized' || style === 'cleanroom_esd' || style === 'concrete_nosing';
+    const useRoundRail = style === 'light_gray_tile' || style === 'glass_inox';
+
+    const addLandingSlab = (rect, yTopM) => {
+      const lLen = Math.max(0.25, (rect.lxMax - rect.lxMin) * MM_TO_M);
+      const lWid = Math.max(0.25, (rect.lzMax - rect.lzMin) * MM_TO_M);
+      const cx = ((rect.lxMin + rect.lxMax) * 0.5) * MM_TO_M;
+      const cz = ((rect.lzMin + rect.lzMax) * 0.5) * MM_TO_M;
+      const thick = isSolid ? 0.18 : 0.085;
+      addBox(lLen, thick, lWid, cx, yTopM - thick * 0.5, cz, treadMat, '#94a3b8');
+      if (isSolid && style === 'light_gray_tile') {
+        addBox(lLen + 0.01, 0.024, lWid + 0.01, cx, yTopM - thick - 0.012, cz, lib.tileCap, '#cbd5e1');
+      }
+    };
+
+    const addLandingRailSeg = (x0M, z0M, x1M, z1M, yTopM) => {
+      const dx = x1M - x0M;
+      const dz = z1M - z0M;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.12) return;
+      const rg = new THREE.Group();
+      rg.position.set(x0M, yTopM, z0M);
+      rg.rotation.y = -Math.atan2(dz, dx);
+      const postCount = Math.max(2, Math.ceil(segLen / 0.9) + 1);
+      for (let pi = 0; pi < postCount; pi++) {
+        const px = (pi / (postCount - 1)) * segLen;
+        if (useRoundRail) addCyl(0.042, 0.98, px, 0.49, 0, railMat, railHex, rg);
+        else addBox(0.042, 0.98, 0.042, px, 0.49, 0, railMat, railHex, rg);
+      }
+      if (useRoundRail) addCyl(0.048, segLen + 0.03, segLen * 0.5, 0.98, 0, railMat, railHex, rg, Math.PI * 0.5);
+      else addBox(segLen + 0.02, 0.046, 0.046, segLen * 0.5, 0.98, 0, railMat, railHex, rg);
+      if (useGlassPanel) {
+        addBox(Math.max(0.08, segLen - 0.06), 0.72, 0.014, segLen * 0.5, 0.50, 0, lib.glassClear, '#bae6fd', rg, 0, false);
+      } else if (useMidRail) {
+        addBox(segLen, 0.030, 0.030, segLen * 0.5, 0.52, 0, railMat, railHex, rg);
+      }
+      g.add(rg);
+    };
+
+    const addFlightRun = (x0M, z0M, y0M, x1M, z1M, y1M, fwM) => {
+      const dx = x1M - x0M;
+      const dz = z1M - z0M;
+      const dy = y1M - y0M;
+      const runM = Math.max(0.45, Math.hypot(dx, dz));
+      const yaw = Math.atan2(dz, dx);
+      const slopeLen = Math.hypot(runM, dy);
+      const slopeAng = Math.atan2(dy, runM);
+      const fg = new THREE.Group();
+      fg.position.set(x0M, y0M, z0M);
+      fg.rotation.y = -yaw;
+
+      const steps = Math.max(4, Math.min(20, Math.round(dy / 0.18)));
+      const stepRun = runM / steps;
+      const stepRise = dy / steps;
+
+      if (isSolid) {
+        // Thân dầm xiên đặc liền khối (kiểu gạch / bê tông / đá / ESD)
+        const soffit = addBox(slopeLen, 0.22, fwM * 0.98, runM * 0.5, dy * 0.5 - 0.11, 0, bodyMat, '#cbd5e1', fg, slopeAng);
+        soffit.receiveShadow = state === 'full' && !isThumb;
+      }
+      for (let s = 0; s < steps; s++) {
+        const sx = (s + 0.5) * stepRun;
+        const sy = (s + 1) * stepRise;
+        if (isSolid) {
+          addBox(stepRun + 0.012, stepRise + 0.02, fwM * 0.98, sx, sy - (stepRise + 0.02) * 0.5, 0, treadMat, '#cbd5e1', fg);
+        } else {
+          addBox(stepRun * 0.96, 0.042, fwM * 0.90, sx, sy - 0.021, 0, treadMat, '#94a3b8', fg);
+        }
+        if (nosingMat) {
+          addBox(0.046, 0.020, fwM * 0.98, s * stepRun + 0.020, sy + 0.004, 0, nosingMat, '#facc15', fg, 0, false);
+        }
+      }
+
+      for (const sideSign of [-1, 1]) {
+        const szOff = sideSign * fwM * 0.46;
+        if (!isSolid) {
+          addBox(slopeLen, 0.13, 0.055, runM * 0.5, dy * 0.5 - 0.055, szOff, bodyMat, '#475569', fg, slopeAng);
+        }
+        for (const tPost of [0.04, 0.35, 0.67, 0.96]) {
+          if (useRoundRail) addCyl(0.042, 0.98, tPost * runM, tPost * dy + 0.49, szOff, railMat, railHex, fg);
+          else addBox(0.042, 0.98, 0.042, tPost * runM, tPost * dy + 0.49, szOff, railMat, railHex, fg);
+        }
+        if (useRoundRail) {
+          addCyl(0.048, slopeLen + 0.04, runM * 0.5, dy * 0.5 + 0.98, szOff, railMat, railHex, fg, slopeAng + Math.PI * 0.5);
+        } else {
+          addBox(slopeLen + 0.03, 0.046, 0.046, runM * 0.5, dy * 0.5 + 0.98, szOff, railMat, railHex, fg, slopeAng);
+        }
+        if (useGlassPanel) {
+          addBox(slopeLen - 0.10, 0.68, 0.014, runM * 0.5, dy * 0.5 + 0.50, szOff, lib.glassClear, '#bae6fd', fg, slopeAng, false);
+        } else if (useMidRail) {
+          addBox(slopeLen, 0.030, 0.030, runM * 0.5, dy * 0.5 + 0.52, szOff, railMat, railHex, fg, slopeAng);
+        }
+      }
+      g.add(fg);
+    };
+
+    const hM = sm.H * MM_TO_M;
+    if (sm.shape === 'stairs_l') {
+      const fwM = sm.fw * MM_TO_M;
+      const lowZ = sm.lowLaneZ * MM_TO_M;
+      const highX = sm.highLaneX * MM_TO_M;
+      addFlightRun((-sm.L * 0.5) * MM_TO_M, lowZ, 0, (sm.L * 0.5 - sm.fw) * MM_TO_M, lowZ, hM * 0.5, fwM);
+      addLandingSlab(sm.midLandingRect, hM * 0.5);
+      addLandingRailSeg(sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMax * MM_TO_M, hM * 0.5);
+      addLandingRailSeg(sm.midLandingRect.lxMin * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, hM * 0.5);
+      addFlightRun(highX, (-sm.W * 0.5 + sm.fw) * MM_TO_M, hM * 0.5, highX, (sm.W * 0.5 - sm.topLand) * MM_TO_M, hM, fwM);
+      addLandingSlab(sm.landingRect, hM);
+      addLandingRailSeg(sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, hM);
+      addLandingRailSeg(sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, hM);
+      const legH = Math.max(0.2, hM * 0.5 - 0.12);
+      addBox(0.085, legH, 0.085, (sm.midLandingRect.lxMax - 60) * MM_TO_M, legH * 0.5, (sm.midLandingRect.lzMin + 60) * MM_TO_M, bodyMat, '#475569');
+      addBox(0.085, legH, 0.085, (sm.midLandingRect.lxMax - 60) * MM_TO_M, legH * 0.5, (sm.midLandingRect.lzMax - 60) * MM_TO_M, bodyMat, '#475569');
+    } else if (sm.shape === 'stairs_u') {
+      const fwM = sm.fw * MM_TO_M;
+      const laneLowZ = sm.laneLowZ * MM_TO_M;
+      const laneHighZ = sm.laneHighZ * MM_TO_M;
+      addFlightRun((-sm.L * 0.5) * MM_TO_M, laneLowZ, 0, (sm.L * 0.5 - sm.midL) * MM_TO_M, laneLowZ, hM * 0.5, fwM);
+      addLandingSlab(sm.midLandingRect, hM * 0.5);
+      addLandingRailSeg(sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMax * MM_TO_M, hM * 0.5);
+      addLandingRailSeg(sm.midLandingRect.lxMin * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMin * MM_TO_M, hM * 0.5);
+      addLandingRailSeg(sm.midLandingRect.lxMin * MM_TO_M, sm.midLandingRect.lzMax * MM_TO_M, sm.midLandingRect.lxMax * MM_TO_M, sm.midLandingRect.lzMax * MM_TO_M, hM * 0.5);
+      addFlightRun((sm.L * 0.5 - sm.midL) * MM_TO_M, laneHighZ, hM * 0.5, (-sm.L * 0.5 + sm.topL) * MM_TO_M, laneHighZ, hM, fwM);
+      addLandingSlab(sm.landingRect, hM);
+      addLandingRailSeg(sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, hM);
+      addLandingRailSeg(sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, hM);
+      const legH = Math.max(0.2, hM * 0.5 - 0.12);
+      addBox(0.085, legH, 0.085, (sm.midLandingRect.lxMax - 60) * MM_TO_M, legH * 0.5, (sm.midLandingRect.lzMin + 60) * MM_TO_M, bodyMat, '#475569');
+      addBox(0.085, legH, 0.085, (sm.midLandingRect.lxMax - 60) * MM_TO_M, legH * 0.5, (sm.midLandingRect.lzMax - 60) * MM_TO_M, bodyMat, '#475569');
+    } else {
+      addFlightRun((-sm.L * 0.5) * MM_TO_M, 0, 0, (sm.L * 0.5 - sm.landingL) * MM_TO_M, 0, hM, sm.W * MM_TO_M);
+      addLandingSlab(sm.landingRect, hM);
+      addLandingRailSeg(sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMin * MM_TO_M, hM);
+      addLandingRailSeg(sm.landingRect.lxMin * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, sm.landingRect.lxMax * MM_TO_M, sm.landingRect.lzMax * MM_TO_M, hM);
+    }
+    return g;
+  }
+
+  const L = Math.max(0.2, Number(part.l || 2000) * MM_TO_M);
+  const W = Math.max(0.04, Number(part.w || 80) * MM_TO_M);
+  const H = Math.max(0.4, Number(part.h || 1050) * MM_TO_M);
+
+  // --- 2. LAN CAN BẢO VỆ (6 kiểu R1–R6) ---
+  if (isRailingPart(part)) {
+    const rStyle = part.railingStyle || 'yellow_steel';
+    const baseY = isThumb ? 0.07 : 0.0;
+    if (isThumb) {
+      addBox(L + 0.16, 0.07, Math.max(0.32, W + 0.24), 0, 0.035, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+    const postCount = Math.max(2, Math.ceil(L / 1.0) + 1);
+    const spanX = Math.max(0.16, L - 0.06);
+
+    if (rStyle === 'gray_tile_parapet') {
+      const wallH = Math.max(0.55, H - 0.19);
+      const wallW = Math.max(0.13, W);
+      addBox(L, wallH, wallW, 0, baseY + wallH * 0.5, 0, lib.tile, '#d8dde3');
+      addBox(L + 0.03, 0.048, wallW + 0.03, 0, baseY + wallH + 0.024, 0, lib.tileCap, '#cbd5e1');
+      for (let i = 0; i < postCount; i++) {
+        const px = -spanX * 0.5 + (i / (postCount - 1)) * spanX;
+        addCyl(0.036, 0.13, px, baseY + wallH + 0.11, 0, lib.inox, '#d9e1e8');
+      }
+      addCyl(0.046, L + 0.04, 0, baseY + wallH + 0.18, 0, lib.inox, '#d9e1e8', g, Math.PI * 0.5);
+    } else if (rStyle === 'inox_3bar') {
+      for (let i = 0; i < postCount; i++) {
+        const px = -spanX * 0.5 + (i / (postCount - 1)) * spanX;
+        addCyl(0.11, 0.014, px, baseY + 0.007, 0, lib.inox, '#d9e1e8');
+        addCyl(0.044, H, px, baseY + H * 0.5, 0, lib.inox, '#d9e1e8');
+      }
+      addCyl(0.052, L + 0.04, 0, baseY + H - 0.024, 0, lib.inox, '#d9e1e8', g, Math.PI * 0.5);
+      for (const f of [0.28, 0.50, 0.72]) {
+        addCyl(0.020, L, 0, baseY + H * f, 0, lib.inox, '#d9e1e8', g, Math.PI * 0.5);
+      }
+    } else if (rStyle === 'glass_inox') {
+      for (let i = 0; i < postCount; i++) {
+        const px = -spanX * 0.5 + (i / (postCount - 1)) * spanX;
+        addBox(0.12, 0.016, 0.12, px, baseY + 0.008, 0, lib.inox, '#d9e1e8');
+        addBox(0.046, H, 0.046, px, baseY + H * 0.5, 0, lib.inox, '#d9e1e8');
+      }
+      addCyl(0.052, L + 0.04, 0, baseY + H - 0.024, 0, lib.inox, '#d9e1e8', g, Math.PI * 0.5);
+      const bayCount = Math.max(1, postCount - 1);
+      const bayW = spanX / bayCount;
+      for (let bi = 0; bi < bayCount; bi++) {
+        const cx = -spanX * 0.5 + (bi + 0.5) * bayW;
+        addBox(Math.max(0.10, bayW - 0.08), H - 0.22, 0.014, cx, baseY + (H - 0.08) * 0.5 + 0.04, 0, lib.glassClear, '#bae6fd', g, 0, false);
+        addBox(0.04, 0.04, 0.036, cx - bayW * 0.5 + 0.045, baseY + 0.26, 0, lib.aluDark, '#475569');
+        addBox(0.04, 0.04, 0.036, cx - bayW * 0.5 + 0.045, baseY + H - 0.22, 0, lib.aluDark, '#475569');
+      }
+    } else if (rStyle === 'wire_mesh') {
+      for (let i = 0; i < postCount; i++) {
+        const px = -spanX * 0.5 + (i / (postCount - 1)) * spanX;
+        addBox(0.12, 0.016, 0.12, px, baseY + 0.008, 0, lib.aluDark, '#334155');
+        addBox(0.052, H, 0.052, px, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+      }
+      addBox(L, 0.048, 0.048, 0, baseY + H - 0.024, 0, lib.aluDark, '#334155');
+      addBox(L, 0.11, 0.028, 0, baseY + 0.065, 0, lib.aluDark, '#334155');
+      const bayCount = Math.max(1, postCount - 1);
+      const bayW = spanX / bayCount;
+      for (let bi = 0; bi < bayCount; bi++) {
+        const cx = -spanX * 0.5 + (bi + 0.5) * bayW;
+        addBox(Math.max(0.10, bayW - 0.08), H - 0.22, 0.016, cx, baseY + (H + 0.06) * 0.5, 0, lib.wireMesh, '#475569', g, 0, false);
+      }
+    } else {
+      const rMat = rStyle === 'hazard_stripe' ? lib.hazard : lib.yellow;
+      const rHex = rStyle === 'hazard_stripe' ? '#eab308' : '#f5b70a';
+      for (let i = 0; i < postCount; i++) {
+        const px = -spanX * 0.5 + (i / (postCount - 1)) * spanX;
+        addBox(0.12, 0.016, 0.12, px, baseY + 0.008, 0, rMat, rHex);
+        addBox(0.050, H, 0.050, px, baseY + H * 0.5, 0, rMat, rHex);
+      }
+      addBox(L, 0.048, 0.048, 0, baseY + H - 0.024, 0, rMat, rHex);
+      addBox(L, 0.042, 0.042, 0, baseY + H * 0.54, 0, rMat, rHex);
+      addBox(L, 0.12, 0.028, 0, baseY + 0.07, 0, rMat, rHex);
+    }
+    return g;
+  }
+
+  // --- 3. VÁCH NGĂN VĂN PHÒNG (6 kiểu P1–P6) ---
+  if (isPartitionPart(part)) {
+    const isDoor = isPartitionDoorPart(part);
+    const pStyle = isDoor ? 'glass_door' : (part.partitionStyle || 'full_glass');
+    const baseY = isThumb ? 0.07 : 0.0;
+    if (isThumb) {
+      addBox(L + 0.16, 0.07, Math.max(0.36, W + 0.28), 0, 0.035, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+
+    if (pStyle === 'glass_door' || isDoor) {
+      const fr = lib.aluDark;
+      // Cột biên trái, cột cạnh cửa tại -L/2 + 1.02, cột biên phải
+      const doorEnd = Math.min(L * 0.5 - 0.08, -L * 0.5 + 1.02);
+      const doorW = Math.max(0.55, doorEnd - (-L * 0.5 + 0.08));
+      const doorCx = -L * 0.5 + 0.08 + doorW * 0.5;
+      const sideStart = doorEnd;
+      const sideW = Math.max(0.10, L * 0.5 - sideStart - 0.05);
+      const doorH = Math.min(2.14, H - 0.06);
+
+      addBox(0.08, H, W, -L * 0.5 + 0.04, baseY + H * 0.5, 0, fr, '#334155');
+      addBox(0.06, H, W, sideStart, baseY + H * 0.5, 0, fr, '#334155');
+      addBox(0.06, H, W, L * 0.5 - 0.03, baseY + H * 0.5, 0, fr, '#334155');
+      addBox(L, 0.065, W, 0, baseY + H - 0.032, 0, fr, '#334155');
+      if (H > doorH + 0.12) {
+        addBox(doorW + 0.06, 0.055, W, doorCx, baseY + doorH + 0.028, 0, fr, '#334155');
+        addBox(doorW, H - doorH - 0.10, 0.016, doorCx, baseY + doorH + (H - doorH) * 0.5, 0, lib.glassClear, '#bae6fd', g, 0, false);
+      }
+      // Cánh cửa kính nhôm có dải mờ + tay nắm inox + cùi chỏ hơi
+      addBox(0.042, doorH - 0.04, 0.044, -L * 0.5 + 0.11, baseY + doorH * 0.5, 0, fr, '#334155');
+      addBox(0.042, doorH - 0.04, 0.044, doorEnd - 0.05, baseY + doorH * 0.5, 0, fr, '#334155');
+      addBox(doorW - 0.02, 0.055, 0.044, doorCx, baseY + doorH - 0.03, 0, fr, '#334155');
+      addBox(doorW - 0.02, 0.075, 0.044, doorCx, baseY + 0.038, 0, fr, '#334155');
+      addBox(Math.max(0.20, doorW - 0.12), Math.max(0.50, doorH - 0.15), 0.014, doorCx, baseY + doorH * 0.5, 0, lib.glassFrostBand, '#dbeafe', g, 0, false);
+      addCyl(0.022, 0.44, doorEnd - 0.14, baseY + 1.05, 0.052, lib.inox, '#e2e8f0');
+      addCyl(0.022, 0.44, doorEnd - 0.14, baseY + 1.05, -0.052, lib.inox, '#e2e8f0');
+      addBox(0.18, 0.048, 0.055, -L * 0.5 + 0.24, baseY + doorH - 0.08, 0.042, lib.aluSilver, '#cbd5e1');
+      // Ô kính cố định bên phải
+      if (sideW > 0.15) {
+        addBox(sideW, 0.06, W, sideStart + sideW * 0.5 + 0.025, baseY + 0.03, 0, fr, '#334155');
+        addBox(sideW, H - 0.12, 0.016, sideStart + sideW * 0.5 + 0.025, baseY + H * 0.5, 0, lib.glassFrostBand, '#dbeafe', g, 0, false);
+      }
+    } else if (pStyle === 'half_panel_glass') {
+      const fr = lib.aluSilver;
+      const midH = Math.min(1.12, H * 0.48);
+      const bayCount = Math.max(1, Math.round(L / 1.2));
+      const bayW = L / bayCount;
+      addBox(L, 0.055, W, 0, baseY + H - 0.028, 0, fr, '#cbd5e1');
+      addBox(L, 0.055, W, 0, baseY + midH, 0, fr, '#cbd5e1');
+      addBox(L, 0.065, W, 0, baseY + 0.032, 0, fr, '#cbd5e1');
+      for (let i = 0; i <= bayCount; i++) {
+        addBox(0.055, H, W, -L * 0.5 + i * bayW, baseY + H * 0.5, 0, fr, '#cbd5e1');
+      }
+      addBox(L - 0.04, midH - 0.08, W * 0.62, 0, baseY + midH * 0.5, 0, lib.panelGray, '#cbd5e1');
+      addBox(L - 0.04, H - midH - 0.08, 0.016, 0, baseY + midH + (H - midH) * 0.5, 0, lib.glassClear, '#bae6fd', g, 0, false);
+    } else if (pStyle === 'low_cubicle') {
+      const fr = lib.aluSilver;
+      const topGlassH = Math.min(0.32, H * 0.24);
+      const lowerH = Math.max(0.60, H - topGlassH - 0.08);
+      const bayCount = Math.max(1, Math.round(L / 1.0));
+      const bayW = L / bayCount;
+      addBox(L, 0.042, W + 0.01, 0, baseY + H - 0.021, 0, fr, '#cbd5e1');
+      addBox(L, 0.038, W + 0.01, 0, baseY + lowerH + 0.04, 0, fr, '#cbd5e1');
+      addBox(L, 0.065, W + 0.01, 0, baseY + 0.033, 0, fr, '#cbd5e1');
+      for (let i = 0; i <= bayCount; i++) {
+        const px = -L * 0.5 + i * bayW;
+        addBox(0.045, H, W + 0.01, px, baseY + H * 0.5, 0, fr, '#cbd5e1');
+        // Chân đứng chữ T di động
+        addBox(0.048, 0.022, 0.44, px, baseY + 0.011, 0, fr, '#94a3b8');
+      }
+      addBox(L - 0.04, lowerH - 0.04, W * 0.72, 0, baseY + lowerH * 0.5 + 0.04, 0, lib.felt, '#b8c0ca');
+      addBox(L - 0.04, topGlassH, 0.014, 0, baseY + lowerH + 0.06 + topGlassH * 0.5, 0, lib.glassFrost, '#dbeafe', g, 0, false);
+    } else if (pStyle === 'cleanroom_panel') {
+      const bayCount = Math.max(1, Math.round(L / 1.2));
+      const bayW = L / bayCount;
+      addBox(L, H, W, 0, baseY + H * 0.5, 0, lib.cleanPanel, '#f1f5f9');
+      addBox(L + 0.01, 0.095, W + 0.016, 0, baseY + 0.048, 0, lib.aluSilver, '#cbd5e1');
+      addBox(L + 0.01, 0.045, W + 0.012, 0, baseY + H - 0.022, 0, lib.aluSilver, '#cbd5e1');
+      for (let i = 1; i < bayCount; i++) {
+        addBox(0.018, H, W + 0.008, -L * 0.5 + i * bayW, baseY + H * 0.5, 0, lib.aluSilver, '#cbd5e1');
+      }
+      for (let bi = 0; bi < bayCount; bi++) {
+        const cx = -L * 0.5 + (bi + 0.5) * bayW;
+        const winW = Math.min(0.62, bayW * 0.54);
+        const winH = Math.min(0.76, H * 0.34);
+        const winY = baseY + H * 0.56;
+        addBox(winW + 0.05, winH + 0.05, W + 0.014, cx, winY, 0, lib.gasket, '#1f2937');
+        addBox(winW, winH, W + 0.022, cx, winY, 0, lib.glassClear, '#bae6fd', g, 0, false);
+      }
+    } else if (pStyle === 'solid_acoustic') {
+      const bayCount = Math.max(1, Math.round(L / 0.85));
+      const bayW = L / bayCount;
+      addBox(L, H, W, 0, baseY + H * 0.5, 0, lib.felt, '#cbd5e1');
+      addBox(L + 0.01, 0.085, W + 0.014, 0, baseY + 0.042, 0, lib.aluSilver, '#94a3b8');
+      addBox(L + 0.01, 0.040, W + 0.012, 0, baseY + H - 0.020, 0, lib.aluSilver, '#94a3b8');
+      for (let i = 1; i < bayCount; i++) {
+        addBox(0.016, H - 0.12, W + 0.006, -L * 0.5 + i * bayW, baseY + H * 0.5 + 0.02, 0, lib.aluSilver, '#94a3b8');
+      }
+    } else {
+      // P1 — full_glass
+      const fr = lib.aluDark;
+      const bayCount = Math.max(1, Math.round(L / 1.2));
+      const bayW = L / bayCount;
+      addBox(L, 0.062, W, 0, baseY + H - 0.031, 0, fr, '#334155');
+      addBox(L, 0.062, W, 0, baseY + 0.031, 0, fr, '#334155');
+      for (let i = 0; i <= bayCount; i++) {
+        addBox(0.058, H, W, -L * 0.5 + i * bayW, baseY + H * 0.5, 0, fr, '#334155');
+      }
+      addBox(L - 0.05, H - 0.12, 0.016, 0, baseY + H * 0.5, 0, lib.glassFrostBand, '#dbeafe', g, 0, false);
+    }
+    return g;
+  }
+
+  // --- 4. CỘT THÉP CHỮ H (`st-column-h`) ---
+  if (part.shape === 'column') {
+    const baseY = isThumb ? 0.08 : 0.0;
+    const plateL = L * 1.48;
+    const plateW = W * 1.48;
+    if (isThumb) {
+      addBox(plateL + 0.18, 0.08, plateW + 0.18, 0, 0.04, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+    const flThk = Math.max(0.045, W * 0.13);
+    const webThk = Math.max(0.036, L * 0.11);
+    // Bản mã chân cột + 4 bu-lông neo + 4 bản cánh tăng cứng
+    addBox(plateL, 0.042, plateW, 0, baseY + 0.021, 0, lib.aluDark, '#334155');
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addCyl(0.036, 0.068, sx * (plateL * 0.36), baseY + 0.055, sz * (plateW * 0.36), lib.inox, '#e2e8f0');
+      }
+      // Gân tăng cứng chân cột bám cánh & bụng chữ H
+      addBox(0.028, 0.24, Math.max(0.06, plateW * 0.22), sx * (L * 0.30), baseY + 0.16, -W * 0.48, lib.steelDark, '#475569');
+      addBox(0.028, 0.24, Math.max(0.06, plateW * 0.22), sx * (L * 0.30), baseY + 0.16, W * 0.48, lib.steelDark, '#475569');
+    }
+    // 2 cánh ngoài + bụng giữa chữ H
+    const colH = Math.max(0.5, H - 0.04);
+    addBox(L, colH, flThk, 0, baseY + 0.04 + colH * 0.5, -W * 0.5 + flThk * 0.5, lib.steelDark, '#475569');
+    addBox(L, colH, flThk, 0, baseY + 0.04 + colH * 0.5, W * 0.5 - flThk * 0.5, lib.steelDark, '#475569');
+    addBox(webThk, colH, Math.max(0.08, W - flThk * 1.6), 0, baseY + 0.04 + colH * 0.5, 0, lib.galvFrame, '#94a3b8');
+    // Bản mã đỉnh liên kết kèo mái + bu-lông
+    addBox(plateL * 0.94, 0.038, plateW * 0.94, 0, baseY + H - 0.019, 0, lib.aluDark, '#334155');
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addCyl(0.032, 0.046, sx * (plateL * 0.32), baseY + H + 0.010, sz * (plateW * 0.32), lib.inox, '#e2e8f0');
+      }
+    }
+    // Dải sơn vàng cảnh báo chân cột công nghiệp
+    addBox(L + 0.014, 0.22, W + 0.014, 0, baseY + 0.36, 0, lib.hazard, '#facc15', g, 0, false);
+    return g;
+  }
+
+  // --- 5. CỬA ĐI 1 CÁNH (`st-door`) ---
+  if (part.shape === 'door') {
+    const baseY = isThumb ? 0.07 : 0.0;
+    const frameW = Math.max(0.18, W);
+    if (isThumb) {
+      addBox(L + 0.24, 0.07, frameW + 0.26, 0, 0.035, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+    // Khung bao nhôm định hình 3 cạnh + bậu nhôm
+    addBox(L, 0.075, frameW, 0, baseY + H - 0.038, 0, lib.aluDark, '#334155');
+    addBox(0.070, H, frameW, -L * 0.5 + 0.035, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    addBox(0.070, H, frameW, L * 0.5 - 0.035, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    addBox(L + 0.02, 0.024, frameW + 0.04, 0, baseY + 0.012, 0, lib.aluSilver, '#cbd5e1');
+    // Cánh cửa composite phẳng + ốp chân inox chống va đạp
+    const leafW = Math.max(0.45, L - 0.145);
+    const leafH = Math.max(1.2, H - 0.095);
+    addBox(leafW, leafH, 0.056, 0, baseY + leafH * 0.5 + 0.015, 0, lib.panelGray, '#cbd5e1');
+    addBox(leafW - 0.02, 0.22, 0.064, 0, baseY + 0.13, 0, lib.aluSilver, '#94a3b8');
+    // Ô kính quan sát dọc trên cánh + ron cao su đen
+    const winW = Math.min(0.24, leafW * 0.30);
+    const winH = Math.min(0.86, leafH * 0.42);
+    const winX = leafW * 0.16;
+    const winY = baseY + leafH * 0.62;
+    addBox(winW + 0.045, winH + 0.045, 0.066, winX, winY, 0, lib.gasket, '#1f2937');
+    addBox(winW, winH, 0.074, winX, winY, 0, lib.glassClear, '#bae6fd', g, 0, false);
+    // 3 bản lề cối trái + tay nắm gạt inox 2 mặt + ổ khóa
+    for (const fy of [0.18, 0.50, 0.82]) {
+      addCyl(0.028, 0.095, -L * 0.5 + 0.072, baseY + leafH * fy, 0.036, lib.aluDark, '#334155');
+    }
+    const hdX = L * 0.5 - 0.16;
+    for (const sz of [-1, 1]) {
+      addBox(0.044, 0.16, 0.014, hdX, baseY + 1.00, sz * 0.034, lib.inox, '#e2e8f0');
+      addBox(0.135, 0.024, 0.024, hdX - 0.048, baseY + 1.02, sz * 0.068, lib.inox, '#e2e8f0');
+    }
+    return g;
+  }
+
+  // --- 6. CỬA SỔ KÍNH (`st-window`) ---
+  if (part.shape === 'window') {
+    const baseY = isThumb ? 0.07 : 0.0;
+    const frameW = Math.max(0.16, W);
+    if (isThumb) {
+      addBox(L + 0.20, 0.07, frameW + 0.24, 0, 0.035, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+    // Khung nhôm 4 cạnh + bậu cửa nhô 2 mặt
+    addBox(L, 0.062, frameW, 0, baseY + H - 0.031, 0, lib.aluDark, '#334155');
+    addBox(L + 0.04, 0.058, frameW + 0.08, 0, baseY + 0.029, 0, lib.aluSilver, '#cbd5e1');
+    addBox(0.062, H, frameW, -L * 0.5 + 0.031, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    addBox(0.062, H, frameW, L * 0.5 - 0.031, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    // Đố dọc chia khoang + thanh ngang trên + kính cường lực trong
+    const panes = Math.max(2, Math.round(L / 0.85));
+    for (let i = 1; i < panes; i++) {
+      addBox(0.046, H - 0.10, frameW * 0.78, -L * 0.5 + (i / panes) * L, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    }
+    addBox(L - 0.10, 0.042, frameW * 0.72, 0, baseY + H * 0.70, 0, lib.aluDark, '#334155');
+    addBox(L - 0.09, H - 0.10, 0.018, 0, baseY + H * 0.5, 0, lib.glassClear, '#7dd3fc', g, 0, false);
+    return g;
+  }
+
+  // --- 7. CỬA CUỐN DỰ PHÒNG (`roller_door` — chỉ dùng khi mở file lưu cũ) ---
+  if (part.shape === 'roller_door') {
+    const baseY = isThumb ? 0.07 : 0.0;
+    const frameW = Math.max(0.20, W);
+    addBox(0.09, H, frameW * 1.15, -L * 0.5 + 0.045, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    addBox(0.09, H, frameW * 1.15, L * 0.5 - 0.045, baseY + H * 0.5, 0, lib.aluDark, '#334155');
+    addBox(L, 0.36, frameW * 1.45, 0, baseY + H - 0.18, 0, lib.steelDark, '#334155');
+    const curtainH = H * 0.34;
+    addBox(L - 0.14, curtainH, 0.055, 0, baseY + H - 0.36 - curtainH * 0.5, 0, lib.aluSilver, '#cbd5e1');
+    const slats = Math.max(3, Math.floor(curtainH / 0.14));
+    for (let si = 0; si < slats; si++) {
+      addBox(L - 0.12, 0.018, 0.068, 0, baseY + H - 0.38 - si * (curtainH / slats), 0, lib.aluDark, '#475569');
+    }
+    return g;
+  }
+
+  // --- 8. CẦU TRƯỢT / ỐNG XẢ RÁC ĐA TẦNG (7 kiểu C1–C7, hỗ trợ xuyên nhiều tầng & xoay hướng nạp/xả) ---
+  if (isTrashChutePart(part)) {
+    const style = part.chuteStyle || 'inclined_tube';
+    const L = Math.max(0.7, (Number(part.l) || 1400) * MM_TO_M);
+    const W = Math.max(0.7, (Number(part.w) || 1200) * MM_TO_M);
+    const levelsArr = isThumb ? [] : (opts.levels || []);
+    const span = resolveTrashChuteSpan(part, levelsArr);
+    const totalH = isThumb
+      ? Math.max(1.8, Math.min(3.8, (Number(part.h) || 3600) * MM_TO_M))
+      : Math.max(1.2, span.totalSpanMm * MM_TO_M);
+    const intakeYs = isThumb ? [totalH] : span.intakeOffsetsMm.map(mm => mm * MM_TO_M);
+    const intakeRad = -degToRad(Number(part.intakeDirDeg) || 0);
+    const dischargeRad = -degToRad(Number(part.dischargeDirDeg) || 0);
+    const hasCatchBin = part.hasCatchBin !== false;
+
+    const addBoxRot = (sx, sy, sz, px, py, pz, matObj, fallbackHex, target = g, rx = 0, ry = 0, rz = 0, cast = true) => {
+      const m = addBox(sx, sy, sz, px, py, pz, matObj, fallbackHex, target, rz, cast);
+      if (rx) m.rotation.x = rx;
+      if (ry) m.rotation.y = ry;
+      return m;
+    };
+
+    const addCatchBin = (parent, bx, bz, bw, bd, bh, bodyMat, hexCol, isWireCage = false) => {
+      const wheelR = 0.075;
+      const bodyY = wheelR * 2 + bh * 0.5;
+      if (isWireCage) {
+        addBox(bw, 0.045, bd, bx, wheelR * 2 + 0.022, bz, lib.galvFrame, '#94a3b8', parent);
+        addBox(bw, bh, 0.024, bx, bodyY, bz - bd * 0.5 + 0.012, lib.wireMesh, '#64748b', parent, 0, false);
+        addBox(bw, bh, 0.024, bx, bodyY, bz + bd * 0.5 - 0.012, lib.wireMesh, '#64748b', parent, 0, false);
+        addBox(0.024, bh, bd, bx - bw * 0.5 + 0.012, bodyY, bz, lib.wireMesh, '#64748b', parent, 0, false);
+        addBox(0.024, bh, bd, bx + bw * 0.5 - 0.012, bodyY, bz, lib.wireMesh, '#64748b', parent, 0, false);
+        const postT = 0.036;
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            addBox(postT, bh + 0.04, postT, bx + sx * (bw * 0.5 - 0.018), bodyY, bz + sz * (bd * 0.5 - 0.018), lib.galvFrame, '#94a3b8', parent);
+          }
+        }
+        addBox(bw + 0.03, 0.035, 0.035, bx, wheelR * 2 + bh, bz - bd * 0.5 + 0.018, lib.galvFrame, '#94a3b8', parent);
+        addBox(bw + 0.03, 0.035, 0.035, bx, wheelR * 2 + bh, bz + bd * 0.5 - 0.018, lib.galvFrame, '#94a3b8', parent);
+        addBox(0.035, 0.035, bd + 0.03, bx - bw * 0.5 + 0.018, wheelR * 2 + bh, bz, lib.galvFrame, '#94a3b8', parent);
+        addBox(0.035, 0.035, bd + 0.03, bx + bw * 0.5 - 0.018, wheelR * 2 + bh, bz, lib.galvFrame, '#94a3b8', parent);
+      } else {
+        addBox(bw, bh, bd, bx, bodyY, bz, bodyMat, hexCol, parent);
+        addBox(bw + 0.07, 0.055, bd + 0.07, bx, wheelR * 2 + bh - 0.02, bz, bodyMat, hexCol, parent);
+        addBox(bw * 0.84, 0.03, bd * 0.84, bx, wheelR * 2 + bh + 0.008, bz, lib.gasket, '#1f2937', parent);
+        addCyl(0.028, bd * 0.72, bx + bw * 0.5 + 0.06, wheelR * 2 + bh - 0.08, bz, lib.aluDark, '#334155', parent, Math.PI * 0.5);
+      }
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addCyl(wheelR * 1.9, 0.055, bx + sx * (bw * 0.36), wheelR, bz + sz * (bd * 0.36), lib.gasket, '#1e293b', parent, Math.PI * 0.5);
+        }
+      }
+    };
+
+    const addUpperGuard = (parent, cx, topY, cz, gx, gz, railMat, railHex, openPlusX = true) => {
+      const rh = 0.96;
+      const postT = 0.036;
+      const halfX = gx * 0.5;
+      const halfZ = gz * 0.5;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addCyl(postT, rh, cx + sx * halfX, topY + rh * 0.5, cz + sz * halfZ, railMat, railHex, parent);
+        }
+      }
+      for (const barY of [topY + rh, topY + rh * 0.52]) {
+        addBox(gx, 0.034, 0.034, cx, barY, cz - halfZ, railMat, railHex, parent);
+        addBox(gx, 0.034, 0.034, cx, barY, cz + halfZ, railMat, railHex, parent);
+        addBox(0.034, 0.034, gz, cx - halfX, barY, cz, railMat, railHex, parent);
+        if (!openPlusX) {
+          addBox(0.034, 0.034, gz, cx + halfX, barY, cz, railMat, railHex, parent);
+        }
+      }
+    };
+
+    if (isThumb) {
+      addBox(L + 0.35, 0.06, W + 0.35, 0, 0.03, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
+    }
+
+    if (style === 'inclined_tube') {
+      const topX = -L * 0.28;
+      const botX = L * 0.24;
+      const topMouthY = totalH - 0.10;
+      const botMouthY = hasCatchBin ? 0.96 : 0.42;
+      const dx = botX - topX;
+      const dy = botMouthY - topMouthY;
+      const tubeLen = Math.hypot(dx, dy);
+      const midX = (topX + botX) * 0.5;
+      const midY = (topMouthY + botMouthY) * 0.5;
+      const tiltZ = Math.atan2(dx, -dy);
+      const tubeD = Math.min(0.58, Math.max(0.42, W * 0.46));
+
+      addBox(0.86, 0.08, 0.86, topX, totalH + 0.04, 0, lib.steelDark, '#475569');
+      addBox(0.76, 0.42, 0.76, topX, totalH + 0.28, 0, lib.galvFrame, '#94a3b8');
+      addBox(0.92, 0.24, 0.92, topX, totalH + 0.58, 0, lib.inox, '#cbd5e1');
+      addBox(0.78, 0.04, 0.78, topX, totalH + 0.70, 0, lib.gasket, '#1f2937');
+      addUpperGuard(g, topX, totalH, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', true);
+
+      const tubeGrp = new THREE.Group();
+      tubeGrp.position.set(midX, midY, 0);
+      tubeGrp.rotation.z = tiltZ;
+      addCyl(tubeD, tubeLen, 0, 0, 0, lib.inox, '#cbd5e1', tubeGrp);
+      const collarCount = Math.max(2, Math.round(tubeLen / 1.35));
+      for (let ci = 0; ci < collarCount; ci++) {
+        const frac = (ci + 0.5) / collarCount - 0.5;
+        addCyl(tubeD + 0.085, 0.11, 0, frac * tubeLen, 0, lib.yellow, '#eab308', tubeGrp);
+      }
+      g.add(tubeGrp);
+
+      addCyl(0.065, Math.max(0.4, botMouthY), botX - 0.12, botMouthY * 0.5, -tubeD * 0.52, lib.steelDark, '#334155');
+      addCyl(0.065, Math.max(0.4, botMouthY), botX - 0.12, botMouthY * 0.5, tubeD * 0.52, lib.steelDark, '#334155');
+
+      if (hasCatchBin) {
+        const binGrp = new THREE.Group();
+        binGrp.position.set(botX + 0.14, 0, 0);
+        binGrp.rotation.y = dischargeRad;
+        addCatchBin(binGrp, 0, 0, 0.96, 0.76, 0.68, lib.hdpeCharcoal, '#374151', false);
+        g.add(binGrp);
+      }
+    } else if (style === 'vertical_duct') {
+      const ductW = Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
+      const shaftBotY = hasCatchBin ? 1.12 : 0.62;
+      const shaftTopY = totalH + 1.18;
+      const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
+
+      addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, 0, lib.inox, '#d9e1e8');
+      addBox(ductW + 0.06, 0.07, ductW + 0.06, 0, shaftTopY + 0.03, 0, lib.aluSilver, '#94a3b8');
+      const flangeSteps = Math.max(2, Math.floor(shaftH / 1.2));
+      for (let fi = 0; fi <= flangeSteps; fi++) {
+        const fy = shaftBotY + (fi / flangeSteps) * shaftH;
+        addBox(ductW + 0.085, 0.048, ductW + 0.085, 0, fy, 0, lib.galvFrame, '#94a3b8');
+      }
+
+      for (const iy of intakeYs) {
+        const inGrp = new THREE.Group();
+        inGrp.position.set(0, iy, 0);
+        inGrp.rotation.y = intakeRad;
+        addBox(ductW + 0.14, 0.07, ductW + 0.14, 0, 0.035, 0, lib.steelDark, '#475569', inGrp);
+        const doorH = 0.56;
+        addBoxRot(0.32, doorH, ductW * 0.84, ductW * 0.5 + 0.11, 0.86, 0, lib.aluSilver, '#cbd5e1', inGrp, 0, 0, -0.34);
+        addBoxRot(0.05, doorH * 0.72, ductW * 0.66, ductW * 0.5 + 0.27, 0.90, 0, lib.inox, '#e2e8f0', inGrp, 0, 0, -0.34);
+        addBox(0.04, 0.035, 0.24, ductW * 0.5 + 0.34, 1.06, 0, lib.aluDark, '#334155', inGrp);
+        g.add(inGrp);
+      }
+
+      const outGrp = new THREE.Group();
+      outGrp.rotation.y = dischargeRad;
+      addBoxRot(ductW * 0.94, 0.56, ductW * 0.94, 0.14, shaftBotY - 0.16, 0, lib.inox, '#cbd5e1', outGrp, 0, 0, 0.42);
+      addBox(ductW * 0.92, 0.26, ductW * 0.92, 0.34, shaftBotY - 0.38, 0, lib.aluSilver, '#cbd5e1', outGrp);
+      if (hasCatchBin) {
+        addCatchBin(outGrp, 0.36, 0, 0.82, 0.74, 0.60, lib.panelGray, '#cbd5e1', false);
+      }
+      g.add(outGrp);
+    } else if (style === 'open_u_trough') {
+      const topX = -L * 0.30;
+      const botX = L * 0.22;
+      const topY = totalH + 0.04;
+      const botY = hasCatchBin ? 1.02 : 0.40;
+      const dx = botX - topX;
+      const dy = botY - topY;
+      const slideLen = Math.hypot(dx, dy);
+      const midX = (topX + botX) * 0.5;
+      const midY = (topY + botY) * 0.5;
+      const pitchZ = Math.atan2(dy, dx);
+      const troughW = Math.min(0.86, Math.max(0.56, W * 0.58));
+      const sideH = 0.26;
+
+      addUpperGuard(g, topX - 0.16, totalH, 0, 0.96, Math.min(W, troughW + 0.36), lib.yellow, '#eab308', true);
+
+      const uGrp = new THREE.Group();
+      uGrp.position.set(midX, midY, 0);
+      uGrp.rotation.z = pitchZ;
+      addBox(slideLen, 0.045, troughW, 0, 0, 0, lib.inox, '#e2e8f0', uGrp);
+      addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, -troughW * 0.5 + 0.021, lib.aluSilver, '#cbd5e1', uGrp);
+      addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, troughW * 0.5 - 0.021, lib.aluSilver, '#cbd5e1', uGrp);
+      addBox(slideLen, 0.032, 0.068, 0, sideH + 0.01, -troughW * 0.5 + 0.021, lib.inox, '#f1f5f9', uGrp);
+      addBox(slideLen, 0.032, 0.068, 0, sideH + 0.01, troughW * 0.5 - 0.021, lib.inox, '#f1f5f9', uGrp);
+      g.add(uGrp);
+
+      addBox(0.36, 0.045, troughW, botX + 0.16, botY - 0.02, 0, lib.inox, '#e2e8f0');
+      addBox(0.36, sideH * 0.9, 0.04, botX + 0.16, botY + sideH * 0.42, -troughW * 0.5 + 0.02, lib.aluSilver, '#cbd5e1');
+      addBox(0.36, sideH * 0.9, 0.04, botX + 0.16, botY + sideH * 0.42, troughW * 0.5 - 0.02, lib.aluSilver, '#cbd5e1');
+      addCyl(0.055, Math.max(0.4, botY), botX, botY * 0.5, -troughW * 0.48, lib.steelDark, '#334155');
+      addCyl(0.055, Math.max(0.4, botY), botX, botY * 0.5, troughW * 0.48, lib.steelDark, '#334155');
+
+      if (hasCatchBin) {
+        const cageGrp = new THREE.Group();
+        cageGrp.position.set(botX + 0.42, 0, 0);
+        cageGrp.rotation.y = dischargeRad;
+        addCatchBin(cageGrp, 0, 0, 1.02, 0.88, 0.82, lib.wireMesh, '#64748b', true);
+        g.add(cageGrp);
+      }
+    } else if (style === 'spiral_chute') {
+      const outerR = Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
+      const coreR = 0.12;
+      const troughRadialW = outerR - coreR;
+      const midR = coreR + troughRadialW * 0.5;
+      const botY = hasCatchBin ? 0.96 : 0.35;
+      const spiralH = Math.max(0.8, totalH - botY);
+      const turns = Math.max(1.15, (spiralH / 3.6) * 1.35);
+      const steps = Math.min(64, Math.max(20, Math.round(turns * 18)));
+      const dTheta = (turns * Math.PI * 2) / steps;
+      const dY = spiralH / steps;
+      const arcLen = Math.hypot(midR * dTheta, dY) * 1.18;
+      const slopeAng = Math.atan2(dY, midR * dTheta);
+
+      addCyl(coreR * 2, totalH + 1.02, 0, (totalH + 1.02) * 0.5, 0, lib.galvFrame, '#94a3b8');
+      addCyl(coreR * 3.6, 0.045, 0, 0.022, 0, lib.steelDark, '#334155');
+
+      for (let i = 0; i <= steps; i++) {
+        const ang = dischargeRad + i * dTheta;
+        const y = botY + i * dY;
+        const seg = new THREE.Group();
+        seg.position.set(Math.cos(ang) * midR, y, Math.sin(ang) * midR);
+        seg.rotation.y = -ang;
+        addBoxRot(troughRadialW, 0.036, arcLen, 0, 0, 0, lib.inox, '#e2e8f0', seg, slopeAng, 0, 0.08);
+        addBoxRot(0.034, 0.28, arcLen * 1.06, troughRadialW * 0.5 - 0.017, 0.14, 0, lib.aluSilver, '#cbd5e1', seg, slopeAng, 0, 0);
+        g.add(seg);
+      }
+
+      const topGuardGrp = new THREE.Group();
+      topGuardGrp.rotation.y = intakeRad;
+      addUpperGuard(topGuardGrp, 0, totalH, 0, outerR * 1.95, outerR * 1.95, lib.galvFrame, '#94a3b8', true);
+      g.add(topGuardGrp);
+
+      if (hasCatchBin) {
+        const binGrp = new THREE.Group();
+        binGrp.rotation.y = dischargeRad;
+        addCatchBin(binGrp, midR + 0.16, 0.36, 0.86, 0.72, 0.68, lib.panelGray, '#cbd5e1', false);
+        g.add(binGrp);
+      }
+    } else if (style === 'modular_hdpe') {
+      const segBotY = hasCatchBin ? 0.92 : 0.32;
+      const spanH = Math.max(0.8, totalH - segBotY);
+      const segCount = Math.max(3, Math.round(spanH / 0.76));
+      const segH = spanH / segCount;
+      const topD = Math.min(0.68, Math.max(0.48, Math.min(L, W) * 0.46));
+
+      for (let si = 0; si < segCount; si++) {
+        const sy = segBotY + (si + 0.5) * segH;
+        const isYel = si % 2 === 0;
+        const mBody = isYel ? lib.hdpeYellow : lib.hdpeCharcoal;
+        const hHex = isYel ? '#eab308' : '#374151';
+        addCyl(topD * 0.86, segH * 0.94, 0, sy, 0, mBody, hHex);
+        addCyl(topD * 0.98, 0.095, 0, sy + segH * 0.36, 0, mBody, hHex);
+        addCyl(topD * 0.91, 0.032, 0, sy - segH * 0.08, 0, lib.steelDark, '#1f2937');
+      }
+
+      addCyl(0.026, spanH + 0.35, -topD * 0.54, segBotY + spanH * 0.5 + 0.15, 0, lib.steelDark, '#334155');
+      addCyl(0.026, spanH + 0.35, topD * 0.54, segBotY + spanH * 0.5 + 0.15, 0, lib.steelDark, '#334155');
+
+      for (const iy of intakeYs) {
+        const hopGrp = new THREE.Group();
+        hopGrp.position.set(0, iy, 0);
+        hopGrp.rotation.y = intakeRad;
+        const fw = Math.min(1.06, Math.max(0.86, L * 0.78));
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            addBox(0.055, 0.72, 0.055, sx * fw * 0.44, 0.36, sz * fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+          }
+        }
+        addBox(fw, 0.055, 0.055, 0, 0.72, -fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+        addBox(fw, 0.055, 0.055, 0, 0.72, fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+        addBox(0.055, 0.055, fw, -fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+        addBox(0.055, 0.055, fw, fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+        addBox(0.76, 0.36, 0.76, 0, 0.62, 0, lib.hdpeYellow, '#eab308', hopGrp);
+        addBox(0.96, 0.24, 0.96, 0, 0.88, 0, lib.hdpeYellow, '#eab308', hopGrp);
+        addBox(0.82, 0.04, 0.82, 0, 1.00, 0, lib.gasket, '#1f2937', hopGrp);
+        g.add(hopGrp);
+      }
+
+      if (hasCatchBin) {
+        const binGrp = new THREE.Group();
+        binGrp.rotation.y = dischargeRad;
+        addCatchBin(binGrp, 0, 0, 1.12, 0.84, 0.72, lib.hdpeCharcoal, '#374151', false);
+        g.add(binGrp);
+      }
+    } else if (style === 'dual_sorted') {
+      const sepX = Math.min(0.46, Math.max(0.32, L * 0.24));
+      const ductW = Math.min(0.48, Math.max(0.36, sepX * 1.15));
+      const shaftBotY = hasCatchBin ? 0.92 : 0.38;
+      const shaftTopY = totalH + 1.12;
+      const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
+
+      const pairSpecs = [
+        { ox: -sepX, accentMat: lib.binGreen, accentHex: '#2f8548', bodyMat: lib.whiteCoat, bodyHex: '#f1f5f9' },
+        { ox: sepX, accentMat: lib.binAmber, accentHex: '#c2863a', bodyMat: lib.panelGray, bodyHex: '#cbd5e1' }
+      ];
+
+      for (const sp of pairSpecs) {
+        addBox(ductW, shaftH, ductW, sp.ox, shaftBotY + shaftH * 0.5, 0, sp.bodyMat, sp.bodyHex);
+        addBox(ductW + 0.06, 0.055, ductW + 0.06, sp.ox, shaftTopY + 0.02, 0, lib.aluSilver, '#94a3b8');
+        addBox(ductW * 0.78, 0.22, ductW * 0.78, sp.ox, shaftBotY - 0.10, 0, lib.aluSilver, '#cbd5e1');
+        for (const iy of intakeYs) {
+          const inGrp = new THREE.Group();
+          inGrp.position.set(sp.ox, iy, 0);
+          inGrp.rotation.y = intakeRad;
+          addBox(ductW + 0.10, 0.06, ductW + 0.10, 0, 0.03, 0, lib.steelDark, '#475569', inGrp);
+          addBox(ductW * 0.94, 0.92, ductW + 0.18, 0, 0.52, 0.07, sp.bodyMat, sp.bodyHex, inGrp);
+          addBoxRot(ductW * 0.74, 0.44, 0.045, 0, 0.78, ductW * 0.5 + 0.16, sp.accentMat, sp.accentHex, inGrp, -0.32, 0, 0);
+          addBox(0.18, 0.032, 0.045, 0, 0.92, ductW * 0.5 + 0.24, lib.aluDark, '#334155', inGrp);
+          g.add(inGrp);
+        }
+        if (hasCatchBin) {
+          const binGrp = new THREE.Group();
+          binGrp.position.set(sp.ox, 0, 0);
+          binGrp.rotation.y = dischargeRad;
+          addCatchBin(binGrp, 0, 0, 0.68, 0.66, 0.64, sp.accentMat, sp.accentHex, false);
+          g.add(binGrp);
+        }
+      }
+      addBox(sepX * 2 + ductW, 0.06, 0.08, 0, shaftBotY + shaftH * 0.5, 0, lib.steelDark, '#475569');
+    } else {
+      // C7: Ống xả rác áp mặt ngoài tường (exterior_wall)
+      const ductW = Math.min(0.62, Math.max(0.46, Math.min(L, W) * 0.48));
+      const shaftZ = 0.22;
+      const wallPlaneZ = -0.26;
+      const shaftBotY = hasCatchBin ? 1.08 : 0.48;
+      const shaftTopY = totalH + 1.32;
+      const shaftH = Math.max(0.9, shaftTopY - shaftBotY);
+
+      addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, shaftZ, lib.galvFrame, '#94a3b8');
+      const bandSteps = Math.max(2, Math.floor(shaftH / 1.4));
+      for (let bi = 0; bi <= bandSteps; bi++) {
+        const by = shaftBotY + (bi / bandSteps) * shaftH;
+        addBox(ductW + 0.08, 0.055, ductW + 0.08, 0, by, shaftZ, lib.steelDark, '#3b4654');
+        const brLen = Math.max(0.18, shaftZ - ductW * 0.5 - wallPlaneZ);
+        addBox(0.06, 0.075, brLen + 0.08, -ductW * 0.42, by, wallPlaneZ + brLen * 0.5, lib.steelDark, '#334155');
+        addBox(0.06, 0.075, brLen + 0.08, ductW * 0.42, by, wallPlaneZ + brLen * 0.5, lib.steelDark, '#334155');
+        addBox(ductW + 0.22, 0.16, 0.036, 0, by, wallPlaneZ, lib.steelDark, '#334155');
+      }
+      addBoxRot(ductW + 0.24, 0.055, ductW + 0.28, 0, shaftTopY + 0.16, shaftZ, lib.steelDark, '#334155', g, 0.18, 0, 0);
+      addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+
+      for (const iy of intakeYs) {
+        const inGrp = new THREE.Group();
+        inGrp.position.set(0, iy, shaftZ);
+        inGrp.rotation.y = intakeRad;
+        addBoxRot(ductW * 0.86, 0.46, 0.58, 0, 0.86, -ductW * 0.5 - 0.20, lib.inox, '#cbd5e1', inGrp, 0.26, 0, 0);
+        addBox(ductW * 0.96, 0.60, 0.06, 0, 0.94, -ductW * 0.5 - 0.46, lib.yellow, '#eab308', inGrp);
+        addBox(ductW * 0.78, 0.44, 0.05, 0, 0.94, -ductW * 0.5 - 0.50, lib.aluSilver, '#e2e8f0', inGrp);
+        addBox(0.22, 0.032, 0.045, 0, 1.06, -ductW * 0.5 - 0.55, lib.aluDark, '#334155', inGrp);
+        g.add(inGrp);
+      }
+
+      const outGrp = new THREE.Group();
+      outGrp.position.set(0, 0, shaftZ);
+      outGrp.rotation.y = dischargeRad;
+      addBoxRot(ductW * 0.92, 0.54, ductW * 0.92, 0, shaftBotY - 0.14, 0.16, lib.galvFrame, '#94a3b8', outGrp, -0.40, 0, 0);
+      addBox(ductW * 0.88, 0.24, ductW * 0.88, 0, shaftBotY - 0.36, 0.32, lib.steelDark, '#475569', outGrp);
+      if (hasCatchBin) {
+        addCatchBin(outGrp, 0, 0.36, 1.08, 0.86, 0.72, lib.hdpeCharcoal, '#374151', false);
+      }
+      g.add(outGrp);
+    }
+
+    return g;
+  }
+
+  return g;
+}
 
 export class FactoryScene3D {
   constructor(canvas, store, callbacks = {}) {
@@ -222,15 +1239,21 @@ export class FactoryScene3D {
     this._notifyCameraChange();
 
     this._dampingRafId = null;
+    this._inDampStep = false;
     this._kickOrbitDampingSettle = () => {
-      if (this._dampingRafId || this._flyAnimId || this._fpsWalkActive || typeof requestAnimationFrame !== 'function') return;
+      if (this._inDampStep || this._dampingRafId || this._flyAnimId || this._fpsWalkActive || typeof requestAnimationFrame !== 'function') return;
       let prevPx = this.camera.position.x, prevPy = this.camera.position.y, prevPz = this.camera.position.z;
       let prevTx = this.controls.target.x, prevTy = this.controls.target.y, prevTz = this.controls.target.z;
       let stillFrames = 0;
       const stepDamp = () => {
         this._dampingRafId = null;
         if (!this.controls || !this.controls.enabled || this._flyAnimId || this._fpsWalkActive) return;
-        this.controls.update();
+        this._inDampStep = true;
+        try {
+          this.controls.update();
+        } finally {
+          this._inDampStep = false;
+        }
         const moved =
           Math.abs(this.camera.position.x - prevPx) +
           Math.abs(this.camera.position.y - prevPy) +
@@ -489,11 +1512,16 @@ export class FactoryScene3D {
     let sy = Math.max(0.18, H);
     let py = sy * 0.5;
     const isBench = aid.startsWith('STN_') || part.shape === 'workstation';
+    const isOfficeDesk = aid.startsWith('FAC_OFFICE_') && Boolean(part.traits?.workbench || part.canSupportTop);
     const isElevatedMainConv = (aid.startsWith('CNV_') || part.shape === 'conveyor' || part.moduleId === 'belt_conveyor_1m')
       && H >= 0.55
       && aid !== 'CNV_JIG_RETURN_01'
       && !part.traits?.is_return_conveyor;
-    if (isBench && H > 0.90) {
+    if (isOfficeDesk && H > 0.80) {
+      // Giới hạn hộp chạm bàn văn phòng ở cao độ mặt bàn (<= 0.76m) để màn hình/PC đặt trên mặt 0.75m luôn click chọn trực tiếp được
+      sy = 0.76;
+      py = sy * 0.5;
+    } else if (isBench && H > 0.90) {
       // Giới hạn hộp chạm bàn thao tác ở mặt bàn (<= 0.82m) để các thùng/khay/vật tư đặt trên bàn luôn click chọn trực tiếp được
       sy = 0.82;
       py = sy * 0.5;
@@ -769,12 +1797,25 @@ export class FactoryScene3D {
   }
 
   setPresentationVisualActive(active) {
-    this._presentationActive = Boolean(active);
+    const next = Boolean(active);
+    const changed = Boolean(this._presentationActive) !== next;
+    this._presentationActive = next;
     if (!this._presentationActive) {
       this._applyFloatingLabelsVisibility();
     }
     this._syncCleanroomCeilingVisibility();
     this._fitShadowCameraToFactory(false);
+    // Wave 45D (B2): khi vào/thoát Trình chiếu, đồng bộ batch 1 lần duy nhất để chuyển chuyền spotlight tức thì không rebuildScene()
+    if (changed && this.mode === 'three' && this.rootGroup) {
+      let hasStaticBatches = false;
+      this.rootGroup.traverse((o) => {
+        if (o.userData?._isWorkshopStaticBatch) hasStaticBatches = true;
+      });
+      if ((next && hasStaticBatches) || (!next && !hasStaticBatches && !this._spotlightLineKey)) {
+        this.rebuildScene();
+        return;
+      }
+    }
     this.requestRender();
   }
 
@@ -826,8 +1867,25 @@ export class FactoryScene3D {
     const tier = this._getGraphicsTier();
     const isStudio = tier !== 'eco';
     const isUltra = tier === 'ultra';
-    this.scene.background = new this.THREE.Color(pal.bgHex);
-    this.scene.fog = isStudio ? new this.THREE.FogExp2(pal.bgHex, pal.fogDensity * (isUltra ? 1.12 : 1.0)) : null;
+    if (this.scene.background && typeof this.scene.background.setHex === 'function') {
+      this.scene.background.setHex(pal.bgHex);
+    } else {
+      this.scene.background = new this.THREE.Color(pal.bgHex);
+    }
+    if (isStudio) {
+      const fogDensity = pal.fogDensity * (isUltra ? 1.12 : 1.0);
+      if (!this._cachedFog) {
+        this._cachedFog = new this.THREE.FogExp2(pal.bgHex, fogDensity);
+      } else {
+        this._cachedFog.color.setHex(pal.bgHex);
+        this._cachedFog.density = fogDensity;
+      }
+      if (this.scene.fog !== this._cachedFog) {
+        this.scene.fog = this._cachedFog;
+      }
+    } else if (this.scene.fog !== null) {
+      this.scene.fog = null;
+    }
     if ('environmentIntensity' in this.scene) {
       this.scene.environmentIntensity = pal.envIntensity * (isUltra ? 1.16 : 1.0);
     }
@@ -1461,6 +2519,67 @@ export class FactoryScene3D {
     mesh.renderOrder = 2;
     mesh.userData = { isFloorStencil: true, stencilText: text };
     return mesh;
+  }
+
+  _buildSmtFeederBank3D(THREE, part, L, W) {
+    if (!this._smtFeederShared) {
+      const mark = (o) => { o.userData = { _sharedCached: true }; return o; };
+      this._smtFeederShared = {
+        railMat: mark(new THREE.MeshStandardMaterial({ color: 0x26303d, metalness: 0.45, roughness: 0.38 })),
+        aluMat: mark(new THREE.MeshStandardMaterial({ color: 0xd0d7e0, metalness: 0.86, roughness: 0.22 })),
+        reelBlueMat: mark(new THREE.MeshStandardMaterial({ color: 0x1d63c4, metalness: 0.18, roughness: 0.34 })),
+        reelWhiteMat: mark(new THREE.MeshStandardMaterial({ color: 0xeaf0f6, metalness: 0.08, roughness: 0.40 })),
+        tapeDarkMat: mark(new THREE.MeshStandardMaterial({ color: 0x181c22, metalness: 0.12, roughness: 0.62 })),
+        boxGeo: mark(new THREE.BoxGeometry(1, 1, 1)),
+        reelGeo: mark(new THREE.CylinderGeometry(0.095, 0.095, 0.018, 16)),
+        coreGeo: mark(new THREE.CylinderGeometry(0.038, 0.038, 0.024, 12))
+      };
+    }
+    const sh = this._smtFeederShared;
+    const grp = new THREE.Group();
+    grp.name = 'acc_smt_feeder_banks';
+    const bankLen = Math.min(1.56, Math.max(0.80, L * 0.84));
+    const sideSpecs = [];
+    if (part.smtFeederFront) sideSpecs.push(1);
+    if (part.smtFeederRear) sideSpecs.push(-1);
+
+    for (const sSign of sideSpecs) {
+      const bankZ = sSign * (W * 0.5 + 0.17);
+      const rail = new THREE.Mesh(sh.boxGeo, sh.railMat);
+      rail.scale.set(bankLen, 0.18, 0.26);
+      rail.position.set(0, 0.72, bankZ);
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      grp.add(rail);
+
+      const leg = new THREE.Mesh(sh.boxGeo, sh.railMat);
+      leg.scale.set(bankLen * 0.90, 0.62, 0.16);
+      leg.position.set(0, 0.31, bankZ);
+      leg.castShadow = true;
+      grp.add(leg);
+
+      const bar = new THREE.Mesh(sh.boxGeo, sh.aluMat);
+      bar.scale.set(bankLen + 0.02, 0.028, 0.032);
+      bar.position.set(0, 0.82, bankZ - sSign * 0.10);
+      grp.add(bar);
+
+      const nReels = 10;
+      for (let i = 0; i < nReels; i++) {
+        const rx = ((i / (nReels - 1)) - 0.5) * (bankLen - 0.16);
+        const rMat = i % 3 === 0 ? sh.reelWhiteMat : (i % 2 === 0 ? sh.reelBlueMat : sh.tapeDarkMat);
+        const reel = new THREE.Mesh(sh.reelGeo, rMat);
+        reel.rotation.z = Math.PI * 0.5;
+        reel.position.set(rx, 0.76, bankZ + sSign * 0.09);
+        reel.castShadow = true;
+        grp.add(reel);
+
+        const core = new THREE.Mesh(sh.coreGeo, sh.aluMat);
+        core.rotation.z = Math.PI * 0.5;
+        core.position.set(rx, 0.76, bankZ + sSign * 0.09);
+        grp.add(core);
+      }
+    }
+    return grp;
   }
 
   _buildGlueTankRack3D(THREE, part, L, W) {
@@ -2433,19 +3552,42 @@ export class FactoryScene3D {
     cvs.width = 128;
     cvs.height = 128;
     const ctx = cvs.getContext('2d');
-    const isRedWhite = stripeKind === 'red_white';
-    ctx.fillStyle = isRedWhite ? '#f8fafc' : '#111827';
-    ctx.fillRect(0, 0, 128, 128);
-    ctx.fillStyle = isRedWhite ? '#ef4444' : '#facc15';
-    // Sọc chéo 45° liền mạch lặp tuần hoàn (Tileable 128x128)
-    for (let offset = -128; offset <= 256; offset += 64) {
-      ctx.beginPath();
-      ctx.moveTo(offset, 0);
-      ctx.lineTo(offset + 32, 0);
-      ctx.lineTo(offset + 32 - 128, 128);
-      ctx.lineTo(offset - 128, 128);
-      ctx.closePath();
-      ctx.fill();
+    const isRubberMat = stripeKind === 'rubber_mat';
+    if (isRubberMat) {
+      // Thảm cao su chống trượt chấm bi ESD lặp liền mạch (Tileable 128x128)
+      ctx.fillStyle = '#1b2028';
+      ctx.fillRect(0, 0, 128, 128);
+      for (let y = 16; y < 128; y += 32) {
+        for (let x = 16; x < 128; x += 32) {
+          ctx.fillStyle = '#0e1218';
+          ctx.beginPath();
+          ctx.arc(x + 1.5, y + 1.5, 9.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#333d4b';
+          ctx.beginPath();
+          ctx.arc(x, y, 8.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#475569';
+          ctx.beginPath();
+          ctx.arc(x - 1.5, y - 1.5, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {
+      const isRedWhite = stripeKind === 'red_white';
+      ctx.fillStyle = isRedWhite ? '#f8fafc' : '#111827';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.fillStyle = isRedWhite ? '#ef4444' : '#facc15';
+      // Sọc chéo 45° liền mạch lặp tuần hoàn (Tileable 128x128)
+      for (let offset = -128; offset <= 256; offset += 64) {
+        ctx.beginPath();
+        ctx.moveTo(offset, 0);
+        ctx.lineTo(offset + 32, 0);
+        ctx.lineTo(offset + 32 - 128, 128);
+        ctx.lineTo(offset - 128, 128);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
     const tex = new THREE.CanvasTexture(cvs);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -2997,6 +4139,14 @@ export class FactoryScene3D {
     });
   }
 
+  _scheduleGlbReadyRebuild() {
+    if (this._glbRebuildTimer) return;
+    this._glbRebuildTimer = setTimeout(() => {
+      this._glbRebuildTimer = null;
+      this._scheduleRebuild();
+    }, 140);
+  }
+
   _buildThreeFactory() {
     const THREE = this.THREE;
     this._clearRootGroup();
@@ -3024,9 +4174,11 @@ export class FactoryScene3D {
     const slabs = fac.slabs || [];
     const slabCutoutParts = (fac.parts || []).filter(p => p && (
       p.cutsUpperSlab ||
+      (isTrashChutePart(p) && p.cutsUpperSlab !== false) ||
       p.assetId === 'FAC_FREIGHT_ELEVATOR_01' ||
       p.shape === 'stairs' ||
       p.shape === 'stairs_l' ||
+      p.shape === 'stairs_u' ||
       p.shape === 'elevator' ||
       p.traits?.elevator ||
       p.contract?.traits?.elevator
@@ -3042,7 +4194,7 @@ export class FactoryScene3D {
         : (this.store.isLevelInteractive ? this.store.isLevelInteractive(lvId) : (slabMode === 'full'));
       const wsId = this.store.resolveWorkshopIdForSlab ? this.store.resolveWorkshopIdForSlab(s) : null;
       const hostGrp = this._getOrCreateWorkshopGroup(lvId, wsId);
-      const realElev = this.store.getLevelById(lvId)?.elevation || 0;
+      const realElev = (this.store.getLevelById(lvId)?.elevation || 0) + (Number(s.z) || 0);
       const isSelSlab = slabInteractive && this.store.selectedSlabId === s.id;
       const slabGrp = this.floorSystem.buildSlabMesh(
         s,
@@ -3141,7 +4293,19 @@ export class FactoryScene3D {
         const fmGrp = new THREE.Group();
         // Mặt nền trong ô (sọc chéo kẹo Giáng sinh Đỏ-Trắng / Vàng-Đen hoặc sơn phủ bán trong suốt)
         let fillMat;
-        if (spec.stripe === 'red_white' || spec.stripe === 'yellow_black') {
+        const isRubberMat = spec.stripe === 'rubber_mat';
+        if (isRubberMat) {
+          const baseTex = this._getStripeTexture('rubber_mat');
+          const tex = baseTex.clone();
+          tex.userData = { _sharedCached: false };
+          tex.needsUpdate = true;
+          tex.repeat.set(Math.max(1, wM * 2.2), Math.max(1, dM * 2.2));
+          fillMat = new THREE.MeshStandardMaterial({
+            map: tex,
+            roughness: 0.78,
+            metalness: 0.08
+          });
+        } else if (spec.stripe === 'red_white' || spec.stripe === 'yellow_black') {
           const baseTex = this._getStripeTexture(spec.stripe);
           const tex = baseTex.clone();
           tex.userData = { _sharedCached: false };
@@ -3158,8 +4322,9 @@ export class FactoryScene3D {
           fillMat = this._getBasicMat(spec.fillColor, fillOp, false);
         }
         const padMesh = new THREE.Mesh(this.unitBox, fillMat);
-        padMesh.scale.set(wM, 0.004, dM);
-        padMesh.position.set(cx, ySurf, cz);
+        padMesh.scale.set(wM, isRubberMat ? 0.012 : 0.004, dM);
+        padMesh.position.set(cx, isRubberMat ? ySurf + 0.004 : ySurf, cz);
+        padMesh.receiveShadow = isRubberMat;
         padMesh.userData.markingId = fm.id;
         this.markingPickables.push(padMesh);
         fmGrp.add(padMesh);
@@ -3443,12 +4608,10 @@ export class FactoryScene3D {
             if (panelMap) {
               panelMap.userData = { ...(panelMap.userData || {}), _sharedCached: false };
               panelMap.repeat.set(repX, 1);
-              panelMap.needsUpdate = true;
             }
             if (panelBump) {
               panelBump.userData = { ...(panelBump.userData || {}), _sharedCached: false };
               panelBump.repeat.set(repX, 1);
-              panelBump.needsUpdate = true;
             }
 
             if (useWallCutaway) {
@@ -3665,7 +4828,7 @@ export class FactoryScene3D {
   _batchWorkshopStaticMeshes() {
     const THREE = this.THREE;
     if (!THREE || this.mode !== 'three' || !this.rootGroup) return;
-    if (this._spotlightLineKey || this.store?.isolateTarget) return;
+    if (this._spotlightLineKey || this.store?.isolateTarget || this._presentationActive) return;
 
     const pickableSet = new Set();
     const addList = (arr) => {
@@ -3940,7 +5103,7 @@ export class FactoryScene3D {
       return m;
     };
 
-    const isStructRef = part.lineId === 'line-struct' || part.shape === 'column' || part.shape === 'stairs' || part.shape === 'stairs_l';
+    const isStructRef = part.lineId === 'line-struct' || part.shape === 'column' || isStairPart(part);
     if (state === 'ghost' && !isStructRef) {
       // Kính mờ X-Ray 20% kiến trúc: khối phác thảo sạch kèm nét viền mảnh giúp căn trục mà không tốn GPU và không nhận click
       addBox(L, H, W, 0, H * 0.5, 0, '#64748b');
@@ -4070,7 +5233,7 @@ export class FactoryScene3D {
           part.id,
           isSel,
           null,
-          () => this._scheduleRebuild(),
+          () => this._scheduleGlbReadyRebuild(),
           standingMovList
         );
         const seatedRes = needsSeatedPose
@@ -4082,7 +5245,7 @@ export class FactoryScene3D {
               part.id,
               isSel,
               null,
-              () => this._scheduleRebuild(),
+              () => this._scheduleGlbReadyRebuild(),
               ['op_torso', 'op_head', 'op_arm_left', 'op_arm_right']
             )
           : null;
@@ -4145,7 +5308,7 @@ export class FactoryScene3D {
         part.id,
         isSel,
         targetPickables,
-        () => this._scheduleRebuild(),
+        () => this._scheduleGlbReadyRebuild(),
         part.movableNodes || []
       );
       if (realRes) {
@@ -4201,6 +5364,22 @@ export class FactoryScene3D {
           });
           g.add(tankGrp);
         }
+        const supportsSmtFeeders = Boolean(
+          part.assetId === 'MCH_PICK_PLACE_01' ||
+          part.traits?.supports_smt_feeder_acc ||
+          part.contract?.traits?.supports_smt_feeder_acc
+        );
+        if (supportsSmtFeeders && (part.smtFeederFront || part.smtFeederRear)) {
+          const feederGrp = this._buildSmtFeederBank3D(THREE, part, L, W);
+          feederGrp.traverse(obj => {
+            if (obj.isMesh) {
+              obj.userData.partId = part.id;
+              obj.updateMatrix();
+              obj.matrixAutoUpdate = false;
+            }
+          });
+          g.add(feederGrp);
+        }
         if (isMultiPurposeOpPart(part)) {
           const esdTex = getStudioPbrTextures(THREE).esdCoatBlueMap;
           if (esdTex) {
@@ -4245,7 +5424,7 @@ export class FactoryScene3D {
         part,
         isSel,
         targetPickables,
-        () => this._scheduleRebuild()
+        () => this._scheduleGlbReadyRebuild()
       );
       if (realInst) {
         g.add(realInst);
@@ -4345,42 +5524,22 @@ export class FactoryScene3D {
         addBox(L * 0.94, 0.04, W * 0.92, 0, H * 0.62, 0, col);
       }
       addBox(0.05, 0.28, W * 0.92, -L * 0.45, H * 0.92, 0, '#94a3b8');
-    } else if (part.shape === 'stairs' || part.shape === 'stairs_l') {
-      // Cầu thang công nghiệp có bậc tôn nhám + dầm chịu lực 2 bên + lan can an toàn vàng
-      const steps = Math.max(6, Math.min(24, Math.round(H / 0.18)));
-      const landingL = part.shape === 'stairs_l' ? Math.min(1.1, L * 0.32) : 0.75;
-      const runL = Math.max(0.8, L - landingL);
-      for (let s = 0; s < steps; s++) {
-        const t = (s + 0.5) / steps;
-        const sx = -L * 0.5 + t * runL;
-        const sy = ((s + 1) / steps) * H;
-        addBox(runL / steps * 0.95, 0.045, W * 0.88, sx, sy - 0.02, 0, '#94a3b8');
-      }
-      // Chiếu nghỉ đỉnh cầu thang
-      addBox(landingL, 0.08, W, L * 0.5 - landingL * 0.5, H - 0.04, 0, '#64748b');
-      // Cột & Tay vịn lan can vàng hai bên
-      for (const side of [-W * 0.46, W * 0.46]) {
-        addBox(0.05, 1.0, 0.05, -L * 0.46, 0.55, side, col);
-        addBox(0.05, 1.0, 0.05,  L * 0.46, H + 0.50, side, col);
-        addBox(0.05, 1.0, 0.05,  0, H * 0.55 + 0.50, side, col);
-        // Thanh tay vịn chéo nối lên đỉnh
-        const railLen = Math.hypot(L * 0.92, H);
-        const rail = addBox(railLen, 0.045, 0.045, 0, H * 0.5 + 0.98, side, col);
-        rail.rotation.z = Math.atan2(H, L * 0.92);
-      }
-    } else if (part.shape === 'door' || part.shape === 'roller_door' || part.shape === 'window') {
-      // Khung bao kiến trúc + cánh kính / lá cửa cuốn
-      addBox(L, 0.08, W * 1.15, 0, H - 0.04, 0, '#475569');
-      addBox(0.08, H, W * 1.15, -L * 0.5 + 0.04, H * 0.5, 0, '#475569');
-      addBox(0.08, H, W * 1.15,  L * 0.5 - 0.04, H * 0.5, 0, '#475569');
-      if (part.shape === 'window') {
-        addBox(L - 0.12, H - 0.12, 0.04, 0, H * 0.5, 0, '#7dd3fc', 0.42);
-      } else if (part.shape === 'roller_door') {
-        addBox(L - 0.10, 0.36, W * 1.35, 0, H - 0.18, 0, col); // Lô cuốn
-        addBox(L - 0.16, H * 0.35, 0.06, 0, H * 0.80, 0, '#cbd5e1'); // Cửa cuốn mở 2/3
-      } else {
-        addBox(L - 0.14, H - 0.08, 0.05, 0, (H - 0.08) * 0.5, 0, col, 0.85);
-      }
+    } else if (
+      isStairPart(part) ||
+      isRailingPart(part) ||
+      isPartitionPart(part) ||
+      isTrashChutePart(part) ||
+      ['column', 'door', 'roller_door', 'window'].includes(part.shape)
+    ) {
+      const archMesh = buildArchitecturalPartMesh(THREE, part, {
+        state,
+        isSel,
+        canPick,
+        pickables: this.pickables,
+        levels: this.store?.factory?.levels || [],
+        getMat: (c, st, sel, op) => this._getMat(c, st, sel, op)
+      });
+      g.add(archMesh);
     } else if (part.shape === 'forklift') {
       // Xe nâng điện: Thân vàng + Khung cabin + Khung nâng & 2 càng nâng thép
       addBox(L * 0.65, 0.95, W, -L * 0.14, 0.55, 0, '#eab308');
@@ -4388,11 +5547,6 @@ export class FactoryScene3D {
       addBox(0.10, H, W * 0.75, L * 0.22, H * 0.5, 0, '#1e293b'); // Khung mast
       addBox(L * 0.36, 0.05, 0.14, L * 0.36, 0.08, -W * 0.24, '#64748b'); // Càng trái
       addBox(L * 0.36, 0.05, 0.14, L * 0.36, 0.08,  W * 0.24, '#64748b'); // Càng phải
-    } else if (part.shape === 'column') {
-      // Cột thép chữ H nhà xưởng
-      addBox(L, H, 0.09, 0, H * 0.5, -W * 0.4, col);
-      addBox(L, H, 0.09, 0, H * 0.5,  W * 0.4, col);
-      addBox(0.09, H, W * 0.8, 0, H * 0.5, 0, col);
     } else if (part.shape === 'oven') {
       // Lò sấy hầm xuyên có cửa vòm vào/ra & ống thoát nhiệt trên nóc
       addBox(L, H * 0.88, W, 0, H * 0.48, 0, col);
@@ -5084,6 +6238,10 @@ export class FactoryScene3D {
 
   flyToPoseMm(camPos, camTarget, durationMs = 540, opts = {}) {
     this.cancelCameraFly();
+    if (this._dampingRafId) {
+      cancelAnimationFrame(this._dampingRafId);
+      this._dampingRafId = null;
+    }
     const curPose = this.getCameraPoseMm();
     const startPos = { ...curPose.camPos };
     const startTgt = { ...curPose.camTarget };
@@ -5120,65 +6278,75 @@ export class FactoryScene3D {
     const pitch1 = useSphericalArc ? Math.asin(Math.max(-1, Math.min(1, eDz / eR))) : 0;
 
     const step = (now) => {
-      const nowVal = now || ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
-      const u = durationMs <= 0 ? 1 : Math.max(0, Math.min(1, (nowVal - t0) / durationMs));
-      // Đường cong S-Curve bất đối xứng C²: xuất phát êm (v=0 tại u=0, không giật khung đầu) & hạ cánh mượt như nhung
-      const s = u * u * (3 - 2 * u);
-      const ease = 1 - Math.pow(1 - s, 1.55);
+      try {
+        const nowVal = now || ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+        const u = durationMs <= 0 ? 1 : Math.max(0, Math.min(1, (nowVal - t0) / durationMs));
+        // Đường cong S-Curve bất đối xứng C²: xuất phát êm (v=0 tại u=0, không giật khung đầu) & hạ cánh mượt như nhung
+        const s = u * u * (3 - 2 * u);
+        const ease = 1 - Math.pow(1 - s, 1.55);
 
-      this.camTargetMm = {
-        x: startTgt.x + (camTarget.x - startTgt.x) * ease,
-        y: startTgt.y + (camTarget.y - startTgt.y) * ease,
-        z: startTgt.z + (camTarget.z - startTgt.z) * ease
-      };
-
-      if (useSphericalArc && u < 1) {
-        const curYaw = yaw0 + dYaw * ease;
-        const curPitch = pitch0 + (pitch1 - pitch0) * ease;
-        const curR = sR + (eR - sR) * ease;
-        const cosP = Math.cos(curPitch);
-        this.camPosMm = {
-          x: this.camTargetMm.x + Math.sin(curYaw) * cosP * curR,
-          y: this.camTargetMm.y + Math.cos(curYaw) * cosP * curR,
-          z: this.camTargetMm.z + Math.sin(curPitch) * curR
+        this.camTargetMm = {
+          x: startTgt.x + (camTarget.x - startTgt.x) * ease,
+          y: startTgt.y + (camTarget.y - startTgt.y) * ease,
+          z: startTgt.z + (camTarget.z - startTgt.z) * ease
         };
-      } else {
-        this.camPosMm = {
-          x: startPos.x + (camPos.x - startPos.x) * ease,
-          y: startPos.y + (camPos.y - startPos.y) * ease,
-          z: startPos.z + (camPos.z - startPos.z) * ease
-        };
-      }
 
-      if (this.mode === 'three') {
-        if (this.projectionMode === 'ortho' && this.orthoCamera) {
-          this.orthoHalfH = startHalfH + (endHalfH - startHalfH) * ease;
-          this.orthoCamera.zoom = 1;
-          this._updateOrthoFrustum();
+        if (useSphericalArc && u < 1) {
+          const curYaw = yaw0 + dYaw * ease;
+          const curPitch = pitch0 + (pitch1 - pitch0) * ease;
+          const curR = sR + (eR - sR) * ease;
+          const cosP = Math.cos(curPitch);
+          this.camPosMm = {
+            x: this.camTargetMm.x + Math.sin(curYaw) * cosP * curR,
+            y: this.camTargetMm.y + Math.cos(curYaw) * cosP * curR,
+            z: this.camTargetMm.z + Math.sin(curPitch) * curR
+          };
+        } else {
+          this.camPosMm = {
+            x: startPos.x + (camPos.x - startPos.x) * ease,
+            y: startPos.y + (camPos.y - startPos.y) * ease,
+            z: startPos.z + (camPos.z - startPos.z) * ease
+          };
         }
-        this._applyPoseToThreeCamera({ skipNotify: true });
-        this._syncFloatingLabelsDistanceLod();
-        if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
-          this._lastFlyCubeSync = nowVal;
-          this._notifyCameraChange();
-        }
-      } else {
-        const dx = this.camPosMm.x - this.camTargetMm.x;
-        const dy = this.camPosMm.y - this.camTargetMm.y;
-        const dz = this.camPosMm.z - this.camTargetMm.z;
-        this.fbDist = Math.max(8000, Math.hypot(dx, dy, dz));
-        if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
-          this._lastFlyCubeSync = nowVal;
-          this._notifyCameraChange();
-        }
-      }
-      this.requestRender();
 
-      if (u < 1) {
-        this._flyAnimId = requestAnimationFrame(step);
-      } else {
+        if (this.mode === 'three') {
+          if (this.projectionMode === 'ortho' && this.orthoCamera) {
+            this.orthoHalfH = startHalfH + (endHalfH - startHalfH) * ease;
+            this.orthoCamera.zoom = 1;
+            this._updateOrthoFrustum();
+          }
+          const prevDamp = this.controls ? this.controls.enableDamping : false;
+          if (this.controls) this.controls.enableDamping = false;
+          try {
+            this._applyPoseToThreeCamera({ skipNotify: true });
+          } finally {
+            if (this.controls) this.controls.enableDamping = prevDamp;
+          }
+          this._syncFloatingLabelsDistanceLod();
+          if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
+            this._lastFlyCubeSync = nowVal;
+            this._notifyCameraChange();
+          }
+        } else {
+          const dx = this.camPosMm.x - this.camTargetMm.x;
+          const dy = this.camPosMm.y - this.camTargetMm.y;
+          const dz = this.camPosMm.z - this.camTargetMm.z;
+          this.fbDist = Math.max(8000, Math.hypot(dx, dy, dz));
+          if (u >= 1 || !this._lastFlyCubeSync || (nowVal - this._lastFlyCubeSync) >= 66) {
+            this._lastFlyCubeSync = nowVal;
+            this._notifyCameraChange();
+          }
+        }
+        this.requestRender();
+
+        if (u < 1) {
+          this._flyAnimId = requestAnimationFrame(step);
+        } else {
+          this._flyAnimId = null;
+          try { opts.onComplete?.(); } catch (_) {}
+        }
+      } catch (_) {
         this._flyAnimId = null;
-        opts.onComplete?.();
       }
     };
     this._flyAnimId = requestAnimationFrame(step);
@@ -5320,7 +6488,7 @@ export class FactoryScene3D {
     this._spotlightLineKey = (lineKey && lineKey !== 'ALL') ? String(lineKey).toUpperCase() : null;
     this._spotlightSolo = Boolean(soloMode);
     this._spotlightLineIndex = lineIndex || this._spotlightLineIndex || null;
-    if (prevActive !== Boolean(this._spotlightLineKey) && this.mode === 'three') {
+    if (prevActive !== Boolean(this._spotlightLineKey) && this.mode === 'three' && !this._presentationActive) {
       this.rebuildScene();
       return;
     }
@@ -5561,12 +6729,33 @@ export class FactoryScene3D {
   }
 
   getWalkColliders(padM = 0.36) {
-    const lvId = this.store.activeLevelId || 'lv-1';
+    const activeLvId = this.store.activeLevelId || 'lv-1';
+    const isLvShown = (lvId) => (typeof this.store.isLevelShown === 'function' ? this.store.isLevelShown(lvId) : lvId === activeLvId);
+    const getLvElevMm = (lvId) => (typeof this.store.getLevelElevationMm === 'function' ? (this.store.getLevelElevationMm(lvId) || 0) : 0);
     const boxes = [];
     const wallSegs = [];
     for (const p of this.store.factory.parts || []) {
       if (!p || p.id === '__ghost__' || p.lineId === 'line-struct') continue;
-      if ((p.levelId || 'lv-1') !== lvId) continue;
+      const pLvId = p.levelId || 'lv-1';
+      if (!isLvShown(pLvId) && pLvId !== activeLvId) continue;
+      const lvElevMm = getLvElevMm(pLvId);
+      if (isStairPart(p) || isRailingPart(p) || isPartitionPart(p)) {
+        const segs = getBarrierWallSegmentsWorldM(p, lvElevMm);
+        for (const seg of segs) {
+          wallSegs.push({
+            x1: seg.x1,
+            z1: seg.z1,
+            x2: seg.x2,
+            z2: seg.z2,
+            r: (seg.halfThk || 0.05) + (seg.isStairRail ? padM * 0.65 : padM),
+            minY: seg.minY,
+            maxY: seg.maxY,
+            isStairRail: Boolean(seg.isStairRail),
+            partId: p.id
+          });
+        }
+        continue;
+      }
       const baseZ = Number(p.z || 0);
       const hMm = Number(p.h || 800);
       if (baseZ >= 1900 || hMm < 140) continue; // Bỏ qua vật treo cao trên đầu hoặc thảm sát sàn
@@ -5579,11 +6768,17 @@ export class FactoryScene3D {
       const ez = hl * s + hw * c + padM;
       const cx = p.x * MM_TO_M;
       const cz = p.y * MM_TO_M;
-      boxes.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez });
+      const minY = (lvElevMm + baseZ) * MM_TO_M;
+      const maxY = minY + hMm * MM_TO_M;
+      boxes.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY, maxY });
     }
     for (const path of this.store.factory.paths || []) {
       if (!path || path.kind !== 'wall') continue;
-      if ((path.levelId || 'lv-1') !== lvId) continue;
+      const wLvId = path.levelId || 'lv-1';
+      if (!isLvShown(wLvId) && wLvId !== activeLvId) continue;
+      const lvElevM = getLvElevMm(wLvId) * MM_TO_M;
+      const lvObj = (this.store.factory.levels || []).find(l => l && l.id === wLvId);
+      const lvHM = Math.max(2.4, Number(lvObj?.height || 3600) * MM_TO_M);
       const pts = path.points || [];
       const halfThick = Math.max(0.08, (Number(path.width || 160) * 0.5) * MM_TO_M) + padM;
       for (let i = 0; i < pts.length - 1; i++) {
@@ -5592,7 +6787,10 @@ export class FactoryScene3D {
           z1: pts[i].y * MM_TO_M,
           x2: pts[i + 1].x * MM_TO_M,
           z2: pts[i + 1].y * MM_TO_M,
-          r: halfThick
+          r: halfThick,
+          minY: lvElevM,
+          maxY: lvElevM + lvHM,
+          isStairRail: false
         });
       }
     }
@@ -5867,7 +7065,8 @@ export class FactoryScene3D {
     grp.traverse?.((obj) => {
       if (!obj.isMesh || !obj.material) return;
       if (!this._dimmedOriginals.has(obj)) {
-        this._dimmedOriginals.set(obj, obj.material);
+        const trueOrig = this._dimmedMatCache?.get(obj)?.orig || obj.material;
+        this._dimmedOriginals.set(obj, trueOrig);
         const cloneMat = (m) => {
           const c = m.clone();
           c.userData = { ...(c.userData || {}), _sharedCached: false };
@@ -5877,7 +7076,7 @@ export class FactoryScene3D {
           this._dimmedClones?.add(c);
           return c;
         };
-        obj.material = Array.isArray(obj.material) ? obj.material.map(cloneMat) : cloneMat(obj.material);
+        obj.material = Array.isArray(trueOrig) ? trueOrig.map(cloneMat) : cloneMat(trueOrig);
       }
     });
   }
@@ -5888,13 +7087,24 @@ export class FactoryScene3D {
       if (this._dimmedOriginals.has(obj)) {
         const orig = this._dimmedOriginals.get(obj);
         const cur = obj.material;
+        const pickerRec = this._dimmedMatCache?.get(obj);
         obj.material = orig;
         this._dimmedOriginals.delete(obj);
+        const safeDispose = (m, idx) => {
+          if (!m || m.userData?._sharedCached === true) return;
+          const origRef = Array.isArray(orig) ? orig[idx] : orig;
+          if (m === origRef) return;
+          if (pickerRec) {
+            const pRef = Array.isArray(pickerRec.clone) ? pickerRec.clone[idx] : pickerRec.clone;
+            if (m === pRef) return;
+          }
+          this._dimmedClones?.delete(m);
+          m.dispose?.();
+        };
         if (Array.isArray(cur)) {
-          cur.forEach(m => { this._dimmedClones?.delete(m); m?.dispose?.(); });
+          cur.forEach((m, i) => safeDispose(m, i));
         } else if (cur) {
-          this._dimmedClones?.delete(cur);
-          cur.dispose?.();
+          safeDispose(cur, 0);
         }
       }
     });
@@ -5907,6 +7117,12 @@ export class FactoryScene3D {
     if (!grp) return;
     const clamped = Math.max(0.0, Math.min(1.0, Number.isFinite(factor) ? factor : 1.0));
     const skipWs = Boolean(opts.skipWorkshopSubgroups);
+    const ud = grp.userData || (grp.userData = {});
+    if (!opts.force && ud._lastFastSkipWs === skipWs && typeof ud._lastFastOp === 'number' && Math.abs(ud._lastFastOp - clamped) < 0.002) {
+      return;
+    }
+    ud._lastFastOp = clamped;
+    ud._lastFastSkipWs = skipWs;
     if (!skipWs) {
       if (clamped <= 0.006) {
         grp.visible = false;
@@ -5916,7 +7132,7 @@ export class FactoryScene3D {
     } else {
       grp.visible = true;
       for (const ch of grp.children || []) {
-        if (!ch.userData?.workshopId) {
+        if (!ch.userData?.workshopId && !ch.userData?.partId) {
           ch.visible = clamped > 0.006;
         }
       }
@@ -5926,7 +7142,7 @@ export class FactoryScene3D {
     const applyToNode = (obj) => {
       if (skipWs && obj !== grp && obj.userData?.workshopId) return;
       const isRenderable = Boolean((obj.isMesh || obj.isLine || obj.isLineSegments || obj.isSprite) && obj.material);
-      if (isRenderable) {
+      if (isRenderable && !this._dimmedOriginals.has(obj)) {
         let rec = this._dimmedMatCache.get(obj);
         if (clamped >= 0.992) {
           if (rec) {
@@ -5935,7 +7151,7 @@ export class FactoryScene3D {
           }
         } else {
           if (!rec) {
-            const orig = this._dimmedOriginals.get(obj) || obj.material;
+            const orig = obj.material;
             const origCastShadow = Boolean(obj.castShadow);
             const mkClone = (m) => {
               const c = m.clone();
@@ -6877,6 +8093,7 @@ export class FactoryScene3D {
       return;
     }
 
+    this._applySpatialStateToScene();
     this._ensureSpatialSpringLoop();
   }
 
@@ -7418,6 +8635,10 @@ export class FactoryScene3D {
   }
 
   rebuildScene() {
+    if (this._glbRebuildTimer) {
+      clearTimeout(this._glbRebuildTimer);
+      this._glbRebuildTimer = null;
+    }
     if (this.mode === 'three') {
       this._buildThreeFactory();
       if (this._spotlightLineKey) this._applyLineSpotlight();
@@ -7617,7 +8838,36 @@ export class FactoryScene3D {
     return Boolean(this._simRaf);
   }
 
+  setExternalPaused(paused) {
+    const next = Boolean(paused);
+    if (next === Boolean(this._externalPaused)) return;
+    this._externalPaused = next;
+    if (next) {
+      this._wasSimLoopBeforeExternalPause = Boolean(this._simRaf);
+      if (this._simRaf) {
+        cancelAnimationFrame(this._simRaf);
+        this._simRaf = null;
+      }
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+    } else {
+      const shouldResumeSim = Boolean(this._wasSimLoopBeforeExternalPause);
+      this._wasSimLoopBeforeExternalPause = false;
+      if (shouldResumeSim) {
+        this.startSimLoop();
+      } else {
+        this.requestRender();
+      }
+    }
+  }
+
   startSimLoop() {
+    if (this._externalPaused) {
+      this._wasSimLoopBeforeExternalPause = true;
+      return;
+    }
     if (this._simRaf) return;
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
@@ -7670,6 +8920,7 @@ export class FactoryScene3D {
   }
 
   stopSimLoop() {
+    this._wasSimLoopBeforeExternalPause = false;
     if (this._simRaf) {
       cancelAnimationFrame(this._simRaf);
       this._simRaf = null;
@@ -7678,6 +8929,7 @@ export class FactoryScene3D {
   }
 
   requestRender() {
+    if (this._externalPaused) return;
     // Nếu vòng lặp mô phỏng 60fps đang chạy -> khung hình tiếp theo đã tự render 1 lần duy nhất, KHÔNG vẽ chồng lần 2!
     if (this._simRaf) return;
     if (this._rafId) return;

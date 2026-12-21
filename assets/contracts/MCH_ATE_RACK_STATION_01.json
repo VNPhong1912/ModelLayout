@@ -1,0 +1,35 @@
+{
+  "asset_id": "MCH_ATE_RACK_STATION_01",
+  "group_id": 6,
+  "name": "Trạm test ATE",
+  "display_name": "Trạm test ATE",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.35,
+      1.64,
+      0.85
+    ],
+    "color": "#1e3a5f"
+  },
+  "clearance_m": {
+    "front": 0.7,
+    "back": 0.3,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [
+    "press_head",
+    "status_led"
+  ],
+  "traits": {
+    "test_machine": true,
+    "offline_default": true,
+    "processor": {
+      "cycle_time_s": 8.0,
+      "output_stage": "TEST_OK",
+      "requires_operator": true
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_ATE_RACK_STATION_01.glb"
+}

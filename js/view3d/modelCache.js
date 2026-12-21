@@ -10,6 +10,7 @@ const IDB_GLB_PREFIX = 'idb://glb/';
 
 const MOVABLE_SCOPE_NAMES = new Set([
   'fork_carriage', 'lifter_platform', 'stopper_pin', 'roller_group', 'door_panel',
+  'lid_pivot', 'press_head', 'door_left', 'door_right', 'status_led',
   'op_torso', 'op_head', 'op_arm_left', 'op_arm_right', 'op_leg_left', 'op_leg_right',
   'lane_y1', 'lane_y2', 'lane_y_center', 'gantry_x_head',
   'elevator_cabin', 'elevator_gate_front', 'elevator_gate_back',
@@ -19,7 +20,7 @@ const MOVABLE_SCOPE_NAMES = new Set([
 
 const NO_MERGE_EXACT_NAMES = new Set([
   'andon_green', 'andon_amber', 'andon_red',
-  'end_sensor_led', 'static_demo_jigs'
+  'end_sensor_led', 'status_led', 'static_demo_jigs'
 ]);
 
 const _sharedVColMatCache = new WeakMap();
@@ -482,6 +483,82 @@ function _disposePrototypeScene(protoRoot) {
   }
 }
 
+const HINGE_REPIVOT_NAMES = new Set(['lid_pivot', 'door_left', 'door_right']);
+
+// Đặt lại tâm xoay bản lề vật lý cho nắp vỏ sò (lid_pivot) và cửa đôi (door_left / door_right) khi node gốc chưa đặt tại bản lề
+function _repivotHingedMovableNodes(THREE, holder) {
+  if (!THREE || !holder) return;
+  holder.updateMatrixWorld(true);
+
+  const candidates = [];
+  holder.traverse(node => {
+    if (!node || !node.parent || !HINGE_REPIVOT_NAMES.has(node.name)) return;
+    if (node.userData?._hingeRepivoted) return;
+    const posSq = node.position.lengthSq();
+    const isUnpivotedOrigin = posSq < 1e-6 || (Math.abs(node.position.y) < 1e-3 && posSq < 0.01);
+    if (isUnpivotedOrigin) {
+      candidates.push(node);
+    }
+  });
+
+  for (const node of candidates) {
+    if (!node.parent) continue;
+    const bWorld = new THREE.Box3().setFromObject(node);
+    if (bWorld.isEmpty()) continue;
+
+    let pivotWorld;
+    if (node.name === 'lid_pivot') {
+      // Trong hệ tọa độ glTF Y-up xuất từ Sculta: mặt trước (+Z) chứa tay nắm & đèn LED, bản lề sau (hinge_blk) nằm tại min.z & min.y
+      pivotWorld = new THREE.Vector3(
+        (bWorld.min.x + bWorld.max.x) * 0.5,
+        bWorld.min.y,
+        bWorld.min.z
+      );
+    } else if (node.name === 'door_left') {
+      pivotWorld = new THREE.Vector3(
+        bWorld.min.x,
+        (bWorld.min.y + bWorld.max.y) * 0.5,
+        (bWorld.min.z + bWorld.max.z) * 0.5
+      );
+    } else {
+      pivotWorld = new THREE.Vector3(
+        bWorld.max.x,
+        (bWorld.min.y + bWorld.max.y) * 0.5,
+        (bWorld.min.z + bWorld.max.z) * 0.5
+      );
+    }
+
+    const pivotLocal = node.worldToLocal(pivotWorld.clone());
+    if (pivotLocal.lengthSq() <= 1e-6) continue;
+    const parent = node.parent;
+    const pivotInParent = parent.worldToLocal(pivotWorld.clone());
+
+    if (node.isMesh) {
+      const origName = node.name;
+      const pivotGrp = new THREE.Group();
+      pivotGrp.name = origName;
+      pivotGrp.position.copy(pivotInParent);
+      pivotGrp.quaternion.copy(node.quaternion);
+      pivotGrp.scale.copy(node.scale);
+      pivotGrp.userData = { ...(pivotGrp.userData || {}), _hingeRepivoted: true };
+
+      parent.add(pivotGrp);
+      node.name = `${origName}_mesh`;
+      pivotGrp.add(node);
+      node.position.copy(pivotLocal).negate();
+      node.rotation.set(0, 0, 0);
+      node.scale.set(1, 1, 1);
+    } else {
+      for (const ch of node.children) {
+        ch.position.sub(pivotLocal);
+      }
+      node.position.copy(pivotInParent);
+      node.userData = { ...(node.userData || {}), _hingeRepivoted: true };
+    }
+    parent.updateMatrixWorld(true);
+  }
+}
+
 export class LibraryModelCache {
   constructor() {
     this.entries = new Map(); // cacheKey -> { status: 'loading'|'ready'|'error', proto, baseSize, waiters: Set }
@@ -530,6 +607,7 @@ export class LibraryModelCache {
   optimizePrototypeScene(THREE, holder, cacheKey = '') {
     if (!THREE || !holder) return holder;
     _optimizeGlbPrototype(THREE, holder, cacheKey);
+    _repivotHingedMovableNodes(THREE, holder);
     return holder;
   }
 
@@ -687,6 +765,32 @@ export class LibraryModelCache {
                 sub.material.userData = { ...(sub.material.userData || {}), _sharedCached: false };
               }
               movableNodes.end_sensor_led = sub;
+            }
+          });
+        } else if (obj.name === 'status_led') {
+          obj.traverse(sub => {
+            if (sub.isMesh && sub.material) {
+              if (Array.isArray(sub.material)) {
+                sub.material = sub.material.map(m => {
+                  if (!m) return m;
+                  const c = m.clone();
+                  c.userData = { ...(c.userData || {}), _sharedCached: false };
+                  return c;
+                });
+              } else {
+                sub.material = sub.material.clone();
+                sub.material.userData = { ...(sub.material.userData || {}), _sharedCached: false };
+              }
+              sub.userData = { ...(sub.userData || {}) };
+              const primaryMat = Array.isArray(sub.material) ? sub.material[0] : sub.material;
+              if (primaryMat?.color && typeof primaryMat.color.getHex === 'function') {
+                sub.userData._baseColorHex = primaryMat.color.getHex();
+              }
+              if (primaryMat?.emissive && typeof primaryMat.emissive.getHex === 'function') {
+                sub.userData._baseEmissiveHex = primaryMat.emissive.getHex();
+              }
+              sub.userData._clonedLedMat = true;
+              movableNodes.status_led = sub;
             }
           });
         }

@@ -16,6 +16,17 @@ import {
   isVehicleCapablePart
 } from '../core/assetContract.js';
 import { uid } from '../core/schema.js';
+import {
+  isStairPart,
+  isRailingPart,
+  isPartitionPart,
+  isPartitionDoorPart,
+  getStairGeometryMetrics,
+  getBarrierWallSegmentsWorldM,
+  getSlabPolys,
+  pointInSlab2D,
+  slabPolysOverlapOrTouch
+} from '../core/snap.js';
 
 const HUMAN_RADIUS_M = 0.23;
 const HUMAN_PAIR_DIST_M = 0.49;
@@ -144,6 +155,865 @@ export function ensureCrowdRoutingGraph(raw) {
   };
 }
 
+export function extractStairConnectors(factory, getLevelElevMm = null) {
+  const levels = Array.isArray(factory?.levels) && factory.levels.length
+    ? factory.levels
+    : [{ id: 'lv-1', elevation: 0, height: 3600 }];
+  const elevByLv = new Map();
+  for (let i = 0; i < levels.length; i++) {
+    const lv = levels[i];
+    if (!lv || !lv.id) continue;
+    const eMm = typeof getLevelElevMm === 'function'
+      ? Number(getLevelElevMm(lv.id))
+      : Number(lv.elevation ?? i * 3600);
+    elevByLv.set(lv.id, Number.isFinite(eMm) ? eMm : 0);
+  }
+  const lvElevMm = (id) => {
+    const key = id || 'lv-1';
+    if (elevByLv.has(key)) return elevByLv.get(key);
+    if (typeof getLevelElevMm === 'function') {
+      const v = Number(getLevelElevMm(key));
+      if (Number.isFinite(v)) return v;
+    }
+    return 0;
+  };
+
+  const matchTopLevelId = (targetElevMm, excludeLvId, tolMm = 900) => {
+    let bestLvId = null;
+    let bestDiff = Infinity;
+    for (const [candLvId, candElevMm] of elevByLv.entries()) {
+      if (candLvId === excludeLvId) continue;
+      const diff = Math.abs(candElevMm - targetElevMm);
+      if (diff <= tolMm && diff < bestDiff) {
+        bestDiff = diff;
+        bestLvId = candLvId;
+      }
+    }
+    return bestLvId;
+  };
+
+  const matchGroundedLevelId = (baseElevMm, preferredLvId, tolMm = 350) => {
+    if (preferredLvId && elevByLv.has(preferredLvId)) {
+      if (Math.abs(elevByLv.get(preferredLvId) - baseElevMm) <= tolMm) {
+        return preferredLvId;
+      }
+    }
+    let bestLvId = null;
+    let bestDiff = Infinity;
+    for (const [candLvId, candElevMm] of elevByLv.entries()) {
+      const diff = Math.abs(candElevMm - baseElevMm);
+      if (diff <= tolMm && diff < bestDiff) {
+        bestDiff = diff;
+        bestLvId = candLvId;
+      }
+    }
+    return bestLvId;
+  };
+
+  const calcPolylineLen3D = (pts) => {
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) {
+      len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z);
+    }
+    return Math.max(0.5, len);
+  };
+
+  const flights = [];
+  const rawParts = Array.isArray(factory?.parts) ? factory.parts : [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const p = rawParts[i];
+    if (!p || p.id === '__ghost__' || !isStairPart(p)) continue;
+
+    const m = getStairGeometryMetrics(p);
+    const partLevelId = p.levelId || 'lv-1';
+    const baseElevMm = lvElevMm(partLevelId) + (Number(p.z) || 0);
+    const topElevMm = baseElevMm + m.H;
+
+    const cx = (Number(p.x) || 0) * 0.001;
+    const cz = (Number(p.y) || 0) * 0.001;
+    const r = ((Number(p.rotDeg) || 0) * Math.PI) / 180;
+    const ux = Math.cos(r);
+    const uz = Math.sin(r);
+    const vx = -Math.sin(r);
+    const vz = Math.cos(r);
+    const toWorldM = (lxMm, lzMm) => ({
+      x: cx + (lxMm * 0.001) * ux + (lzMm * 0.001) * vx,
+      z: cz + (lxMm * 0.001) * uz + (lzMm * 0.001) * vz
+    });
+
+    const bottomPt = toWorldM(m.entryLocal.lx, m.entryLocal.lz);
+    const topPt = toWorldM(m.exitLocal.lx, m.exitLocal.lz);
+    const landingCenterPt = toWorldM(m.landingCenterLocal.lx, m.landingCenterLocal.lz);
+    const entryDirWorld = {
+      x: m.entryDirLocal.x * ux + m.entryDirLocal.z * vx,
+      z: m.entryDirLocal.x * uz + m.entryDirLocal.z * vz
+    };
+    const exitDirWorld = {
+      x: m.exitDirLocal.x * ux + m.exitDirLocal.z * vx,
+      z: m.exitDirLocal.x * uz + m.exitDirLocal.z * vz
+    };
+    const climbPath3D = m.centerlineLocalMm.map(pt => {
+      const w = toWorldM(pt.lx, pt.lz);
+      return {
+        x: w.x,
+        y: (baseElevMm + pt.hMm) * 0.001,
+        z: w.z
+      };
+    });
+    const widthM = Math.max(0.6, m.fw * 0.001);
+    const footprintWidthM = Math.max(widthM, m.W * 0.001);
+    const arcLenM = calcPolylineLen3D(climbPath3D);
+    const groundedFromLevelId = matchGroundedLevelId(baseElevMm, partLevelId, 350);
+
+    flights.push({
+      id: p.id,
+      part: p,
+      shape: m.shape,
+      supportPartId: p.supportPartId || null,
+      partLevelId,
+      groundedFromLevelId,
+      baseElevMm,
+      topElevMm,
+      cx,
+      cz,
+      widthM,
+      footprintWidthM,
+      lengthM: arcLenM,
+      ux,
+      uz,
+      vx,
+      vz,
+      entryDirWorld,
+      exitDirWorld,
+      bottomPt,
+      landingCenterPt,
+      topPt,
+      climbPath3D,
+      isDirectConnector: false
+    });
+  }
+
+  const normalizeClimbEndpointsY = (pts, fromElevM, toElevM, rawTopElevM) => {
+    const out = pts.map(pt => ({ x: pt.x, y: pt.y, z: pt.z }));
+    if (!out.length) return out;
+    out[0].y = fromElevM;
+    for (let k = out.length - 1; k >= 1; k--) {
+      if (Math.abs(out[k].y - rawTopElevM) <= 0.025) {
+        out[k].y = toElevM;
+      } else {
+        break;
+      }
+    }
+    out[out.length - 1].y = toElevM;
+    return out;
+  };
+
+  // Build connected clusters of raised landing / corridor slabs ((Number(s.z) || 0) > 350)
+  const rawSlabsForCorridor = Array.isArray(factory?.slabs) ? factory.slabs : [];
+  const raisedSlabs = [];
+  for (let i = 0; i < rawSlabsForCorridor.length; i++) {
+    const s = rawSlabsForCorridor[i];
+    if (!s || !(Number(s.w) > 0) || !(Number(s.d) > 0)) continue;
+    const zOffMm = Number(s.z) || 0;
+    if (zOffMm <= 350) continue;
+    const sLvId = s.levelId || 'lv-1';
+    const elevMm = lvElevMm(sLvId) + zOffMm;
+    const polys = getSlabPolys(s);
+    if (!polys.length) continue;
+    const x0 = Number(s.x) || 0;
+    const y0 = Number(s.y) || 0;
+    const x1 = x0 + (Number(s.w) || 0);
+    const y1 = y0 + (Number(s.d) || 0);
+    raisedSlabs.push({
+      slab: s,
+      levelId: sLvId,
+      elevMm,
+      polys,
+      x0,
+      y0,
+      x1,
+      y1
+    });
+  }
+
+  const corridorClusters = [];
+  if (raisedSlabs.length > 0) {
+    const visitedRs = new Uint8Array(raisedSlabs.length);
+    for (let i = 0; i < raisedSlabs.length; i++) {
+      if (visitedRs[i]) continue;
+      visitedRs[i] = 1;
+      const q = [i];
+      const members = [];
+      let elevSum = 0;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      while (q.length > 0) {
+        const curIdx = q.shift();
+        const cur = raisedSlabs[curIdx];
+        members.push(cur);
+        elevSum += cur.elevMm;
+        if (cur.x0 < minX) minX = cur.x0;
+        if (cur.y0 < minY) minY = cur.y0;
+        if (cur.x1 > maxX) maxX = cur.x1;
+        if (cur.y1 > maxY) maxY = cur.y1;
+
+        for (let j = 0; j < raisedSlabs.length; j++) {
+          if (visitedRs[j]) continue;
+          const oth = raisedSlabs[j];
+          if (oth.levelId !== cur.levelId) continue;
+          if (Math.abs(oth.elevMm - cur.elevMm) > 80) continue;
+          const bboxNear =
+            Math.max(cur.x0 - oth.x1, oth.x0 - cur.x1) <= 250 &&
+            Math.max(cur.y0 - oth.y1, oth.y0 - cur.y1) <= 250;
+          if (!bboxNear) continue;
+          if (slabPolysOverlapOrTouch(cur.polys, oth.polys, 250).touches) {
+            visitedRs[j] = 1;
+            q.push(j);
+          }
+        }
+      }
+
+      corridorClusters.push({
+        slabs: members,
+        elevMm: elevSum / members.length,
+        minX,
+        minY,
+        maxX,
+        maxY
+      });
+    }
+  }
+
+  const isMmPointOnCluster = (xMm, yMm, cluster) => {
+    for (let k = 0; k < cluster.slabs.length; k++) {
+      if (pointInSlab2D(xMm, yMm, cluster.slabs[k].slab)) return true;
+    }
+    return false;
+  };
+
+  const findClusterAnchorMm = (ptM, cluster, tolMm = 1100) => {
+    const px = ptM.x * 1000;
+    const py = ptM.z * 1000;
+    if (isMmPointOnCluster(px, py, cluster)) {
+      return { xMm: px, yMm: py, distMm: 0 };
+    }
+    let bestDist = Infinity;
+    let bestX = px;
+    let bestY = py;
+    const probeRing = (ring, slabRef) => {
+      const n = ring.length;
+      for (let i = 0; i < n; i++) {
+        const x1 = ring[i][0];
+        const y1 = ring[i][1];
+        const x2 = ring[(i + 1) % n][0];
+        const y2 = ring[(i + 1) % n][1];
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len2 = dx * dx + dy * dy;
+        let t = 0;
+        if (len2 > 1e-6) {
+          t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+        }
+        const qx = x1 + t * dx;
+        const qy = y1 + t * dy;
+        const d = Math.hypot(px - qx, py - qy);
+        if (d <= tolMm && d < bestDist) {
+          const len = Math.sqrt(len2) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+          let anchorX = qx;
+          let anchorY = qy;
+          for (const nudge of [180, 90, -180, -90]) {
+            if (pointInSlab2D(qx + nx * nudge, qy + ny * nudge, slabRef)) {
+              anchorX = qx + nx * nudge;
+              anchorY = qy + ny * nudge;
+              break;
+            }
+          }
+          bestDist = d;
+          bestX = anchorX;
+          bestY = anchorY;
+        }
+      }
+    };
+
+    for (let sIdx = 0; sIdx < cluster.slabs.length; sIdx++) {
+      const rs = cluster.slabs[sIdx];
+      if (
+        px < rs.x0 - tolMm ||
+        px > rs.x1 + tolMm ||
+        py < rs.y0 - tolMm ||
+        py > rs.y1 + tolMm
+      ) {
+        continue;
+      }
+      for (let pIdx = 0; pIdx < rs.polys.length; pIdx++) {
+        const poly = rs.polys[pIdx];
+        probeRing(poly.outer, rs.slab);
+        const holes = poly.holes || [];
+        for (let hIdx = 0; hIdx < holes.length; hIdx++) {
+          probeRing(holes[hIdx], rs.slab);
+        }
+      }
+    }
+    return bestDist <= tolMm ? { xMm: bestX, yMm: bestY, distMm: bestDist } : null;
+  };
+
+  const routeAcrossCorridorCluster3D = (anchorA, anchorB, cluster) => {
+    const elevM = cluster.elevMm * 0.001;
+    const isLineClearMm = (ax, ay, bx, by) => {
+      const dist = Math.hypot(bx - ax, by - ay);
+      const steps = Math.max(2, Math.ceil(dist / 250));
+      for (let k = 1; k < steps; k++) {
+        const t = k / steps;
+        if (!isMmPointOnCluster(ax + (bx - ax) * t, ay + (by - ay) * t, cluster)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (isLineClearMm(anchorA.xMm, anchorA.yMm, anchorB.xMm, anchorB.yMm)) {
+      return [
+        { x: anchorA.xMm * 0.001, y: elevM, z: anchorA.yMm * 0.001 },
+        { x: anchorB.xMm * 0.001, y: elevM, z: anchorB.yMm * 0.001 }
+      ];
+    }
+
+    // Coarse 2D A* strictly inside raised corridor cluster for L/T/U-shaped corridors
+    const spanX = Math.max(1000, cluster.maxX - cluster.minX);
+    const spanY = Math.max(1000, cluster.maxY - cluster.minY);
+    const cellMm = Math.max(350, Math.ceil(Math.sqrt((spanX * spanY) / 12000)));
+    const cols = Math.max(2, Math.ceil(spanX / cellMm));
+    const rows = Math.max(2, Math.ceil(spanY / cellMm));
+    const total = cols * rows;
+    const walkable = new Uint8Array(total);
+    for (let r = 0; r < rows; r++) {
+      const cy = cluster.minY + (r + 0.5) * cellMm;
+      for (let c = 0; c < cols; c++) {
+        const cx = cluster.minX + (c + 0.5) * cellMm;
+        if (isMmPointOnCluster(cx, cy, cluster)) {
+          walkable[r * cols + c] = 1;
+        }
+      }
+    }
+
+    const snapToWalkableCell = (xMm, yMm) => {
+      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((xMm - cluster.minX) / cellMm)));
+      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((yMm - cluster.minY) / cellMm)));
+      if (walkable[r0 * cols + c0]) return r0 * cols + c0;
+      let bestCell = -1;
+      let bestD2 = Infinity;
+      for (let dr = -4; dr <= 4; dr++) {
+        const rr = r0 + dr;
+        if (rr < 0 || rr >= rows) continue;
+        for (let dc = -4; dc <= 4; dc++) {
+          const cc = c0 + dc;
+          if (cc < 0 || cc >= cols) continue;
+          const idx = rr * cols + cc;
+          if (!walkable[idx]) continue;
+          const cx = cluster.minX + (cc + 0.5) * cellMm;
+          const cy = cluster.minY + (rr + 0.5) * cellMm;
+          const d2 = (cx - xMm) * (cx - xMm) + (cy - yMm) * (cy - yMm);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestCell = idx;
+          }
+        }
+      }
+      return bestCell;
+    };
+
+    const startCell = snapToWalkableCell(anchorA.xMm, anchorA.yMm);
+    const goalCell = snapToWalkableCell(anchorB.xMm, anchorB.yMm);
+    if (startCell < 0 || goalCell < 0) return null;
+    if (startCell === goalCell) {
+      return [
+        { x: anchorA.xMm * 0.001, y: elevM, z: anchorA.yMm * 0.001 },
+        { x: anchorB.xMm * 0.001, y: elevM, z: anchorB.yMm * 0.001 }
+      ];
+    }
+
+    const gCost = new Float32Array(total);
+    gCost.fill(Infinity);
+    const parent = new Int32Array(total);
+    parent.fill(-1);
+    const closed = new Uint8Array(total);
+    const goalC = goalCell % cols;
+    const goalR = (goalCell / cols) | 0;
+    gCost[startCell] = 0;
+    const open = [startCell];
+    const dirs8 = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]
+    ];
+
+    let found = false;
+    while (open.length > 0) {
+      let bestPos = 0;
+      let bestF = Infinity;
+      for (let i = 0; i < open.length; i++) {
+        const u = open[i];
+        const uc = u % cols;
+        const ur = (u / cols) | 0;
+        const f = gCost[u] + Math.hypot(goalC - uc, goalR - ur);
+        if (f < bestF) {
+          bestF = f;
+          bestPos = i;
+        }
+      }
+      const cur = open[bestPos];
+      open[bestPos] = open[open.length - 1];
+      open.pop();
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      if (cur === goalCell) {
+        found = true;
+        break;
+      }
+      const cc = cur % cols;
+      const cr = (cur / cols) | 0;
+      for (let di = 0; di < 8; di++) {
+        const [dc, dr, stepW] = dirs8[di];
+        const nc = cc + dc;
+        const nr = cr + dr;
+        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+        const ni = nr * cols + nc;
+        if (!walkable[ni] || closed[ni]) continue;
+        if (dc !== 0 && dr !== 0 && (!walkable[cr * cols + nc] || !walkable[nr * cols + cc])) continue;
+        const ng = gCost[cur] + stepW;
+        if (ng < gCost[ni]) {
+          gCost[ni] = ng;
+          parent[ni] = cur;
+          open.push(ni);
+        }
+      }
+    }
+
+    if (!found) return null;
+
+    const rawMm = [[anchorB.xMm, anchorB.yMm]];
+    let trace = goalCell;
+    while (trace !== -1) {
+      const tc = trace % cols;
+      const tr = (trace / cols) | 0;
+      rawMm.push([cluster.minX + (tc + 0.5) * cellMm, cluster.minY + (tr + 0.5) * cellMm]);
+      trace = parent[trace];
+    }
+    rawMm.push([anchorA.xMm, anchorA.yMm]);
+    rawMm.reverse();
+
+    // String-pull line-of-sight simplification across the corridor deck
+    const simplified = [rawMm[0]];
+    let curI = 0;
+    while (curI < rawMm.length - 1) {
+      let nextI = curI + 1;
+      for (let j = rawMm.length - 1; j > curI + 1; j--) {
+        if (isLineClearMm(rawMm[curI][0], rawMm[curI][1], rawMm[j][0], rawMm[j][1])) {
+          nextI = j;
+          break;
+        }
+      }
+      simplified.push(rawMm[nextI]);
+      curI = nextI;
+    }
+
+    return simplified.map(([xm, ym]) => ({
+      x: xm * 0.001,
+      y: elevM,
+      z: ym * 0.001
+    }));
+  };
+
+  const adj = flights.map(() => []);
+  if (flights.length >= 2) {
+    for (let i = 0; i < flights.length; i++) {
+      const A = flights[i];
+      for (let j = 0; j < flights.length; j++) {
+        if (i === j) continue;
+        const B = flights[j];
+        if (Math.abs(A.topElevMm - B.baseElevMm) > 350) continue;
+        const dTop = Math.hypot(A.topPt.x - B.bottomPt.x, A.topPt.z - B.bottomPt.z);
+        const dLand = Math.hypot(A.landingCenterPt.x - B.bottomPt.x, A.landingCenterPt.z - B.bottomPt.z);
+        const minGap = Math.min(dTop, dLand);
+        const maxGap = Math.max(1.45, (A.widthM + B.widthM) * 0.75);
+        if (B.supportPartId === A.id || minGap <= maxGap) {
+          adj[i].push({ idx: j, gapM: minGap, viaCorridorElevM: null, corridorPts3D: null });
+          continue;
+        }
+
+        // Check raised landing / corridor bridge clusters
+        let bestCorrEdge = null;
+        for (let ci = 0; ci < corridorClusters.length; ci++) {
+          const cl = corridorClusters[ci];
+          if (Math.abs(A.topElevMm - cl.elevMm) > 350 || Math.abs(B.baseElevMm - cl.elevMm) > 350) {
+            continue;
+          }
+          const ancTop = findClusterAnchorMm(A.topPt, cl, 1100);
+          const ancLand = findClusterAnchorMm(A.landingCenterPt, cl, 1100);
+          const ancA =
+            ancTop && ancLand
+              ? (ancTop.distMm <= ancLand.distMm ? ancTop : ancLand)
+              : (ancTop || ancLand);
+          if (!ancA) continue;
+          const ancB = findClusterAnchorMm(B.bottomPt, cl, 1100);
+          if (!ancB) continue;
+
+          const corrPts = routeAcrossCorridorCluster3D(ancA, ancB, cl);
+          if (!corrPts || corrPts.length < 2) continue;
+          const corrLenM = calcPolylineLen3D(corrPts);
+          if (!bestCorrEdge || corrLenM < bestCorrEdge.gapM) {
+            bestCorrEdge = {
+              idx: j,
+              gapM: corrLenM,
+              viaCorridorElevM: cl.elevMm * 0.001,
+              corridorPts3D: corrPts
+            };
+          }
+        }
+        if (bestCorrEdge) {
+          adj[i].push(bestCorrEdge);
+        }
+      }
+    }
+  }
+
+  const links = [];
+
+  // 1. Direct single-flight connectors (grounded within ±350mm of fromLevel and reaching within ±900mm of toLevel)
+  for (let i = 0; i < flights.length; i++) {
+    const fl = flights[i];
+    if (!fl.groundedFromLevelId) continue;
+    const fromLevelId = fl.groundedFromLevelId;
+    const toLevelId = matchTopLevelId(fl.topElevMm, fromLevelId, 900);
+    if (!toLevelId) continue;
+    if (adj[i].length > 0 && Math.abs(fl.topElevMm - lvElevMm(toLevelId)) > 350) {
+      continue;
+    }
+
+    fl.isDirectConnector = true;
+    const fromElevM = lvElevMm(fromLevelId) * 0.001;
+    const toElevM = lvElevMm(toLevelId) * 0.001;
+    const path3D = normalizeClimbEndpointsY(fl.climbPath3D, fromElevM, toElevM, fl.topElevMm * 0.001);
+
+    links.push({
+      id: fl.id,
+      flightIds: [fl.id],
+      part: fl.part,
+      shape: fl.shape,
+      fromLevelId,
+      toLevelId,
+      fromElevM,
+      toElevM,
+      cx: fl.cx,
+      cz: fl.cz,
+      lengthM: calcPolylineLen3D(path3D),
+      widthM: fl.widthM,
+      footprintWidthM: fl.footprintWidthM,
+      ux: fl.ux,
+      uz: fl.uz,
+      vx: fl.vx,
+      vz: fl.vz,
+      entryDirWorld: fl.entryDirWorld,
+      exitDirWorld: fl.exitDirWorld,
+      bottomPt: fl.bottomPt,
+      landingCenterPt: fl.landingCenterPt,
+      topPt: fl.topPt,
+      climbPath3D: path3D
+    });
+  }
+
+  // 2. Chained multi-flight connectors (2 to 6 stacked/connected flights)
+  if (flights.length >= 2) {
+    for (let startIdx = 0; startIdx < flights.length; startIdx++) {
+      const f0 = flights[startIdx];
+      if (!f0.groundedFromLevelId || f0.isDirectConnector) continue;
+      const fromLevelId = f0.groundedFromLevelId;
+
+      const bestChainByToLv = new Map();
+      const queue = [{ indices: [startIdx], edges: [], gapSumM: 0 }];
+
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const lastIdx = cur.indices[cur.indices.length - 1];
+        const neighbors = adj[lastIdx];
+        for (let ni = 0; ni < neighbors.length; ni++) {
+          const nbEdge = neighbors[ni];
+          const { idx: nxtIdx, gapM } = nbEdge;
+          if (cur.indices.includes(nxtIdx)) continue;
+          const nextIndices = [...cur.indices, nxtIdx];
+          const nextEdges = [...cur.edges, nbEdge];
+          const nextGapSum = cur.gapSumM + gapM;
+          const nxtFlight = flights[nxtIdx];
+          const hitToLv = matchTopLevelId(nxtFlight.topElevMm, fromLevelId, 900);
+
+          if (hitToLv) {
+            const topDiffMm = Math.abs(nxtFlight.topElevMm - lvElevMm(hitToLv));
+            const isExactTop = topDiffMm <= 350;
+            const prev = bestChainByToLv.get(hitToLv);
+            const prevExact = prev ? prev.topDiffMm <= 350 : false;
+            if (
+              !prev ||
+              (isExactTop && !prevExact) ||
+              (isExactTop === prevExact && (
+                nextIndices.length < prev.indices.length ||
+                (nextIndices.length === prev.indices.length && nextGapSum < prev.gapSumM - 1e-4)
+              ))
+            ) {
+              bestChainByToLv.set(hitToLv, {
+                indices: nextIndices,
+                edges: nextEdges,
+                gapSumM: nextGapSum,
+                topDiffMm
+              });
+            }
+            if (!isExactTop && adj[nxtIdx].length > 0 && nextIndices.length < 6) {
+              queue.push({ indices: nextIndices, edges: nextEdges, gapSumM: nextGapSum });
+            }
+          } else if (nextIndices.length < 6) {
+            queue.push({ indices: nextIndices, edges: nextEdges, gapSumM: nextGapSum });
+          }
+        }
+      }
+
+      for (const [toLevelId, winner] of bestChainByToLv.entries()) {
+        const chain = winner.indices.map(idx => flights[idx]);
+        const chainEdges = winner.edges || [];
+        const fk = chain[chain.length - 1];
+        const chainIds = chain.map(f => f.id);
+        const fromElevM = lvElevMm(fromLevelId) * 0.001;
+        const toElevM = lvElevMm(toLevelId) * 0.001;
+
+        const appendDedupPt = (arr, pt) => {
+          if (arr.length > 0) {
+            const prevPt = arr[arr.length - 1];
+            if (Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y, pt.z - prevPt.z) < 0.05) {
+              return;
+            }
+          }
+          arr.push(pt);
+        };
+
+        const combinedRaw = [];
+        for (let ci = 0; ci < chain.length; ci++) {
+          const curF = chain[ci];
+          const segPts = curF.climbPath3D.map(pt => ({ x: pt.x, y: pt.y, z: pt.z }));
+          const inEdge = ci > 0 ? chainEdges[ci - 1] : null;
+          const outEdge = ci < chain.length - 1 ? chainEdges[ci] : null;
+
+          if (inEdge && inEdge.viaCorridorElevM != null && segPts.length > 0) {
+            segPts[0].y = inEdge.viaCorridorElevM;
+          }
+
+          if (ci < chain.length - 1 && segPts.length >= 2) {
+            if (outEdge && outEdge.viaCorridorElevM != null && Array.isArray(outEdge.corridorPts3D)) {
+              const rawTopY = curF.topElevMm * 0.001;
+              for (let k = segPts.length - 1; k >= 1; k--) {
+                if (Math.abs(segPts[k].y - rawTopY) <= 0.03) {
+                  segPts[k].y = outEdge.viaCorridorElevM;
+                } else {
+                  break;
+                }
+              }
+            } else {
+              const nxtF = chain[ci + 1];
+              const dTop = Math.hypot(curF.topPt.x - nxtF.bottomPt.x, curF.topPt.z - nxtF.bottomPt.z);
+              const dLand = Math.hypot(curF.landingCenterPt.x - nxtF.bottomPt.x, curF.landingCenterPt.z - nxtF.bottomPt.z);
+              if (dLand + 0.06 < dTop) {
+                segPts[segPts.length - 1] = {
+                  x: curF.landingCenterPt.x,
+                  y: segPts[segPts.length - 1].y,
+                  z: curF.landingCenterPt.z
+                };
+              }
+            }
+          }
+
+          for (let pi = 0; pi < segPts.length; pi++) {
+            appendDedupPt(combinedRaw, segPts[pi]);
+          }
+
+          if (outEdge && outEdge.viaCorridorElevM != null && Array.isArray(outEdge.corridorPts3D)) {
+            for (let cpi = 0; cpi < outEdge.corridorPts3D.length; cpi++) {
+              const cp = outEdge.corridorPts3D[cpi];
+              appendDedupPt(combinedRaw, {
+                x: cp.x,
+                y: outEdge.viaCorridorElevM,
+                z: cp.z
+              });
+            }
+          }
+        }
+
+        const path3D = normalizeClimbEndpointsY(combinedRaw, fromElevM, toElevM, fk.topElevMm * 0.001);
+        let sumCx = 0;
+        let sumCz = 0;
+        let minW = Infinity;
+        let maxFootW = 0;
+        for (let ci = 0; ci < chain.length; ci++) {
+          sumCx += chain[ci].cx;
+          sumCz += chain[ci].cz;
+          if (chain[ci].widthM < minW) minW = chain[ci].widthM;
+          if (chain[ci].footprintWidthM > maxFootW) maxFootW = chain[ci].footprintWidthM;
+        }
+
+        links.push({
+          id: chainIds.join('+'),
+          flightIds: chainIds,
+          part: f0.part,
+          shape: 'stairs_chain',
+          fromLevelId,
+          toLevelId,
+          fromElevM,
+          toElevM,
+          cx: sumCx / chain.length,
+          cz: sumCz / chain.length,
+          lengthM: calcPolylineLen3D(path3D),
+          widthM: Number.isFinite(minW) ? minW : f0.widthM,
+          footprintWidthM: Math.max(maxFootW, f0.footprintWidthM),
+          ux: f0.ux,
+          uz: f0.uz,
+          vx: f0.vx,
+          vz: f0.vz,
+          entryDirWorld: f0.entryDirWorld,
+          exitDirWorld: fk.exitDirWorld,
+          bottomPt: f0.bottomPt,
+          landingCenterPt: fk.landingCenterPt,
+          topPt: fk.topPt,
+          climbPath3D: path3D
+        });
+      }
+    }
+  }
+
+  return links;
+}
+
+export function findStairHopSequence(stairLinks, startLvId, goalLvId, startPosXZ = null) {
+  const fromLv = startLvId || 'lv-1';
+  const toLv = goalLvId || 'lv-1';
+  if (fromLv === toLv) return [];
+  if (!Array.isArray(stairLinks) || !stairLinks.length) return null;
+
+  const adj = new Map();
+  const pushEdge = (srcLv, edge) => {
+    let arr = adj.get(srcLv);
+    if (!arr) {
+      arr = [];
+      adj.set(srcLv, arr);
+    }
+    arr.push(edge);
+  };
+
+  for (let i = 0; i < stairLinks.length; i++) {
+    const lk = stairLinks[i];
+    const upPath3D = Array.isArray(lk.climbPath3D) && lk.climbPath3D.length >= 2
+      ? lk.climbPath3D.map(pt => ({ x: pt.x, y: pt.y, z: pt.z }))
+      : [
+          { x: lk.bottomPt.x, y: lk.fromElevM, z: lk.bottomPt.z },
+          { x: lk.topPt.x, y: lk.toElevM, z: lk.topPt.z }
+        ];
+    const downPath3D = [...upPath3D].reverse();
+
+    const upInX = lk.entryDirWorld?.x ?? lk.ux;
+    const upInZ = lk.entryDirWorld?.z ?? lk.uz;
+    const upOutX = lk.exitDirWorld?.x ?? lk.ux;
+    const upOutZ = lk.exitDirWorld?.z ?? lk.uz;
+
+    const downInX = -upOutX;
+    const downInZ = -upOutZ;
+    const downOutX = -upInX;
+    const downOutZ = -upInZ;
+
+    pushEdge(lk.fromLevelId, {
+      stairId: lk.id,
+      flightIds: lk.flightIds || [lk.id],
+      shape: lk.shape,
+      direction: 'up',
+      fromLevelId: lk.fromLevelId,
+      toLevelId: lk.toLevelId,
+      startElevM: lk.fromElevM,
+      endElevM: lk.toElevM,
+      entryPt: lk.bottomPt,
+      exitPt: lk.topPt,
+      entryDirX: upInX,
+      entryDirZ: upInZ,
+      exitDirX: upOutX,
+      exitDirZ: upOutZ,
+      vx: -upInZ,
+      vz: upInX,
+      exitLatX: -upOutZ,
+      exitLatZ: upOutX,
+      widthM: lk.widthM,
+      lengthM: lk.lengthM,
+      climbPath3D: upPath3D
+    });
+    pushEdge(lk.toLevelId, {
+      stairId: lk.id,
+      flightIds: lk.flightIds || [lk.id],
+      shape: lk.shape,
+      direction: 'down',
+      fromLevelId: lk.toLevelId,
+      toLevelId: lk.fromLevelId,
+      startElevM: lk.toElevM,
+      endElevM: lk.fromElevM,
+      entryPt: lk.topPt,
+      exitPt: lk.bottomPt,
+      entryDirX: downInX,
+      entryDirZ: downInZ,
+      exitDirX: downOutX,
+      exitDirZ: downOutZ,
+      vx: -downInZ,
+      vz: downInX,
+      exitLatX: -downOutZ,
+      exitLatZ: downOutX,
+      widthM: lk.widthM,
+      lengthM: lk.lengthM,
+      climbPath3D: downPath3D
+    });
+  }
+
+  // BFS by minimum floor hops, breaking ties by minimum horizontal walk distance to stair entry
+  const bestByLv = new Map();
+  bestByLv.set(fromLv, { hops: [], costM: 0, posXZ: startPosXZ });
+  const queue = [fromLv];
+
+  while (queue.length > 0) {
+    const curLv = queue.shift();
+    const curState = bestByLv.get(curLv);
+    const edges = adj.get(curLv) || [];
+    for (let i = 0; i < edges.length; i++) {
+      const ed = edges[i];
+      const walkM = curState.posXZ
+        ? Math.hypot(ed.entryPt.x - curState.posXZ.x, ed.entryPt.z - curState.posXZ.z)
+        : 0;
+      const nextHopsLen = curState.hops.length + 1;
+      const nextCostM = curState.costM + walkM + ed.lengthM;
+      const prevBest = bestByLv.get(ed.toLevelId);
+      if (
+        !prevBest ||
+        nextHopsLen < prevBest.hops.length ||
+        (nextHopsLen === prevBest.hops.length && nextCostM < prevBest.costM - 1e-4)
+      ) {
+        bestByLv.set(ed.toLevelId, {
+          hops: [...curState.hops, ed],
+          costM: nextCostM,
+          posXZ: ed.exitPt
+        });
+        if (ed.toLevelId !== toLv && !queue.includes(ed.toLevelId)) {
+          queue.push(ed.toLevelId);
+        }
+      }
+    }
+  }
+
+  const res = bestByLv.get(toLv);
+  return res ? res.hops : null;
+}
+
 export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = false) {
   const parts = (factory?.parts || []).filter(p => p && p.id !== '__ghost__' && p.lineId !== 'line-struct');
   const crowdParts = parts
@@ -152,6 +1022,7 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
   const pinParts = parts
     .filter(p => isWaypointPinPart(p))
     .sort((a, b) => (a.createdOrder ?? 0) - (b.createdOrder ?? 0));
+  const stairLinks = extractStairConnectors(factory);
 
   const cr = prevRaw ? ensureCrowdRoutingGraph(prevRaw) : createDefaultCrowdRouting();
   const partById = new Map(parts.map(p => [p.id, p]));
@@ -234,20 +1105,62 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
       actorNodes.push(placeholderActor);
     }
 
-    // Nhóm các Ghim định vị theo từng tầng (levelId) để nối tuyến độc lập theo tầng
+    // Nhóm các Ghim định vị theo từng tầng (levelId); chỉ nối xuyên tầng khi tầng đích chưa có Đoàn người riêng và có Cầu thang nối thông!
     const pinsByLv = new Map();
     for (const pn of pinNodes) {
       const lv = pn.levelId || 'lv-1';
       if (!pinsByLv.has(lv)) pinsByLv.set(lv, []);
       pinsByLv.get(lv).push(pn);
     }
-    for (const ac of actorNodes) {
-      const lvPins = pinsByLv.get(ac.levelId || 'lv-1') || [];
-      if (lvPins.length) {
-        edges.push({ id: `ce-${ei++}`, from: ac.id, fromPort: 'right', to: lvPins[0].id, toPort: 'left', branch: 'ok' });
+
+    const actorLevels = new Set(actorNodes.map(a => a.levelId || 'lv-1'));
+    const crossOwnerByLv = new Map();
+    if (stairLinks.length > 0) {
+      for (const pinLv of pinsByLv.keys()) {
+        if (actorLevels.has(pinLv)) continue;
+        let bestActor = null;
+        let bestHops = Infinity;
+        for (const ac of actorNodes) {
+          const hops = findStairHopSequence(stairLinks, ac.levelId || 'lv-1', pinLv);
+          if (hops && hops.length < bestHops) {
+            bestHops = hops.length;
+            bestActor = ac;
+          }
+        }
+        if (bestActor) {
+          crossOwnerByLv.set(pinLv, { actorId: bestActor.id, hopCount: bestHops });
+        }
       }
     }
-    for (const lvPins of pinsByLv.values()) {
+
+    const wiredPinLvs = new Set();
+    for (const ac of actorNodes) {
+      const acLv = ac.levelId || 'lv-1';
+      const chainPins = [...(pinsByLv.get(acLv) || [])];
+      if (chainPins.length) wiredPinLvs.add(acLv);
+
+      const claimedCross = [];
+      for (const [pinLv, owner] of crossOwnerByLv.entries()) {
+        if (owner.actorId === ac.id) {
+          claimedCross.push({ pinLv, hopCount: owner.hopCount, pins: pinsByLv.get(pinLv) || [] });
+          wiredPinLvs.add(pinLv);
+        }
+      }
+      claimedCross.sort((a, b) => a.hopCount - b.hopCount);
+      for (const grp of claimedCross) {
+        for (const pn of grp.pins) chainPins.push(pn);
+      }
+
+      if (chainPins.length) {
+        edges.push({ id: `ce-${ei++}`, from: ac.id, fromPort: 'right', to: chainPins[0].id, toPort: 'left', branch: 'ok' });
+        for (let i = 0; i < chainPins.length - 1; i++) {
+          edges.push({ id: `ce-${ei++}`, from: chainPins[i].id, fromPort: 'right', to: chainPins[i + 1].id, toPort: 'left', branch: 'ok' });
+        }
+      }
+    }
+
+    for (const [pinLv, lvPins] of pinsByLv.entries()) {
+      if (wiredPinLvs.has(pinLv)) continue;
       for (let i = 0; i < lvPins.length - 1; i++) {
         edges.push({ id: `ce-${ei++}`, from: lvPins[i].id, fromPort: 'right', to: lvPins[i + 1].id, toPort: 'left', branch: 'ok' });
       }
@@ -336,17 +1249,24 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
     }
   }
 
-  // Bind or create crowd_pin nodes
+  // Bind or create crowd_pin nodes (supports cross-floor pin resolution & stair-connected auto-chaining)
   for (const pp of pinParts) {
     if (nodes.some(n => n.type === 'crowd_pin' && n.partId === pp.id)) continue;
     const ppLvId = pp.levelId || 'lv-1';
     const code = String(pp.pinCode || pp.flowLabel || 'M1').trim();
-    const unlinked = nodes.find(n =>
-      n.type === 'crowd_pin' &&
-      !n.partId &&
-      (!n.levelId || n.levelId === ppLvId) &&
-      (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || (allowAutoEdges && normalizeLabelKey(n.pinCode) === 'M1'))
-    );
+    const unlinked =
+      nodes.find(n =>
+        n.type === 'crowd_pin' &&
+        !n.partId &&
+        (!n.levelId || n.levelId === ppLvId) &&
+        (normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) || (allowAutoEdges && normalizeLabelKey(n.pinCode) === 'M1'))
+      ) ||
+      nodes.find(n =>
+        n.type === 'crowd_pin' &&
+        !n.partId &&
+        normalizeLabelKey(n.pinCode) === normalizeLabelKey(code) &&
+        !pinParts.some(other => other.id !== pp.id && (other.levelId || 'lv-1') === (n.levelId || 'lv-1') && normalizeLabelKey(other.pinCode || other.flowLabel || '') === normalizeLabelKey(code))
+      );
     if (unlinked) {
       unlinked.partId = pp.id;
       unlinked.levelId = ppLvId;
@@ -377,9 +1297,36 @@ export function buildCrowdRoutingFromScene(factory, prevRaw = null, force = fals
         if (prevTailPin) {
           edges.push({ id: nextEdgeId(), from: prevTailPin.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
         } else {
-          for (const ac of nodes.filter(n => n.type === 'crowd_actor' && resolveNodeLevelId(n) === ppLvId)) {
-            if (!edges.some(e => e.from === ac.id)) {
-              edges.push({ id: nextEdgeId(), from: ac.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
+          const sameLvActors = nodes.filter(n => n.type === 'crowd_actor' && resolveNodeLevelId(n) === ppLvId);
+          if (sameLvActors.length) {
+            for (const ac of sameLvActors) {
+              if (!edges.some(e => e.from === ac.id)) {
+                edges.push({ id: nextEdgeId(), from: ac.id, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
+              }
+            }
+          } else if (stairLinks.length > 0) {
+            // Tầng mới không có Đoàn người riêng nhưng có Cầu thang nối thông từ tầng có Đoàn người -> tự nối tiếp chuỗi Ghim qua cầu thang!
+            let bestActor = null;
+            let bestHops = Infinity;
+            for (const ac of nodes.filter(n => n.type === 'crowd_actor')) {
+              const hops = findStairHopSequence(stairLinks, resolveNodeLevelId(ac), ppLvId);
+              if (hops && hops.length < bestHops) {
+                bestHops = hops.length;
+                bestActor = ac;
+              }
+            }
+            if (bestActor) {
+              let tailId = bestActor.id;
+              const visitedIds = new Set([tailId]);
+              while (true) {
+                const nextEdge = edges.find(e => e.from === tailId);
+                if (!nextEdge || visitedIds.has(nextEdge.to)) break;
+                const nextNd = nodes.find(n => n.id === nextEdge.to);
+                if (!nextNd || nextNd.type === 'crowd_return') break;
+                visitedIds.add(nextNd.id);
+                tailId = nextNd.id;
+              }
+              edges.push({ id: nextEdgeId(), from: tailId, fromPort: 'right', to: newPin.id, toPort: 'left', branch: 'ok' });
             }
           }
         }
@@ -557,25 +1504,28 @@ function makePartOBB(part, extraMarginM = 0) {
   };
 }
 
-function isPartSolidForPedestrian(part) {
+export function isPartSolidForPedestrian(part) {
   if (!part || part.id === '__ghost__' || part.lineId === 'line-struct') return false;
   const aid = String(part.assetId || '');
   if (isCrowdGroupPart(part) || isWaypointPinPart(part)) return false;
   // Working OPs and Vehicles are handled as dynamic obstacles with exact live coordinates!
   if (isOpPartContract(part) || isVehicleCapablePart(part) || part.groupId === 7 || part.groupId === 2) return false;
-  // Pass-through conveyor gate and cleanroom/high-speed doors allow humans to walk through
+  // Guardrails and office partitions (incl. partition_door) are enforced via exact wallSegments!
+  if (isRailingPart(part) || isPartitionPart(part)) return false;
+  // Pass-through conveyor gate, staircases, and cleanroom/high-speed doors allow humans to walk through
   if (
     aid === 'CNV_GATE_PASS_01' ||
     aid === 'FAC_CLEANROOM_DOOR_01' ||
     aid === 'FAC_HIGH_SPEED_DOOR_01' ||
+    isStairPart(part) ||
     part.shape === 'door' ||
     part.shape === 'roller_door' ||
     part.shape === 'window'
   ) {
     return false;
   }
-  // Overhead structures / elevated conveyors above human head height (>= 1.82m) are walkable underneath
-  if (Number(part.z || 0) >= 1820) return false;
+  // Tabletop props / monitors / elevated structures placed at z >= 500mm do not create extra floor obstacle boxes
+  if (Number(part.z || 0) >= 500) return false;
   // Small products / PCBs / jigs carried on conveyors are not floor obstacles
   if (aid.startsWith('PRD_') || (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))) {
     return false;
@@ -612,15 +1562,69 @@ const OCTANT_DIRS = [
 
 function computeLevelSlabChecksum(factory, levelId) {
   const slabs = factory?.slabs;
-  if (!Array.isArray(slabs) || !slabs.length) return 0;
   let h = 17;
-  for (let i = 0; i < slabs.length; i++) {
-    const s = slabs[i];
-    if (!s || (s.levelId || 'lv-1') !== levelId) continue;
-    h = (((h * 31) + Math.round(s.x || 0)) | 0);
-    h = (((h * 31) + Math.round(s.y || 0)) | 0);
-    h = (((h * 31) + Math.round(s.w || 0)) | 0);
-    h = (((h * 31) + Math.round(s.d || 0)) | 0);
+  if (Array.isArray(slabs) && slabs.length) {
+    for (let i = 0; i < slabs.length; i++) {
+      const s = slabs[i];
+      if (!s) continue;
+      const zMm = Math.round(Number(s.z) || 0);
+      if ((s.levelId || 'lv-1') !== levelId && zMm <= 350) continue;
+      h = (((h * 31) + Math.round(s.x || 0)) | 0);
+      h = (((h * 31) + Math.round(s.y || 0)) | 0);
+      h = (((h * 31) + zMm) | 0);
+      h = (((h * 31) + Math.round(s.w || 0)) | 0);
+      h = (((h * 31) + Math.round(s.d || 0)) | 0);
+      const polyCount = Array.isArray(s.polys) ? s.polys.length : 0;
+      h = (((h * 31) + polyCount) | 0);
+      if (polyCount > 0) {
+        const hashRing = (ring) => {
+          const n = Array.isArray(ring) ? ring.length : 0;
+          h = (((h * 31) + n) | 0);
+          for (let vi = 0; vi < n; vi++) {
+            const pt = ring[vi];
+            if (!pt) continue;
+            const vx = Math.round(Number(Array.isArray(pt) ? pt[0] : pt.x) || 0);
+            const vy = Math.round(Number(Array.isArray(pt) ? pt[1] : pt.y) || 0);
+            h = (((h * 31) + vx) | 0);
+            h = (((h * 31) + vy) | 0);
+          }
+        };
+        for (let pi = 0; pi < polyCount; pi++) {
+          const pl = s.polys[pi];
+          hashRing(pl?.outer);
+          const holes = Array.isArray(pl?.holes) ? pl.holes : [];
+          h = (((h * 31) + holes.length) | 0);
+          for (let hi = 0; hi < holes.length; hi++) {
+            hashRing(holes[hi]);
+          }
+        }
+      }
+    }
+  }
+  const parts = factory?.parts;
+  if (Array.isArray(parts) && parts.length) {
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) continue;
+      const isStair = isStairPart(p);
+      const isBarrier = !isStair && (p.levelId || 'lv-1') === levelId && (isRailingPart(p) || isPartitionPart(p));
+      if (!isStair && !isBarrier) continue;
+      const shapeCode =
+        p.shape === 'stairs_u' ? 3
+        : p.shape === 'stairs_l' ? 2
+        : p.shape === 'stairs' ? 1
+        : p.shape === 'railing' ? 4
+        : p.shape === 'partition_door' ? 6
+        : 5;
+      h = (((h * 31) + shapeCode) | 0);
+      h = (((h * 31) + Math.round(p.x || 0)) | 0);
+      h = (((h * 31) + Math.round(p.y || 0)) | 0);
+      h = (((h * 31) + Math.round(p.z || 0)) | 0);
+      h = (((h * 31) + Math.round(p.l || 0)) | 0);
+      h = (((h * 31) + Math.round(p.w || 0)) | 0);
+      h = (((h * 31) + Math.round(p.h || 0)) | 0);
+      h = (((h * 31) + Math.round(p.rotDeg || 0)) | 0);
+    }
   }
   return h;
 }
@@ -632,6 +1636,7 @@ class PedestrianWorld {
     this.staticObbs = [];
     this.wallSegments = [];
     this.levelSlabs = [];
+    this.stairAprons = [];
     this.enforceSlabBounds = false;
     this._obbBuckets = new Map();
     this._wallBuckets = new Map();
@@ -644,6 +1649,18 @@ class PedestrianWorld {
     for (let i = 0; i < this.levelSlabs.length; i++) {
       const s = this.levelSlabs[i];
       if (px >= s.x0 - 0.02 && px <= s.x1 + 0.02 && pz >= s.z0 - 0.02 && pz <= s.z1 + 0.02) {
+        if (s.hasPolys) {
+          if (pointInSlab2D(px * 1000, pz * 1000, s.slabRef)) return true;
+        } else {
+          return true;
+        }
+      }
+    }
+    for (let i = 0; i < this.stairAprons.length; i++) {
+      const ap = this.stairAprons[i];
+      const dx = px - ap.x;
+      const dz = pz - ap.z;
+      if (dx * dx + dz * dz <= ap.r * ap.r) {
         return true;
       }
     }
@@ -727,15 +1744,33 @@ class PedestrianWorld {
     const markings = (factory?.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
     const rawSlabs = Array.isArray(factory?.slabs) ? factory.slabs : [];
     this.levelSlabs = rawSlabs
-      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && Number(s.w) > 0 && Number(s.d) > 0)
+      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && (Number(s.z) || 0) <= 350 && Number(s.w) > 0 && Number(s.d) > 0)
       .map(s => ({
         id: s.id,
+        slabRef: s,
+        hasPolys: Array.isArray(s.polys) && s.polys.length > 0,
         x0: Number(s.x || 0) * 0.001,
         z0: Number(s.y || 0) * 0.001,
         x1: (Number(s.x || 0) + Number(s.w || 0)) * 0.001,
         z1: (Number(s.y || 0) + Number(s.d || 0)) * 0.001
       }));
-    this.enforceSlabBounds = this.levelId !== 'lv-1' && this.levelSlabs.length > 0;
+    const hasCustomPolyFloor = this.levelSlabs.some(s => s.hasPolys);
+    this.enforceSlabBounds = (this.levelId !== 'lv-1' || hasCustomPolyFloor) && this.levelSlabs.length > 0;
+    this.stairAprons = [];
+    const stairLinks = extractStairConnectors(factory);
+    for (let i = 0; i < stairLinks.length; i++) {
+      const lk = stairLinks[i];
+      const apronR = Math.max(0.95, (lk.footprintWidthM || lk.widthM || 1.2) * 0.65);
+      if (lk.fromLevelId === this.levelId) {
+        this.stairAprons.push({ x: lk.bottomPt.x, z: lk.bottomPt.z, r: apronR });
+      }
+      if (lk.toLevelId === this.levelId) {
+        this.stairAprons.push({ x: lk.topPt.x, z: lk.topPt.z, r: apronR });
+        if (lk.landingCenterPt) {
+          this.stairAprons.push({ x: lk.landingCenterPt.x, z: lk.landingCenterPt.z, r: apronR });
+        }
+      }
+    }
 
     let minX, minZ, maxX, maxZ;
     if (this.enforceSlabBounds) {
@@ -748,6 +1783,12 @@ class PedestrianWorld {
         minZ = Math.min(minZ, s.z0 - 3.5);
         maxX = Math.max(maxX, s.x1 + 3.5);
         maxZ = Math.max(maxZ, s.z1 + 3.5);
+      }
+      for (const ap of this.stairAprons) {
+        minX = Math.min(minX, ap.x - 3.5);
+        minZ = Math.min(minZ, ap.z - 3.5);
+        maxX = Math.max(maxX, ap.x + 3.5);
+        maxZ = Math.max(maxZ, ap.z + 3.5);
       }
     } else {
       minX = -2;
@@ -807,6 +1848,61 @@ class PedestrianWorld {
         maxX = Math.max(maxX, ax + 3, bx + 3);
         maxZ = Math.max(maxZ, az + 3, bz + 3);
         this.wallSegments.push({ ax, az, bx, bz, halfThk });
+      }
+    }
+
+    // Inject architectural guardrails, office partitions (leaving partition_door 0.94m doorway open), and stair side handrails
+    const elevByLvMm = new Map();
+    const facLevels = Array.isArray(factory?.levels) && factory.levels.length
+      ? factory.levels
+      : [{ id: 'lv-1', elevation: 0 }];
+    for (let li = 0; li < facLevels.length; li++) {
+      const lv = facLevels[li];
+      if (lv && lv.id) {
+        elevByLvMm.set(lv.id, Number(lv.elevation ?? li * 3600) || 0);
+      }
+    }
+    const thisLvElevMm = elevByLvMm.get(this.levelId) ?? 0;
+    const thisLvElevM = thisLvElevMm * 0.001;
+
+    for (const p of factory?.parts || []) {
+      if (!p || p.id === '__ghost__' || p.lineId === 'line-struct') continue;
+      const pIsStair = isStairPart(p);
+      const pIsBarrier = !pIsStair && (p.levelId || 'lv-1') === this.levelId && (isRailingPart(p) || isPartitionPart(p));
+      if (!pIsStair && !pIsBarrier) continue;
+      const pLvElevMm = elevByLvMm.get(p.levelId || 'lv-1') ?? 0;
+      const bSegs = getBarrierWallSegmentsWorldM(p, pLvElevMm);
+      for (let si = 0; si < bSegs.length; si++) {
+        const seg = bSegs[si];
+        if (!(seg.minY < thisLvElevM + 1.55 && seg.maxY > thisLvElevM + 0.12)) continue;
+        let ax = seg.x1;
+        let az = seg.z1;
+        let bx = seg.x2;
+        let bz = seg.z2;
+        if (seg.isStairRail) {
+          const dx = bx - ax;
+          const dz = bz - az;
+          const len = Math.hypot(dx, dz);
+          if (len <= 0.28) continue;
+          const ux = dx / len;
+          const uz = dz / len;
+          ax += ux * 0.12;
+          az += uz * 0.12;
+          bx -= ux * 0.12;
+          bz -= uz * 0.12;
+        }
+        minX = Math.min(minX, ax - 3, bx - 3);
+        minZ = Math.min(minZ, az - 3, bz - 3);
+        maxX = Math.max(maxX, ax + 3, bx + 3);
+        maxZ = Math.max(maxZ, az + 3, bz + 3);
+        this.wallSegments.push({
+          ax,
+          az,
+          bx,
+          bz,
+          halfThk: seg.isStairRail ? 0.045 : seg.halfThk,
+          partId: seg.partId || null
+        });
       }
     }
 
@@ -918,6 +2014,31 @@ class PedestrianWorld {
             this.cost[idx] = Math.max(this.cost[idx], 1.55);
           }
         }
+      }
+    }
+
+    // Ensure 0.94m partition_door openings keep a clean orthogonal A* portal channel across discrete grid cells
+    for (const p of parts) {
+      if (!isPartitionDoorPart(p) || (Number(p.z) || 0) > 350) continue;
+      const pL = Math.max(1100, Number(p.l) || 2400);
+      const doorLxMm = -pL * 0.5 + 550;
+      const r = ((Number(p.rotDeg) || 0) * Math.PI) / 180;
+      const cosR = Math.cos(r);
+      const sinR = Math.sin(r);
+      const cxM = (Number(p.x) || 0) * 0.001;
+      const czM = (Number(p.y) || 0) * 0.001;
+      for (const lzMm of [-380, -190, 0, 190, 380]) {
+        const wx = cxM + (doorLxMm * cosR - lzMm * sinR) * 0.001;
+        const wz = czM + (doorLxMm * sinR + lzMm * cosR) * 0.001;
+        const col = Math.floor((wx - this.originX) / this.cellM);
+        const row = Math.floor((wz - this.originZ) / this.cellM);
+        if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) continue;
+        const cellX = this.originX + (col + 0.5) * this.cellM;
+        const cellZ = this.originZ + (row + 0.5) * this.cellM;
+        if (this.enforceSlabBounds && !this.isOnWalkableSlab(cellX, cellZ, HUMAN_RADIUS_M)) continue;
+        if (this.staticObbs.some(obb => circleOverlapsOBB2D(cellX, cellZ, HUMAN_RADIUS_M, obb))) continue;
+        if (this.wallSegments.some(ws => ws.partId !== p.id && pushCircleOutOfSegment2D(cellX, cellZ, HUMAN_RADIUS_M, ws))) continue;
+        this.blocked[row * this.cols + col] = 0;
       }
     }
 
@@ -1284,9 +2405,11 @@ export class CrowdFlowEngine {
     this.crowdPins = [];
     this.crowdPinsByLevel = new Map();
     this.pinStats = new Map();
+    this.stairLinks = [];
     this.worldByLevel = new Map();
     this._agentBucketsByLv = new Map();
     this._activeAgentBuckets = [];
+    this._onCrowdGlbReady = () => this._sync3DVisuals();
   }
 
   getCrowdPins(levelId = null) {
@@ -1296,6 +2419,39 @@ export class CrowdFlowEngine {
     return this.crowdPins;
   }
 
+  _getLevelElevMm(levelId = 'lv-1') {
+    const lvKey = levelId || 'lv-1';
+    if (this.store?.getLevelRealElevationMm) {
+      const v = Number(this.store.getLevelRealElevationMm(lvKey));
+      if (Number.isFinite(v)) return v;
+    }
+    if (this.store?.getLevelElevationMm) {
+      const v = Number(this.store.getLevelElevationMm(lvKey));
+      if (Number.isFinite(v)) return v;
+    }
+    const lvObj = (this.store?.factory?.levels || []).find(l => l && l.id === lvKey);
+    return Number(lvObj?.elevation) || 0;
+  }
+
+  getMetrics() {
+    return {
+      groupCount: this.groups.length,
+      agentCount: this.agents.length,
+      stairConnectorCount: this.stairLinks.length,
+      groups: this.groups.map(g => ({
+        id: g.id,
+        code: g.code,
+        levelId: g.levelId,
+        count: g.count,
+        departedCount: g.departedCount,
+        arrivedFinalCount: g.arrivedFinalCount,
+        hasRoute: g.hasRoute,
+        statusText: g.statusText
+      })),
+      pins: Array.from(this.pinStats.values()).map(p => ({ ...p }))
+    };
+  }
+
   reset() {
     this._clear3DVisuals();
     this.groups = [];
@@ -1303,9 +2459,14 @@ export class CrowdFlowEngine {
     this.crowdPins = [];
     this.crowdPinsByLevel.clear();
     this.pinStats.clear();
+    this.stairLinks = [];
     this.worldByLevel.clear();
     this._agentBucketsByLv.clear();
     this._activeAgentBuckets.length = 0;
+  }
+
+  rebuild(activeLinesSet = null) {
+    return this.build(activeLinesSet);
   }
 
   _insertAgentSpatialCell(a, x, z) {
@@ -1337,7 +2498,7 @@ export class CrowdFlowEngine {
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
       a._agentIdx = i;
-      if (!a.spawned) continue;
+      if (!a.spawned || a.state === 'CLIMBING_STAIRS') continue;
       this._insertAgentSpatialCell(a, a.x, a.z);
     }
   }
@@ -1355,6 +2516,8 @@ export class CrowdFlowEngine {
     this.reset();
     const fac = this.store.factory;
     if (!fac) return;
+
+    this.stairLinks = extractStairConnectors(fac, (id) => this._getLevelElevMm(id));
 
     // Ensure crowd routing is synced with placed Crowd Groups & Waypoint Pins
     fac.crowdRouting = buildCrowdRoutingFromScene(fac, fac.crowdRouting || null, false);
@@ -1390,7 +2553,7 @@ export class CrowdFlowEngine {
       const cp = crowdParts[gIdx];
       const lvId = cp.levelId || 'lv-1';
       const lvPinParts = this.crowdPinsByLevel.get(lvId) || [];
-      const realElevMm = this.store.getLevelRealElevationMm ? this.store.getLevelRealElevationMm(lvId) : this.store.getLevelElevationMm(lvId);
+      const realElevMm = this._getLevelElevMm(lvId);
       const lvElevM = realElevMm * 0.001;
       const baseY = lvElevM + (cp.z || 0) * 0.001;
       const world = this._getWorld(lvId);
@@ -1407,7 +2570,7 @@ export class CrowdFlowEngine {
       const baseSpeed = Math.max(0.35, Math.min(3.2, Number(cp.crowdSpeedM_s ?? matchedChain?.actor?.speedM_s ?? 1.15) || 1.15));
       const gapSec = Math.max(0.15, Math.min(15, Number(cp.crowdGapSec ?? matchedChain?.actor?.gapSec ?? 0.85) || 0.85));
 
-      // Resolve branches of waypoint targets strictly scoped by this crowd's levelId
+      // Resolve branches of waypoint targets across same-floor and stair-connected cross-floor pins
       const resolvedBranches = [];
       const rawBranches = matchedChain?.branches?.length ? matchedChain.branches : [];
       for (const br of rawBranches) {
@@ -1417,6 +2580,7 @@ export class CrowdFlowEngine {
             targets.push({
               kind: 'home',
               pinId: `HOME:${cp.id}`,
+              levelId: lvId,
               code: 'HOME',
               x: (cp.x || 0) * 0.001,
               z: (cp.y || 0) * 0.001,
@@ -1425,16 +2589,21 @@ export class CrowdFlowEngine {
             });
             continue;
           }
-          const matchedPin = (stepNd.partId ? lvPinParts.find(pp => pp.id === stepNd.partId) : null)
-            || lvPinParts.find(pp => matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || ''));
+          const matchedPin =
+            (stepNd.partId ? pinParts.find(pp => pp.id === stepNd.partId) : null) ||
+            (stepNd.levelId ? (this.crowdPinsByLevel.get(stepNd.levelId) || []).find(pp => matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || '')) : null) ||
+            lvPinParts.find(pp => matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || '')) ||
+            pinParts.find(pp => findStairHopSequence(this.stairLinks, lvId, pp.levelId || 'lv-1') !== null && matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || '')) ||
+            pinParts.find(pp => matchesPinPattern(stepNd.pinCode, pp.pinCode || pp.flowLabel || ''));
           if (matchedPin) {
+            const pinLvId = matchedPin.levelId || 'lv-1';
             const pCode = String(matchedPin.pinCode || matchedPin.flowLabel || stepNd.pinCode || 'M1').trim();
             const radM = Math.max(0.45, Math.min(15, Number(matchedPin.pinRadiusM ?? stepNd.radiusM ?? 1.5) || 1.5));
             const dwSec = Math.max(0.2, Math.min(300, Number(matchedPin.pinDwellSec ?? stepNd.dwellSec ?? 2.5) || 2.5));
             targets.push({
               kind: 'pin',
               pinId: matchedPin.id,
-              levelId: lvId,
+              levelId: pinLvId,
               part: matchedPin,
               code: pCode,
               x: (matchedPin.x || 0) * 0.001,
@@ -1445,7 +2614,7 @@ export class CrowdFlowEngine {
             if (!this.pinStats.has(matchedPin.id)) {
               this.pinStats.set(matchedPin.id, {
                 pinId: matchedPin.id,
-                levelId: lvId,
+                levelId: pinLvId,
                 code: pCode,
                 radiusM: radM,
                 presentCount: 0,
@@ -1482,12 +2651,15 @@ export class CrowdFlowEngine {
         this.agents.filter(a => a.levelId === lvId)
       );
 
-      // Pre-assign non-overlapping personal standing spots inside each Pin's Google-Maps radius zone!
+      // Pre-assign non-overlapping personal standing spots inside each Pin's radius zone on its target floor!
       const pinSpotAssignments = new Map();
       for (const br of resolvedBranches) {
         for (const tgt of br.targets) {
           if (!pinSpotAssignments.has(tgt.pinId)) {
-            const spots = this._samplePinRadiusSpots(world, tgt.x, tgt.z, tgt.radiusM, count, lvStationOps);
+            const tgtLv = tgt.levelId || lvId;
+            const tgtWorld = this._getWorld(tgtLv);
+            const tgtStationOps = stationOps.filter(s => s.levelId === tgtLv);
+            const spots = this._samplePinRadiusSpots(tgtWorld, tgt.x, tgt.z, tgt.radiusM, count, tgtStationOps);
             pinSpotAssignments.set(tgt.pinId, spots);
           }
         }
@@ -1556,7 +2728,14 @@ export class CrowdFlowEngine {
           waypoints: [],
           wpIdx: 0,
           goalSpot: null,
-          state: branch ? 'WAIT_DEPART' : 'NO_ROUTE', // WAIT_DEPART | WALKING | DWELLING | FINISHED | NO_ROUTE
+          stairQueue: null,
+          pendingStairHop: null,
+          activeStairHop: null,
+          climbPolyline: null,
+          climbCumLen: null,
+          climbTotalM: 0,
+          climbProgressM: 0,
+          state: branch ? 'WAIT_DEPART' : 'NO_ROUTE', // WAIT_DEPART | WALKING | CLIMBING_STAIRS | DWELLING | FINISHED | NO_ROUTE
           dwellRemaining: 0,
           insidePinTimer: 0,
           stuckTimer: 0,
@@ -1631,16 +2810,170 @@ export class CrowdFlowEngine {
       agent.state = 'FINISHED';
       return;
     }
+
+    const tgtLvId = tgt.levelId || agent.group.levelId || 'lv-1';
+    const curWorld = this._getWorld(agent.levelId);
+
+    if (tgtLvId !== agent.levelId) {
+      const hops = findStairHopSequence(this.stairLinks, agent.levelId, tgtLvId, { x: agent.x, z: agent.z });
+      if (!hops || !hops.length) {
+        agent.state = 'NO_ROUTE';
+        agent.goalSpot = null;
+        agent.speedNow = 0;
+        agent.stairQueue = null;
+        agent.pendingStairHop = null;
+        agent.activeStairHop = null;
+        return;
+      }
+      const hop = hops[0];
+      agent.stairQueue = hops.slice(1);
+      agent.pendingStairHop = hop;
+      agent.activeStairHop = null;
+
+      const maxLane = Math.max(0.08, Math.min(0.32, hop.widthM * 0.5 - HUMAN_RADIUS_M - 0.08));
+      const laneLat = (detHash01(agent.seq * 11.31 + 2.7) - 0.5) * 2 * maxLane;
+      let entryX = hop.entryPt.x + hop.vx * laneLat;
+      let entryZ = hop.entryPt.z + hop.vz * laneLat;
+      if (!curWorld.isPointClear(entryX, entryZ, HUMAN_RADIUS_M, dynamicVehObbs, null)) {
+        const pushedEntry = curWorld.pushOutPoint(entryX, entryZ, HUMAN_RADIUS_M + 0.02, dynamicVehObbs);
+        entryX = pushedEntry.x;
+        entryZ = pushedEntry.z;
+      }
+      const entryRadiusM = Math.max(0.48, Math.min(1.15, hop.widthM * 0.52));
+      agent.goalSpot = {
+        x: entryX,
+        z: entryZ,
+        pinX: hop.entryPt.x,
+        pinZ: hop.entryPt.z,
+        radiusM: entryRadiusM,
+        dwellSec: 0,
+        pinId: null,
+        code: `STAIR:${hop.stairId}`,
+        isStairEntry: true,
+        laneLat
+      };
+      agent.waypoints = curWorld.findPath({ x: agent.x, z: agent.z }, { x: entryX, z: entryZ }, dynamicVehObbs);
+      agent.wpIdx = agent.waypoints.length > 1 ? 1 : 0;
+      agent.insidePinTimer = 0;
+      agent.stuckTimer = 0;
+      agent.lastProgressCheckX = agent.x;
+      agent.lastProgressCheckZ = agent.z;
+      agent.state = 'WALKING';
+      return;
+    }
+
+    agent.stairQueue = null;
+    agent.pendingStairHop = null;
+    agent.activeStairHop = null;
     const spots = agent.pinSpotAssignments.get(tgt.pinId) || [{ x: tgt.x, z: tgt.z }];
     const spot = spots[agent.memberIdx % spots.length] || { x: tgt.x, z: tgt.z };
     agent.goalSpot = { x: spot.x, z: spot.z, pinX: tgt.x, pinZ: tgt.z, radiusM: tgt.radiusM, dwellSec: tgt.dwellSec, pinId: tgt.pinId, code: tgt.code };
-    agent.waypoints = world.findPath({ x: agent.x, z: agent.z }, { x: spot.x, z: spot.z }, dynamicVehObbs);
+    agent.waypoints = curWorld.findPath({ x: agent.x, z: agent.z }, { x: spot.x, z: spot.z }, dynamicVehObbs);
     agent.wpIdx = agent.waypoints.length > 1 ? 1 : 0;
     agent.insidePinTimer = 0;
     agent.stuckTimer = 0;
     agent.lastProgressCheckX = agent.x;
     agent.lastProgressCheckZ = agent.z;
     agent.state = 'WALKING';
+  }
+
+  _beginStairClimb(agent, vehByLv = null) {
+    const hop = agent.pendingStairHop;
+    if (!hop) {
+      agent.state = 'NO_ROUTE';
+      return;
+    }
+    const relEntryX = agent.x - hop.entryPt.x;
+    const relEntryZ = agent.z - hop.entryPt.z;
+    const rawLat = relEntryX * hop.vx + relEntryZ * hop.vz;
+    const laneLat = Number.isFinite(agent.goalSpot?.laneLat) ? agent.goalSpot.laneLat : 0;
+    const maxLat = Math.max(0.06, Math.min(0.24, hop.widthM * 0.5 - HUMAN_RADIUS_M - 0.06));
+    const latOff = Math.max(-maxLat, Math.min(maxLat, 0.5 * rawLat + 0.5 * laneLat));
+
+    const pathLen = hop.climbPath3D.length;
+    const pts = [{ x: agent.x, y: hop.startElevM, z: agent.z }];
+    for (let i = 0; i < pathLen; i++) {
+      const p = hop.climbPath3D[i];
+      let tInX = 0;
+      let tInZ = 0;
+      for (let k = i - 1; k >= 0; k--) {
+        const dx = p.x - hop.climbPath3D[k].x;
+        const dz = p.z - hop.climbPath3D[k].z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1e-4) {
+          tInX = dx / d;
+          tInZ = dz / d;
+          break;
+        }
+      }
+      let tOutX = 0;
+      let tOutZ = 0;
+      for (let k = i + 1; k < pathLen; k++) {
+        const dx = hop.climbPath3D[k].x - p.x;
+        const dz = hop.climbPath3D[k].z - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1e-4) {
+          tOutX = dx / d;
+          tOutZ = dz / d;
+          break;
+        }
+      }
+      let tx = tInX + tOutX;
+      let tz = tInZ + tOutZ;
+      const tNorm = Math.hypot(tx, tz);
+      let nx = hop.vx;
+      let nz = hop.vz;
+      if (tNorm > 1e-4) {
+        tx /= tNorm;
+        tz /= tNorm;
+        nx = -tz;
+        nz = tx;
+      }
+      const px = p.x + nx * latOff;
+      const pz = p.z + nz * latOff;
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(px - prev.x, p.y - prev.y, pz - prev.z) >= 0.03) {
+        pts.push({ x: px, y: p.y, z: pz });
+      }
+    }
+
+    const exitLatX = Number.isFinite(hop.exitLatX) ? hop.exitLatX : hop.vx;
+    const exitLatZ = Number.isFinite(hop.exitLatZ) ? hop.exitLatZ : hop.vz;
+    const destWorld = this._getWorld(hop.toLevelId);
+    const destVeh = vehByLv ? (vehByLv.get(hop.toLevelId) || []) : null;
+    const stepOffX = hop.exitPt.x + hop.exitDirX * 0.24 + exitLatX * latOff;
+    const stepOffZ = hop.exitPt.z + hop.exitDirZ * 0.24 + exitLatZ * latOff;
+    if (destWorld.isPointClear(stepOffX, stepOffZ, HUMAN_RADIUS_M, destVeh, null)) {
+      pts.push({ x: stepOffX, y: hop.endElevM, z: stepOffZ });
+    }
+
+    if (pts.length < 2) {
+      pts.push({
+        x: hop.exitPt.x + exitLatX * latOff,
+        y: hop.endElevM,
+        z: hop.exitPt.z + exitLatZ * latOff
+      });
+    }
+
+    const cumLen = [0];
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a0 = pts[i - 1];
+      const a1 = pts[i];
+      total += Math.hypot(a1.x - a0.x, a1.y - a0.y, a1.z - a0.z);
+      cumLen.push(total);
+    }
+
+    agent.activeStairHop = hop;
+    agent.pendingStairHop = null;
+    agent.climbPolyline = pts;
+    agent.climbCumLen = cumLen;
+    agent.climbTotalM = Math.max(0.05, total);
+    agent.climbProgressM = 0;
+    agent.goalSpot = null;
+    agent.waypoints = [];
+    agent.wpIdx = 0;
+    agent.state = 'CLIMBING_STAIRS';
   }
 
   /**
@@ -1650,7 +2983,7 @@ export class CrowdFlowEngine {
   getVehicleSafetyPedestrians(levelId = null) {
     const out = [];
     for (const a of this.agents) {
-      if (!a.spawned) continue;
+      if (!a.spawned || a.state === 'CLIMBING_STAIRS') continue;
       if (levelId && a.levelId !== levelId) continue;
       out.push({
         isCrowdAgent: true,
@@ -1673,7 +3006,7 @@ export class CrowdFlowEngine {
     const opsByLv = new Map();
     for (const op of stationOperators) {
       if (!op?.curPos) continue;
-      const lv = op.part?.levelId || 'lv-1';
+      const lv = op.currentLevelId || op.levelId || op.part?.levelId || 'lv-1';
       if (!opsByLv.has(lv)) opsByLv.set(lv, []);
       opsByLv.get(lv).push({ x: op.curPos.x, z: op.curPos.z });
     }
@@ -1682,7 +3015,7 @@ export class CrowdFlowEngine {
     for (const v of vehicleFleet) {
       const vPos = v?.curPosM || v?.curPos;
       if (!vPos) continue;
-      const lv = v.levelId || v.part?.levelId || 'lv-1';
+      const lv = v.currentLevelId || v.levelId || v.part?.levelId || 'lv-1';
       if (!vehByLv.has(lv)) vehByLv.set(lv, []);
       const yaw = Number(v.yawRad || 0);
       // Forward axis along Math.atan2(dx, dz) -> (sin(yaw), cos(yaw))
@@ -1723,6 +3056,7 @@ export class CrowdFlowEngine {
     }
     let yieldingAny = 0;
     let congestedAny = 0;
+    let climbingAny = 0;
 
     for (const a of this.agents) {
       if (a.state !== 'WAIT_DEPART' && a.state !== 'NO_ROUTE') {
@@ -1731,12 +3065,14 @@ export class CrowdFlowEngine {
       if (a.state === 'FINISHED') {
         a.group.arrivedFinalCount += 1;
       }
+      if (a.state === 'CLIMBING_STAIRS') climbingAny += 1;
       if (a.yieldingVehicle) yieldingAny += 1;
       if (a.congested) congestedAny += 1;
 
-      if (a.spawned && a.branch) {
+      if (a.spawned && a.branch && a.state !== 'CLIMBING_STAIRS') {
         for (const tgt of a.branch.targets) {
           if (tgt.kind !== 'pin') continue;
+          if ((tgt.levelId || a.group.levelId) !== a.levelId) continue;
           if (Math.hypot(a.x - tgt.x, a.z - tgt.z) <= tgt.radiusM + 0.25) {
             const st = this.pinStats.get(tgt.pinId);
             if (st) st.presentCount += 1;
@@ -1755,6 +3091,7 @@ export class CrowdFlowEngine {
       } else {
         const walkingNow = grp.departedCount - grp.arrivedFinalCount;
         grp.statusText = `Đang đi: ${walkingNow} · Tới đích: ${grp.arrivedFinalCount}/${grp.count}` +
+          (climbingAny > 0 ? ' · Qua cầu thang' : '') +
           (yieldingAny > 0 ? ' · Nhường xe' : (congestedAny > 0 ? ' · Giãn nhịp' : ''));
       }
     }
@@ -1797,6 +3134,7 @@ export class CrowdFlowEngine {
         }
         if (crowdClear && world.isPointClear(spot.x, spot.z, HUMAN_RADIUS_M, lvVeh, lvOps)) {
           a.x = spot.x;
+          a.y = a.group.baseY;
           a.z = spot.z;
           a.prevX = spot.x;
           a.prevZ = spot.z;
@@ -1813,6 +3151,96 @@ export class CrowdFlowEngine {
       a.prevZ = a.z;
       a.yieldingVehicle = false;
       a.congested = false;
+
+      if (a.state === 'CLIMBING_STAIRS') {
+        const hop = a.activeStairHop;
+        const pts = a.climbPolyline;
+        const cumLen = a.climbCumLen;
+        if (!hop || !pts || pts.length < 2 || !cumLen) {
+          a.activeStairHop = null;
+          const fallbackWorld = this._getWorld(a.levelId);
+          const fallbackVeh = vehByLv.get(a.levelId) || [];
+          this._assignTargetPath(a, fallbackWorld, fallbackVeh);
+          continue;
+        }
+
+        let climbQueueFactor = 1.0;
+        for (let oi = 0; oi < this.agents.length; oi++) {
+          const o = this.agents[oi];
+          if (o === a || !o.spawned || o.state !== 'CLIMBING_STAIRS') continue;
+          if (!o.activeStairHop || o.activeStairHop.stairId !== hop.stairId || o.activeStairHop.direction !== hop.direction) continue;
+          if (o.climbProgressM <= a.climbProgressM) continue;
+          const gapProg = o.climbProgressM - a.climbProgressM;
+          if (gapProg > 1.05) continue;
+          const d3 = Math.hypot(o.x - a.x, o.y - a.y, o.z - a.z);
+          if (d3 < 1.05) {
+            const f = Math.max(0.08, Math.min(1.0, (d3 - HUMAN_PAIR_DIST_M) / 0.48));
+            climbQueueFactor = Math.min(climbQueueFactor, f);
+            if (f < 0.55) a.congested = true;
+          }
+        }
+
+        const targetSpeed = a.personalSpeed * 0.72 * climbQueueFactor;
+        const maxAccel = targetSpeed < a.speedNow ? 3.4 : 1.8;
+        if (a.speedNow < targetSpeed) {
+          a.speedNow = Math.min(targetSpeed, a.speedNow + maxAccel * subDt);
+        } else {
+          a.speedNow = Math.max(targetSpeed, a.speedNow - maxAccel * subDt);
+        }
+
+        const step3D = Math.min(a.climbTotalM - a.climbProgressM, a.speedNow * subDt, 0.068);
+        a.climbProgressM += step3D;
+
+        let segIdx = 0;
+        while (segIdx < cumLen.length - 2 && cumLen[segIdx + 1] < a.climbProgressM) {
+          segIdx += 1;
+        }
+        const segLen = Math.max(1e-6, cumLen[segIdx + 1] - cumLen[segIdx]);
+        const t = Math.max(0, Math.min(1, (a.climbProgressM - cumLen[segIdx]) / segLen));
+        const p0 = pts[segIdx];
+        const p1 = pts[segIdx + 1];
+        a.x = p0.x + (p1.x - p0.x) * t;
+        a.y = p0.y + (p1.y - p0.y) * t;
+        a.z = p0.z + (p1.z - p0.z) * t;
+
+        const hdx = p1.x - p0.x;
+        const hdz = p1.z - p0.z;
+        if (Math.hypot(hdx, hdz) > 1e-4) {
+          const desiredYaw = Math.atan2(hdx, hdz);
+          let diff = desiredYaw - a.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          a.yaw += Math.max(-8.5 * subDt, Math.min(8.5 * subDt, diff));
+        }
+        if (step3D > 0.0012) {
+          a.stridePhase = (a.stridePhase + step3D * 7.8) % (Math.PI * 2);
+        }
+
+        if (a.climbProgressM >= a.climbTotalM - 1e-4) {
+          a.levelId = hop.toLevelId;
+          a.y = hop.endElevM;
+          const destWorld = this._getWorld(a.levelId);
+          const destVeh = vehByLv.get(a.levelId) || [];
+          const cleanExit = destWorld.pushOutPoint(a.x, a.z, HUMAN_RADIUS_M, destVeh);
+          if (Math.hypot(cleanExit.x - a.x, cleanExit.z - a.z) <= 0.12) {
+            a.x = cleanExit.x;
+            a.z = cleanExit.z;
+          }
+          a.prevX = a.x;
+          a.prevZ = a.z;
+          a.activeStairHop = null;
+          a.climbPolyline = null;
+          a.climbCumLen = null;
+          a.climbTotalM = 0;
+          a.climbProgressM = 0;
+          this._assignTargetPath(a, destWorld, destVeh);
+        }
+        continue;
+      }
+
+      a.y = a.levelId === a.group.levelId
+        ? a.group.baseY
+        : this._getLevelElevMm(a.levelId) * 0.001;
 
       const world = this._getWorld(a.levelId);
       const lvVeh = vehByLv.get(a.levelId) || [];
@@ -1875,8 +3303,13 @@ export class CrowdFlowEngine {
         a.insidePinTimer = Math.max(0, a.insidePinTimer - subDt * 0.5);
       }
 
-      // Check Pin Arrival: either reached personal spot inside pin radius, OR inside pin radius & queued behind settled teammates
-      if (distSpot <= 0.24 || (distPin <= a.goalSpot.radiusM && a.insidePinTimer >= 1.15)) {
+      if (a.goalSpot.isStairEntry) {
+        if (distSpot <= 0.34 || (distPin <= a.goalSpot.radiusM + 0.08 && a.insidePinTimer >= 0.42)) {
+          this._beginStairClimb(a, vehByLv);
+          continue;
+        }
+      } else if (distSpot <= 0.24 || (distPin <= a.goalSpot.radiusM && a.insidePinTimer >= 1.15)) {
+        // Check Pin Arrival: either reached personal spot inside pin radius, OR inside pin radius & queued behind settled teammates
         a.speedNow = 0;
         a.state = 'DWELLING';
         const jitterDwell = (detHash01(a.seq * 5.7 + a.targetIdx * 13.1) - 0.3) * 0.65;
@@ -2046,7 +3479,7 @@ export class CrowdFlowEngine {
       // 3a. Human <-> Human pairwise separation via 2m x 2m spatial cell buckets per level (O(N))
       for (let i = 0; i < this.agents.length; i++) {
         const A = this.agents[i];
-        if (!A.spawned) continue;
+        if (!A.spawned || A.state === 'CLIMBING_STAIRS') continue;
         const lvMap = this._agentBucketsByLv.get(A.levelId);
         if (!lvMap) continue;
         const acx0 = Math.floor(A.x * 0.5);
@@ -2059,7 +3492,7 @@ export class CrowdFlowEngine {
             for (let bi = 0; bi < b.length; bi++) {
               const B = b[bi];
               const j = B._agentIdx;
-              if (j <= i || !B.spawned) continue;
+              if (j <= i || !B.spawned || B.state === 'CLIMBING_STAIRS') continue;
               const dx = B.x - A.x;
               const dz = B.z - A.z;
               const d2 = dx * dx + dz * dz;
@@ -2090,7 +3523,7 @@ export class CrowdFlowEngine {
 
       // 3b. Crowd Agent <-> Working Station OP separation (only push crowd agent, never shove station OP!)
       for (const A of this.agents) {
-        if (!A.spawned) continue;
+        if (!A.spawned || A.state === 'CLIMBING_STAIRS') continue;
         const lvOps = opsByLv.get(A.levelId) || [];
         for (const sop of lvOps) {
           const dx = A.x - sop.x;
@@ -2114,7 +3547,7 @@ export class CrowdFlowEngine {
 
     // 4. Final anti-jump clamp: ensure no constraint push-out ever teleports an agent across an obstacle
     for (const A of this.agents) {
-      if (!A.spawned) continue;
+      if (!A.spawned || A.state === 'CLIMBING_STAIRS') continue;
       const jdx = A.x - A.prevX;
       const jdz = A.z - A.prevZ;
       const jump = Math.hypot(jdx, jdz);
@@ -2180,6 +3613,36 @@ export class CrowdFlowEngine {
     }
   }
 
+  _queryLevelVisualState(levelId, xMm, zMm, lvVisCache) {
+    const isWorkshopScope = this.store?.spatialScopeMode === 'workshop';
+    let cacheKey = null;
+    if (lvVisCache) {
+      if (isWorkshopScope) {
+        const wsId = typeof this.store?.resolveWorkshopIdForPoint === 'function'
+          ? this.store.resolveWorkshopIdForPoint(levelId, xMm, zMm)
+          : null;
+        if (wsId) cacheKey = `${levelId}::${wsId}`;
+      } else {
+        cacheKey = levelId;
+      }
+      if (cacheKey) {
+        const hit = lvVisCache.get(cacheKey);
+        if (hit) return hit;
+      }
+    }
+    const spOff = this.store?.getSpatialPointExplodeOffsetMm
+      ? this.store.getSpatialPointExplodeOffsetMm(levelId, xMm, zMm)
+      : { dx: 0, dy: this.store?.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(levelId) : 0, dz: 0, workshopId: null };
+    const lvMode = this.store?.getSpatialPointDisplayMode
+      ? this.store.getSpatialPointDisplayMode(levelId, xMm, zMm)
+      : (this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(levelId) : (this.store?.isLevelShown ? (this.store.isLevelShown(levelId) ? 'full' : 'hidden') : 'full'));
+    const lvEntry = { spOff, lvMode };
+    if (lvVisCache && cacheKey) {
+      lvVisCache.set(cacheKey, lvEntry);
+    }
+    return lvEntry;
+  }
+
   _sync3DVisuals() {
     const s3d = this.scene3d;
     const THREE = s3d?.THREE;
@@ -2195,8 +3658,9 @@ export class CrowdFlowEngine {
     }
 
     const isWorkshopScope = this.store?.spatialScopeMode === 'workshop';
-    const lvVisCache = !isWorkshopScope ? new Map() : null;
+    const lvVisCache = new Map();
     const grpModeCache = new Map();
+    const onGlbReady = this._onCrowdGlbReady || (this._onCrowdGlbReady = () => this._sync3DVisuals());
 
     for (const a of this.agents) {
       if (!a.spawned) {
@@ -2215,7 +3679,7 @@ export class CrowdFlowEngine {
           a.group.id,
           false,
           null,
-          () => this._sync3DVisuals(),
+          onGlbReady,
           ['op_torso', 'op_head', 'op_arm_left', 'op_arm_right', 'op_leg_left', 'op_leg_right']
         );
         if (inst?.object) {
@@ -2228,41 +3692,61 @@ export class CrowdFlowEngine {
       if (!a.visual?.object) continue;
       const obj = a.visual.object;
       let spOff;
-      let lvMode;
-      if (lvVisCache) {
-        let lvEntry = lvVisCache.get(a.levelId);
-        if (!lvEntry) {
-          const off = this.store.getSpatialPointExplodeOffsetMm
-            ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
-            : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
-          const mode = this.store.getSpatialPointDisplayMode
-            ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
-            : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
-          lvEntry = { spOff: off, lvMode: mode };
-          lvVisCache.set(a.levelId, lvEntry);
-        }
-        spOff = lvEntry.spOff;
-        lvMode = lvEntry.lvMode;
-      } else {
-        spOff = this.store.getSpatialPointExplodeOffsetMm
-          ? this.store.getSpatialPointExplodeOffsetMm(a.levelId, a.x * 1000, a.z * 1000)
-          : { dx: 0, dy: this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(a.levelId) : 0, dz: 0, workshopId: null };
-        lvMode = this.store.getSpatialPointDisplayMode
-          ? this.store.getSpatialPointDisplayMode(a.levelId, a.x * 1000, a.z * 1000)
-          : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(a.levelId) : (this.store.isLevelShown(a.levelId) ? 'full' : 'hidden'));
-      }
-      let partMode = lvMode;
-      if (a.group?.part && this.store.getPartDisplayState) {
-        if (grpModeCache.has(a.group.id)) {
-          partMode = grpModeCache.get(a.group.id);
+      let effectiveMode;
+
+      if (a.state === 'CLIMBING_STAIRS' && a.activeStairHop) {
+        const hop = a.activeStairHop;
+        const frac = a.climbTotalM > 1e-4 ? Math.max(0, Math.min(1, a.climbProgressM / a.climbTotalM)) : 0;
+        const stFrom = this._queryLevelVisualState(hop.fromLevelId, a.x * 1000, a.z * 1000, lvVisCache);
+        const stTo = this._queryLevelVisualState(hop.toLevelId, a.x * 1000, a.z * 1000, lvVisCache);
+        spOff = {
+          dx: stFrom.spOff.dx + (stTo.spOff.dx - stFrom.spOff.dx) * frac,
+          dy: stFrom.spOff.dy + (stTo.spOff.dy - stFrom.spOff.dy) * frac,
+          dz: stFrom.spOff.dz + (stTo.spOff.dz - stFrom.spOff.dz) * frac,
+          workshopId: frac < 0.5 ? stFrom.spOff.workshopId : stTo.spOff.workshopId
+        };
+        if (stFrom.lvMode === 'full' || stTo.lvMode === 'full') {
+          effectiveMode = 'full';
+        } else if (stFrom.lvMode === 'ghost' || stTo.lvMode === 'ghost') {
+          effectiveMode = 'ghost';
         } else {
-          partMode = this.store.getPartDisplayState(a.group.part);
-          grpModeCache.set(a.group.id, partMode);
+          effectiveMode = 'hidden';
+        }
+      } else {
+        const curVis = this._queryLevelVisualState(a.levelId, a.x * 1000, a.z * 1000, lvVisCache);
+        spOff = curVis.spOff;
+        const lvMode = curVis.lvMode;
+        if (a.levelId === a.group.levelId) {
+          let partMode = lvMode;
+          if (a.group?.part && this.store.getPartDisplayState) {
+            if (isWorkshopScope) {
+              const grpWsKey = spOff.workshopId ? `${a.group.id}::${spOff.workshopId}` : null;
+              if (grpWsKey && grpModeCache.has(grpWsKey)) {
+                partMode = grpModeCache.get(grpWsKey);
+              } else {
+                partMode = this.store.getPartDisplayState({
+                  ...a.group.part,
+                  levelId: a.levelId,
+                  x: a.x * 1000,
+                  y: a.z * 1000
+                });
+                if (grpWsKey) grpModeCache.set(grpWsKey, partMode);
+              }
+            } else if (grpModeCache.has(a.group.id)) {
+              partMode = grpModeCache.get(a.group.id);
+            } else {
+              partMode = this.store.getPartDisplayState(a.group.part);
+              grpModeCache.set(a.group.id, partMode);
+            }
+          }
+          effectiveMode = (lvMode === 'hidden' || partMode === 'hidden')
+            ? 'hidden'
+            : ((lvMode === 'ghost' || partMode === 'ghost') ? 'ghost' : 'full');
+        } else {
+          effectiveMode = lvMode === 'hidden' ? 'hidden' : (lvMode === 'ghost' ? 'ghost' : 'full');
         }
       }
-      const effectiveMode = (lvMode === 'hidden' || partMode === 'hidden')
-        ? 'hidden'
-        : ((lvMode === 'ghost' || partMode === 'ghost') ? 'ghost' : 'full');
+
       obj.userData.levelId = a.levelId;
       obj.userData.workshopId = spOff.workshopId || null;
       obj.userData.baseRealX = a.x;
@@ -2281,8 +3765,8 @@ export class CrowdFlowEngine {
       obj.rotation.y = a.yaw;
 
       const m = a.visual.movableNodes || {};
-      const walkingAmp = a.state === 'WALKING' && a.speedNow > 0.08
-        ? Math.min(0.46, 0.14 + a.speedNow * 0.24)
+      const walkingAmp = (a.state === 'WALKING' || a.state === 'CLIMBING_STAIRS') && a.speedNow > 0.08
+        ? Math.min(0.48, 0.14 + a.speedNow * 0.25)
         : 0;
       const swing = walkingAmp > 0 ? Math.sin(a.stridePhase) * walkingAmp : 0;
 

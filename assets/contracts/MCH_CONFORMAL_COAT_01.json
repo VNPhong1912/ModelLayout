@@ -1,0 +1,76 @@
+{
+  "asset_id": "MCH_CONFORMAL_COAT_01",
+  "group_id": 6,
+  "name": "Máy phủ keo",
+  "display_name": "Máy phủ keo",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.4,
+      1.78,
+      1.16
+    ],
+    "color": "#6366f1"
+  },
+  "clearance_m": {
+    "front": 0.6,
+    "back": 0.35,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.7,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.7,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.7,
+          0.8,
+          0.0
+        ],
+        [
+          0.7,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.5,
+      "pitch_cm": 30
+    },
+    "processor": {
+      "cycle_time_s": 5.0,
+      "output_stage": "COAT_OK",
+      "requires_operator": false
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_CONFORMAL_COAT_01.glb"
+}

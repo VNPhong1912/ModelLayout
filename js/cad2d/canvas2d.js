@@ -10,7 +10,8 @@ import {
   getPartWorldPorts,
   findMagneticPortSnap,
   findColumnOsnap,
-  hitTestPart2D
+  hitTestPart2D,
+  getSlabPolys
 } from '../core/snap.js';
 import { uid } from '../core/schema.js';
 import { getParametricModuleForPart } from '../parts/registry.js';
@@ -212,24 +213,47 @@ export class CadCanvas2D {
     // 2.5. Các tấm sàn phân loại (Slabs: Gạch W×L, Epoxy tĩnh điện, Tôn nhám chống trượt...)
     for (const s of fac.slabs || []) {
       if (!this.store.isLevelShown(s.levelId || 'lv-1')) continue;
+      const polys = getSlabPolys(s);
+      if (!polys.length) continue;
       const p0 = this.worldToScreen(s.x, s.y);
       const sw = s.w * this.zoom;
       const sd = s.d * this.zoom;
       ctx.save();
       ctx.fillStyle = (s.color || '#334155') + '26';
-      ctx.fillRect(p0.x, p0.y, sw, sd);
       ctx.strokeStyle = s.color || '#64748b';
       ctx.lineWidth = 1.4;
-      ctx.strokeRect(p0.x, p0.y, sw, sd);
+      ctx.beginPath();
+      const traceSlabRing = (ring) => {
+        if (!Array.isArray(ring) || ring.length < 3) return;
+        const first = this.worldToScreen(ring[0][0], ring[0][1]);
+        ctx.moveTo(first.x, first.y);
+        for (let k = 1; k < ring.length; k++) {
+          const pk = this.worldToScreen(ring[k][0], ring[k][1]);
+          ctx.lineTo(pk.x, pk.y);
+        }
+        ctx.closePath();
+      };
+      for (const poly of polys) {
+        traceSlabRing(poly.outer);
+        if (Array.isArray(poly.holes)) {
+          for (const hole of poly.holes) {
+            traceSlabRing(hole);
+          }
+        }
+      }
+      ctx.fill('evenodd');
+      ctx.stroke();
       if (sw > 80 && sd > 36) {
         const surfTag = s.surface === 'tile'
           ? `Gạch ${Math.round((s.tileW || 600) / 10)}×${Math.round((s.tileL || 600) / 10)}cm`
           : s.surface === 'epoxy_esd' ? 'Epoxy ESD'
           : s.surface === 'checker_metal' ? 'Tôn nhám chống trượt'
           : s.surface === 'wood' ? 'Sàn gỗ' : 'Bê tông';
+        const zMm = Number(s.z) || 0;
+        const elevTag = zMm > 0 ? ` (+${(zMm / 1000).toFixed(1)}m)` : '';
         ctx.fillStyle = pal.muted;
         ctx.font = '10.5px "Segoe UI", sans-serif';
-        ctx.fillText(`${s.name} [${surfTag}]`, p0.x + 8, p0.y + sd - 8);
+        ctx.fillText(`${s.name || 'Sàn'}${elevTag} [${surfTag}]`, p0.x + 8, p0.y + sd - 8);
       }
       ctx.restore();
     }
@@ -449,6 +473,114 @@ export class CadCanvas2D {
         ctx.arc(cx * sx, cy * sy, r * ((sx + sy) * 0.5), 0, Math.PI * 2);
         ctx.stroke();
       }
+    } else if (part.shape === 'railing') {
+      // Lan can bảo vệ: thanh kép song song + chấm trụ vuông đều nhịp
+      const railH = Math.max(2.6, ph);
+      const strokeCol = isSel ? pal.select : (part.color || '#facc15');
+      ctx.fillStyle = (part.color || '#facc15') + '30';
+      ctx.fillRect(-pw / 2, -railH / 2, pw, railH);
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = isSel ? 1.8 : 1.15;
+      ctx.strokeRect(-pw / 2, -railH / 2, pw, railH);
+
+      if (part.railingStyle === 'hazard_stripe' && pw > 14) {
+        const tickStep = Math.max(5, 320 * this.zoom);
+        ctx.beginPath();
+        for (let tx = -pw / 2 + tickStep * 0.5; tx < pw / 2 - 2; tx += tickStep) {
+          ctx.moveTo(tx - 1.5, -railH / 2);
+          ctx.lineTo(tx + 1.5, railH / 2);
+        }
+        ctx.stroke();
+      }
+
+      const postCount = Math.max(2, Math.min(14, Math.round((part.l || 2000) / 1000) + 1));
+      const postSz = Math.max(2.8, Math.min(5.4, railH * 1.25));
+      ctx.fillStyle = strokeCol;
+      for (let pi = 0; pi < postCount; pi++) {
+        const px = -pw / 2 + (pi / (postCount - 1)) * pw;
+        ctx.fillRect(px - postSz * 0.5, -postSz * 0.5, postSz, postSz);
+      }
+    } else if (part.shape === 'partition') {
+      // Vách ngăn văn phòng / phòng sạch: khung bao + tim kính hoặc lõi đặc tiêu âm
+      const wallH = Math.max(3.0, ph);
+      const strokeCol = isSel ? pal.select : (part.color || pal.wall);
+      const isSolidPanel =
+        part.partitionStyle === 'cleanroom_panel' || part.partitionStyle === 'solid_acoustic';
+
+      ctx.fillStyle = isSolidPanel ? (part.color || '#cbd5e1') + '66' : 'rgba(125, 211, 252, 0.22)';
+      ctx.fillRect(-pw / 2, -wallH / 2, pw, wallH);
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = isSel ? 1.9 : 1.2;
+      ctx.strokeRect(-pw / 2, -wallH / 2, pw, wallH);
+
+      if (!isSolidPanel && pw > 8) {
+        ctx.strokeStyle = isSel ? pal.select : '#38bdf8';
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.moveTo(-pw / 2 + 1.5, 0);
+        ctx.lineTo(pw / 2 - 1.5, 0);
+        ctx.stroke();
+      }
+
+      if (pw > 18) {
+        const mulStep = Math.max(10, 1200 * this.zoom);
+        ctx.fillStyle = strokeCol;
+        const capW = Math.max(2.0, Math.min(3.8, wallH * 0.7));
+        ctx.fillRect(-pw / 2, -wallH / 2, capW, wallH);
+        ctx.fillRect(pw / 2 - capW, -wallH / 2, capW, wallH);
+        for (let mx = -pw / 2 + mulStep; mx < pw / 2 - mulStep * 0.4; mx += mulStep) {
+          ctx.fillRect(mx - capW * 0.4, -wallH / 2, capW * 0.8, wallH);
+        }
+      }
+    } else if (part.shape === 'partition_door') {
+      // Vách kính kèm ô cửa mở thông thủy 0.94m + cánh cửa & cung quét nét đứt 90°
+      const L = Math.max(1100, Number(part.l) || 2400);
+      const scaleX = pw / L;
+      const wallH = Math.max(3.0, ph);
+      const strokeCol = isSel ? pal.select : (part.color || pal.wall);
+      const leftStart = -L * 0.5 * scaleX;
+      const doorOpenStart = (-L * 0.5 + 80) * scaleX;
+      const doorOpenEnd = Math.min(L * 0.5, -L * 0.5 + 1020) * scaleX;
+      const rightEnd = L * 0.5 * scaleX;
+      const doorRadiusPx = Math.max(4, doorOpenEnd - doorOpenStart);
+
+      // Đố khung bên trái bản lề
+      const leftW = Math.max(1.5, doorOpenStart - leftStart);
+      ctx.fillStyle = strokeCol;
+      ctx.fillRect(leftStart, -wallH / 2, leftW, wallH);
+
+      // Vách kính cố định bên phải ô cửa
+      const rightW = Math.max(0, rightEnd - doorOpenEnd);
+      if (rightW > 1.5) {
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.22)';
+        ctx.fillRect(doorOpenEnd, -wallH / 2, rightW, wallH);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = isSel ? 1.9 : 1.2;
+        ctx.strokeRect(doorOpenEnd, -wallH / 2, rightW, wallH);
+        ctx.strokeStyle = isSel ? pal.select : '#38bdf8';
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.moveTo(doorOpenEnd + 1, 0);
+        ctx.lineTo(rightEnd - 1, 0);
+        ctx.stroke();
+      }
+
+      // Cánh cửa kính mở vuông góc 90° (+Y local) & cung quét 90° nét đứt chuẩn CAD
+      ctx.strokeStyle = isSel ? pal.select : '#38bdf8';
+      ctx.lineWidth = isSel ? 1.8 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(doorOpenStart, 0);
+      ctx.lineTo(doorOpenStart, doorRadiusPx);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 0.95;
+      ctx.setLineDash([3, 2.5]);
+      ctx.beginPath();
+      ctx.arc(doorOpenStart, 0, doorRadiusPx, 0, Math.PI * 0.5);
+      ctx.stroke();
+      ctx.restore();
     } else {
       ctx.fillStyle = part.color + '28';
       ctx.fillRect(-pw / 2, -ph / 2, pw, ph);

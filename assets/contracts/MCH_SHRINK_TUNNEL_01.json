@@ -1,0 +1,77 @@
+{
+  "asset_id": "MCH_SHRINK_TUNNEL_01",
+  "group_id": 6,
+  "name": "Lò co màng",
+  "display_name": "Lò co màng",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.59,
+      1.35,
+      0.847
+    ],
+    "color": "#1e3a5f"
+  },
+  "clearance_m": {
+    "front": 0.55,
+    "back": 0.35,
+    "left": 0.2,
+    "right": 0.2
+  },
+  "movable_nodes": [],
+  "traits": {
+    "is_tunnel_oven": true,
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -0.8,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          0.8,
+          0.8,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -0.8,
+          0.8,
+          0.0
+        ],
+        [
+          0.8,
+          0.8,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.45,
+      "pitch_cm": 35
+    },
+    "processor": {
+      "cycle_time_s": 4.0,
+      "output_stage": "SHRINK_OK",
+      "requires_operator": false
+    }
+  },
+  "mesh_url": "./assets/glb/MCH_SHRINK_TUNNEL_01.glb"
+}

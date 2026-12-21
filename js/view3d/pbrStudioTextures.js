@@ -11,11 +11,11 @@
 // ==========================================================================
 
 const _studioPoolCache = new WeakMap();
+const _headlessPoolFlags = new WeakMap();
 
 function _tagShared(obj) {
   if (!obj) return obj;
-  obj.userData = obj.userData || {};
-  obj.userData._sharedCached = true;
+  obj.userData = { ...(obj.userData || {}), _sharedCached: true };
   return obj;
 }
 
@@ -38,8 +38,12 @@ function _seededRand(seedInit = 1337) {
 function _makeTex(THREE, canvas, opts = {}) {
   if (!canvas || !THREE) return null;
   const tex = new THREE.CanvasTexture(canvas);
-  if (opts.srgb && 'colorSpace' in tex && THREE.SRGBColorSpace) {
-    tex.colorSpace = THREE.SRGBColorSpace;
+  if ('colorSpace' in tex) {
+    if (opts.srgb && THREE.SRGBColorSpace) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    } else if (opts.linear && THREE.NoColorSpace !== undefined) {
+      tex.colorSpace = THREE.NoColorSpace;
+    }
   }
   if (opts.repeat) {
     tex.wrapS = THREE.RepeatWrapping;
@@ -404,17 +408,280 @@ function buildGlowTextures(THREE) {
 }
 
 /**
+ * 7. Bộ vật liệu kiến trúc Wave 43 (Cầu thang, Lan can an toàn & Vách ngăn văn phòng/nhà xưởng)
+ */
+function buildArchitecturalCatalogTextures(THREE) {
+  // 7a. Ô gạch men/porcelain xám sáng mờ (#d8dde3) kèm mạch ron sắc nét (#94a3b8) (512x512 sRGB)
+  const cTile = _mkCanvas(512, 512);
+  if (cTile) {
+    const ctx = cTile.getContext('2d');
+    const rnd = _seededRand(4301);
+    ctx.fillStyle = '#d8dde3';
+    ctx.fillRect(0, 0, 512, 512);
+
+    const step = 128;
+    for (let ty = 0; ty < 4; ty++) {
+      for (let tx = 0; tx < 4; tx++) {
+        const x0 = tx * step;
+        const y0 = ty * step;
+        const delta = Math.round((rnd() - 0.5) * 6);
+        const r = Math.max(0, Math.min(255, 0xd8 + delta));
+        const g = Math.max(0, Math.min(255, 0xdd + delta));
+        const b = Math.max(0, Math.min(255, 0xe3 + delta));
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x0 + 2, y0 + 2, step - 4, step - 4);
+
+        const grad = ctx.createLinearGradient(x0, y0, x0 + step, y0 + step);
+        grad.addColorStop(0.0, 'rgba(255,255,255,0.05)');
+        grad.addColorStop(0.5, 'rgba(255,255,255,0.00)');
+        grad.addColorStop(1.0, 'rgba(15,23,42,0.025)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x0 + 3, y0 + 3, step - 6, step - 6);
+
+        // Viền vát sáng siêu mảnh sát mép gạch
+        ctx.strokeStyle = 'rgba(248,250,252,0.45)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0 + 2.5, y0 + 2.5, step - 5, step - 5);
+      }
+    }
+    // Hạt vi mô bề mặt gạch mờ
+    for (let i = 0; i < 1800; i++) {
+      const gx = rnd() * 512;
+      const gy = rnd() * 512;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.032)' : 'rgba(30,41,59,0.028)';
+      ctx.fillRect(gx, gy, 1.5, 1.5);
+    }
+    // Mạch ron xám sắc nét (#94a3b8) tuần hoàn tại biên 0..512
+    ctx.fillStyle = '#94a3b8';
+    for (const p of [128, 256, 384]) {
+      ctx.fillRect(p - 1.5, 0, 3, 512);
+      ctx.fillRect(0, p - 1.5, 512, 3);
+    }
+    ctx.fillRect(0, 0, 1.5, 512);
+    ctx.fillRect(510.5, 0, 1.5, 512);
+    ctx.fillRect(0, 0, 512, 1.5);
+    ctx.fillRect(0, 510.5, 512, 1.5);
+  }
+
+  // 7b. Sọc chéo cảnh báo an toàn 45° vàng (#facc15) - đen than (#18181b) tuần hoàn không vết nối (256x256 sRGB)
+  const cHazard = _mkCanvas(256, 256);
+  if (cHazard) {
+    const ctx = cHazard.getContext('2d');
+    const rnd = _seededRand(4302);
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = '#facc15';
+    for (let offset = -256; offset <= 512; offset += 64) {
+      ctx.beginPath();
+      ctx.moveTo(offset, 0);
+      ctx.lineTo(offset + 32, 0);
+      ctx.lineTo(offset + 32 - 256, 256);
+      ctx.lineTo(offset - 256, 256);
+      ctx.closePath();
+      ctx.fill();
+    }
+    for (let i = 0; i < 650; i++) {
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.035)';
+      ctx.fillRect(rnd() * 256, rnd() * 256, 1.5, 1.5);
+    }
+  }
+
+  // 7c. Lưới thép hàn sơn tĩnh điện xám than kèm alphaMap ô vuông xuyên thấu sắc nét (256x256)
+  const cWire = _mkCanvas(256, 256);
+  const cWireAlpha = _mkCanvas(256, 256);
+  if (cWire && cWireAlpha) {
+    const ctx = cWire.getContext('2d');
+    const actx = cWireAlpha.getContext('2d');
+    // Nền xám than đồng màu trên color map để chống viền đen/trắng khi nội suy mipmap
+    ctx.fillStyle = '#1f252e';
+    ctx.fillRect(0, 0, 256, 256);
+    // Nền đen hoàn toàn (alpha = 0) cho các ô vuông xuyên thấu trên alphaMap
+    actx.fillStyle = '#000000';
+    actx.fillRect(0, 0, 256, 256);
+
+    const cell = 32;
+    const drawVWire = (xCenter) => {
+      ctx.fillStyle = '#2d3643';
+      ctx.fillRect(xCenter - 2, 0, 4, 256);
+      ctx.fillStyle = '#526071';
+      ctx.fillRect(xCenter - 0.8, 0, 1.4, 256);
+      actx.fillStyle = '#ffffff';
+      actx.fillRect(xCenter - 2, 0, 4, 256);
+    };
+    const drawHWire = (yCenter) => {
+      ctx.fillStyle = '#2d3643';
+      ctx.fillRect(0, yCenter - 2, 256, 4);
+      ctx.fillStyle = '#526071';
+      ctx.fillRect(0, yCenter - 0.8, 256, 1.4);
+      actx.fillStyle = '#ffffff';
+      actx.fillRect(0, yCenter - 2, 256, 4);
+    };
+
+    for (let k = 0; k <= 256; k += cell) {
+      drawVWire(k);
+      drawHWire(k);
+    }
+    // Mối hàn điểm tại các giao điểm sợi thép
+    for (let y = 0; y <= 256; y += cell) {
+      for (let x = 0; x <= 256; x += cell) {
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(x - 2.2, y - 2.2, 4.4, 4.4);
+        actx.fillStyle = '#ffffff';
+        actx.fillRect(x - 2.5, y - 2.5, 5, 5);
+      }
+    }
+  }
+
+  // 7d. Tấm sàn thép mạ kẽm dập lỗ gân chống trượt (#9ca3af) cho bậc thang hở công nghiệp (256x256 sRGB)
+  const cGrate = _mkCanvas(256, 256);
+  if (cGrate) {
+    const ctx = cGrate.getContext('2d');
+    const rnd = _seededRand(4304);
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Vân hoa kẽm nhúng nóng nhẹ
+    for (let i = 0; i < 1100; i++) {
+      const gx = rnd() * 256;
+      const gy = rnd() * 256;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(241,245,249,0.14)' : 'rgba(71,85,105,0.12)';
+      ctx.fillRect(gx, gy, 3, 2);
+    }
+
+    // Thanh chịu lực dọc & thanh giằng ngang thép mạ kẽm
+    for (let y = 0; y < 256; y += 32) {
+      ctx.fillStyle = '#b6bec8';
+      ctx.fillRect(0, y, 256, 4);
+      ctx.fillStyle = '#6b7280';
+      ctx.fillRect(0, y + 4, 256, 2);
+    }
+    for (let x = 0; x < 256; x += 64) {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(x, 0, 3, 256);
+      ctx.fillStyle = '#52525b';
+      ctx.fillRect(x + 3, 0, 1.5, 256);
+    }
+
+    // Hàng lỗ dập chống trượt so le kèm gờ gân nổi sáng quanh mép lỗ
+    for (let row = 0; row < 8; row++) {
+      const cy = row * 32 + 18;
+      const xShift = (row % 2) * 16;
+      for (let col = 0; col < 8; col++) {
+        const cx = ((col * 32 + 16 + xShift) % 256);
+        ctx.fillStyle = '#d1d5db';
+        ctx.fillRect(cx - 8, cy - 5, 16, 10);
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(cx - 6, cy - 3, 12, 6);
+        // Gân nhám hình thoi nhỏ giữa các lỗ dập
+        const rx = (cx + 16) % 256;
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(rx - 2, cy - 2, 4, 4);
+      }
+    }
+  }
+
+  // 7e. Nỉ tiêu âm kiến trúc dệt mịn tông xám lạnh (#b8c0ca) cho vách ngăn văn phòng (256x256 sRGB)
+  const cFelt = _mkCanvas(256, 256);
+  if (cFelt) {
+    const ctx = cFelt.getContext('2d');
+    const rnd = _seededRand(4305);
+    ctx.fillStyle = '#b8c0ca';
+    ctx.fillRect(0, 0, 256, 256);
+
+    for (let y = 0; y < 256; y += 2) {
+      ctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(51,65,85,0.045)';
+      ctx.fillRect(0, y, 256, 1);
+    }
+    for (let x = 0; x < 256; x += 2) {
+      ctx.fillStyle = x % 4 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(51,65,85,0.035)';
+      ctx.fillRect(x, 0, 1, 256);
+    }
+    // Sợi nỉ đan chéo siêu mịn không gây nhiễu moiré
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 2200; i++) {
+      const fx = rnd() * 256;
+      const fy = rnd() * 256;
+      const ang = rnd() * Math.PI;
+      const len = 1.5 + rnd() * 2.6;
+      ctx.strokeStyle = rnd() > 0.48 ? 'rgba(241,245,249,0.16)' : 'rgba(71,85,105,0.15)';
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx + Math.cos(ang) * len, fy + Math.sin(ang) * len);
+      ctx.stroke();
+    }
+  }
+
+  // 7f. Kính trong suốt kèm dải cát mờ ngang 34% chính giữa (alpha ~0.22 vùng trong, ~0.76 dải mờ) (256x256)
+  const cGlass = _mkCanvas(256, 256);
+  const cGlassAlpha = _mkCanvas(256, 256);
+  if (cGlass && cGlassAlpha) {
+    const ctx = cGlass.getContext('2d');
+    const actx = cGlassAlpha.getContext('2d');
+    const rnd = _seededRand(4306);
+
+    const bandH = Math.round(256 * 0.34); // 87px (~34%)
+    const bandY0 = Math.round((256 - bandH) * 0.5); // 85
+    const bandY1 = bandY0 + bandH; // 172
+
+    // Vùng kính trong suốt
+    ctx.fillStyle = '#d9e6f2';
+    ctx.fillRect(0, 0, 256, 256);
+    const sheen = ctx.createLinearGradient(0, 0, 256, 256);
+    sheen.addColorStop(0.0, 'rgba(255,255,255,0.10)');
+    sheen.addColorStop(0.5, 'rgba(255,255,255,0.02)');
+    sheen.addColorStop(1.0, 'rgba(255,255,255,0.08)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Dải kính phun cát mờ trắng xám ở 34% chính giữa
+    ctx.fillStyle = '#eef2f6';
+    ctx.fillRect(0, bandY0, 256, bandH);
+    for (let i = 0; i < 1400; i++) {
+      const fx = rnd() * 256;
+      const fy = bandY0 + rnd() * bandH;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.20)' : 'rgba(148,163,184,0.12)';
+      ctx.fillRect(fx, fy, 1.5, 1.5);
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, bandY0, 256, 1.5);
+    ctx.fillRect(0, bandY1 - 1.5, 256, 1.5);
+
+    // AlphaMap tuyến tính: ~0.22 (rgb 56) vùng kính trong, ~0.76 (rgb 194) dải kính mờ
+    actx.fillStyle = 'rgb(56,56,56)';
+    actx.fillRect(0, 0, 256, 256);
+    actx.fillStyle = 'rgb(194,194,194)';
+    actx.fillRect(0, bandY0, 256, bandH);
+    actx.fillStyle = 'rgb(210,210,210)';
+    actx.fillRect(0, bandY0, 256, 1.5);
+    actx.fillRect(0, bandY1 - 1.5, 256, 1.5);
+  }
+
+  return {
+    lightGrayTileMap: _makeTex(THREE, cTile, { srgb: true, repeat: [1, 1] }),
+    hazardStripeMap: _makeTex(THREE, cHazard, { srgb: true, repeat: [1, 1] }),
+    wireMeshMap: _makeTex(THREE, cWire, { srgb: true, repeat: [1, 1] }),
+    wireMeshAlphaMap: _makeTex(THREE, cWireAlpha, { linear: true, repeat: [1, 1] }),
+    galvGratingMap: _makeTex(THREE, cGrate, { srgb: true, repeat: [1, 1] }),
+    acousticFeltMap: _makeTex(THREE, cFelt, { srgb: true, repeat: [1, 1] }),
+    frostedBandGlassMap: _makeTex(THREE, cGlass, { srgb: true, repeat: [1, 1] }),
+    frostedBandAlphaMap: _makeTex(THREE, cGlassAlpha, { linear: true, repeat: [1, 1] })
+  };
+}
+
+/**
  * Trả về trọn bộ tài nguyên PBR & Decal dùng chung (tạo 1 lần duy nhất cho mỗi instance THREE)
  */
 export function getStudioPbrTextures(THREE) {
   if (!THREE) return {};
+  const hasDoc = typeof document !== 'undefined';
   let pool = _studioPoolCache.get(THREE);
-  if (pool) return pool;
+  if (pool && (!_headlessPoolFlags.get(pool) || !hasDoc)) return pool;
 
   const mech = buildMechanicalMaps(THREE);
   const wallLight = buildCleanroomWallMaps(THREE, true);
   const wallDark = buildCleanroomWallMaps(THREE, false);
   const glows = buildGlowTextures(THREE);
+  const arch = buildArchitecturalCatalogTextures(THREE);
 
   pool = {
     ...mech,
@@ -428,9 +695,13 @@ export function getStudioPbrTextures(THREE) {
     pcbPsuTopMap: buildPcbTopTexture(THREE, 'psu'),
     pcbSmtTopMap: buildPcbTopTexture(THREE, 'smt'),
     boxFinishedTopMap: buildPcbTopTexture(THREE, 'box'),
-    ...glows
+    ...glows,
+    ...arch
   };
 
+  if (!hasDoc) {
+    _headlessPoolFlags.set(pool, true);
+  }
   _studioPoolCache.set(THREE, pool);
   return pool;
 }

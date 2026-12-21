@@ -7,6 +7,8 @@
 import { getParametricModuleForPart } from '../parts/registry.js';
 import { BELT_CONVEYOR_1M_MODULE } from '../parts/beltConveyor1m.js';
 import { getLocalizedAssetName } from '../core/i18n.js';
+import { isStairPart, isRailingPart, isPartitionPart, isTrashChutePart } from '../core/snap.js';
+import { buildArchitecturalPartMesh } from './scene3d.js';
 
 export const BATCH_OP_ASSET_ID = 'OPR_BATCH_MULTI_01';
 
@@ -324,6 +326,20 @@ export class StudioThumbRenderer {
     // 1. Khối đặc biệt "Nhiều OP (Hàng loạt)" — 3 công nhân đứng cạnh nhau trong 1 ô!
     if (tpl.isBatchOp || tpl.assetId === BATCH_OP_ASSET_ID) {
       return this._buildBatchOperatorsPreview(THREE, modelCache, onGlbReady);
+    }
+
+    // 1b. Cầu thang (S1–S6), Lan can (R1–R6), Vách ngăn (P1–P6), Cột thép H, Cửa & Cửa sổ — render 3D thật chuẩn PBR
+    if (
+      isStairPart(tpl) ||
+      isRailingPart(tpl) ||
+      isPartitionPart(tpl) ||
+      isTrashChutePart(tpl) ||
+      ['column', 'door', 'roller_door', 'window'].includes(tpl.shape)
+    ) {
+      try {
+        const sample = { ...tpl, id: '__thumb__' };
+        return { object: buildArchitecturalPartMesh(THREE, sample, { isThumb: true }), isFinal: true };
+      } catch (_) { /* fallback below */ }
     }
 
     // 2. Khối Parametric chi tiết cao (Băng tải phẳng, PTH, Bánh xe, Hồi Jig, Bi lăn, Cong, Giá liệu)
