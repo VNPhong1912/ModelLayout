@@ -10156,17 +10156,88 @@ body.share-view-locked #btnShareImportFcad {
   border-color: rgba(15, 118, 110, 0.28);
   border-top-color: rgba(255, 255, 255, 0.98);
 }
+/* Khử hoàn toàn backdrop-filter RenderSurface trên mọi popup/panel nổi phủ trên WebGL canvas
+   (chống nháy ô đen/màu sữa khi mở hoặc đóng bằng chuột phải/trái trên Chromium DirectComposition) */
 .hud-pop,
 .level-bar,
-.cinema-record-pop {
+.cinema-record-pop,
+.tray,
+.tray.tray-context-mode,
+.acc-panel,
+.acc-panel.ctx-pos,
+.sel-toolbar,
+.arch-edit-pop,
+.prod-board,
+.routing-board,
+.line-res-board,
+.stage > .build-bar,
+.gmodal,
+.toast,
+.place-hint,
+.studio-inline-prompt,
+.present-line-card,
+.present-inspect-card,
+.share-session-bar,
+.level-context-pill,
+.floor-stack-callout {
   background: rgba(15, 23, 42, 0.96) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   contain: layout paint;
 }
+.control-panel {
+  background: rgba(15, 23, 42, 0.96) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+[data-theme="dark"] .hud-pop,
+[data-theme="dark"] .level-bar,
+[data-theme="dark"] .cinema-record-pop,
+[data-theme="dark"] .tray,
+[data-theme="dark"] .tray.tray-context-mode,
+[data-theme="dark"] .acc-panel,
+[data-theme="dark"] .acc-panel.ctx-pos,
+[data-theme="dark"] .sel-toolbar,
+[data-theme="dark"] .arch-edit-pop,
+[data-theme="dark"] .prod-board,
+[data-theme="dark"] .routing-board,
+[data-theme="dark"] .line-res-board,
+[data-theme="dark"] .stage > .build-bar,
+[data-theme="dark"] .gmodal,
+[data-theme="dark"] .toast,
+[data-theme="dark"] .place-hint,
+[data-theme="dark"] .studio-inline-prompt,
+[data-theme="dark"] .present-line-card,
+[data-theme="dark"] .present-inspect-card,
+[data-theme="dark"] .share-session-bar,
+[data-theme="dark"] .level-context-pill,
+[data-theme="dark"] .floor-stack-callout,
+[data-theme="dark"] .control-panel {
+  background: rgba(19, 23, 30, 0.97) !important;
+}
 [data-theme="cream"] .hud-pop,
 [data-theme="cream"] .level-bar,
-[data-theme="cream"] .cinema-record-pop {
+[data-theme="cream"] .cinema-record-pop,
+[data-theme="cream"] .tray,
+[data-theme="cream"] .tray.tray-context-mode,
+[data-theme="cream"] .acc-panel,
+[data-theme="cream"] .acc-panel.ctx-pos,
+[data-theme="cream"] .sel-toolbar,
+[data-theme="cream"] .arch-edit-pop,
+[data-theme="cream"] .prod-board,
+[data-theme="cream"] .routing-board,
+[data-theme="cream"] .line-res-board,
+[data-theme="cream"] .stage > .build-bar,
+[data-theme="cream"] .gmodal,
+[data-theme="cream"] .toast,
+[data-theme="cream"] .place-hint,
+[data-theme="cream"] .studio-inline-prompt,
+[data-theme="cream"] .present-line-card,
+[data-theme="cream"] .present-inspect-card,
+[data-theme="cream"] .share-session-bar,
+[data-theme="cream"] .level-context-pill,
+[data-theme="cream"] .floor-stack-callout,
+[data-theme="cream"] .control-panel {
   background: rgba(254, 251, 245, 0.98) !important;
   border-color: rgba(124, 104, 82, 0.22) !important;
 }
@@ -10322,9 +10393,9 @@ body.share-view-locked #btnShareImportFcad {
   position: fixed;
   inset: 0;
   z-index: 1050;
-  background: rgba(6, 11, 20, 0.72);
-  backdrop-filter: blur(7px);
-  -webkit-backdrop-filter: blur(7px);
+  background: rgba(6, 11, 20, 0.78);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: grid;
   place-items: center;
   padding: 16px;

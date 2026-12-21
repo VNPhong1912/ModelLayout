@@ -1493,12 +1493,17 @@ export class FactoryScene3D {
       this._dampingRafId = requestAnimationFrame(stepDamp);
     };
 
+    this._orbitPointerActive = false;
     this.controls.addEventListener('start', () => {
-      this._setInteractiveCameraMotion(true);
-      this._kickOrbitDampingSettle();
+      // Chỉ đánh dấu bắt đầu tương tác con trỏ — KHÔNG giảm DPR / resize WebGL ngay tại pointerdown
+      // vì nhấp chuột phải/trái đứng yên mở-đóng popup không di chuyển camera nhưng setSize sẽ xóa đen backbuffer!
+      this._orbitPointerActive = true;
     });
     this.controls.addEventListener('end', () => {
-      this._scheduleInteractiveDprRestore(130);
+      this._orbitPointerActive = false;
+      if (this._interactiveDprActive) {
+        this._scheduleInteractiveDprRestore(130);
+      }
     });
     this.canvas?.addEventListener?.('wheel', () => {
       this._setInteractiveCameraMotion(true);
@@ -1507,6 +1512,9 @@ export class FactoryScene3D {
     }, { passive: true });
 
     this.controls.addEventListener('change', () => {
+      if (this._orbitPointerActive && !this._interactiveDprActive) {
+        this._setInteractiveCameraMotion(true);
+      }
       if (this._interactiveDprActive) {
         this._scheduleInteractiveDprRestore(140);
       }
@@ -8964,15 +8972,23 @@ export class FactoryScene3D {
     if (this.mode !== 'three' || !this.renderer || !this.canvas) return;
     const targetDpr = this._computeTargetDpr(nextActive);
     const curDpr = typeof this.renderer.getPixelRatio === 'function' ? this.renderer.getPixelRatio() : targetDpr;
+    let resized = false;
     if (Math.abs(curDpr - targetDpr) > 0.015) {
       const rect = this.canvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         this.renderer.setPixelRatio(targetDpr);
         this.renderer.setSize(rect.width, rect.height, false);
+        resized = true;
       }
     }
     if (!nextActive) {
       this.markShadowDirty();
+    }
+    if (resized && !this._externalPaused && this.scene && this.camera) {
+      // Vẽ đồng bộ ngay sau setSize để backbuffer WebGL không bao giờ bị xóa đen dù chỉ 1 khung hình
+      this.renderer.render(this.scene, this.camera);
+      this._postRenderHook?.();
+    } else if (!nextActive) {
       this.requestRender();
     }
   }
@@ -9022,6 +9038,11 @@ export class FactoryScene3D {
       }
       if (this.orthoCamera) {
         this._updateOrthoFrustum();
+      }
+      if (!this._externalPaused && this.scene && this.camera) {
+        this.renderer.render(this.scene, this.camera);
+        this._postRenderHook?.();
+        return;
       }
     } else if (this.mode === 'fallback' && this.ctx2d) {
       this.canvas.width = Math.round(rect.width * dpr);

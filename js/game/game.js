@@ -3214,8 +3214,12 @@ function delete3DRouteHit(routeHit) {
 }
 
 function hideSelToolbar() {
+  const wasOpen = !selToolbar.classList.contains('hidden');
   selToolbar.classList.add('hidden');
   lastSelToolbarKey = '';
+  if (wasOpen && typeof scene3d !== 'undefined' && scene3d) {
+    scene3d.requestRender?.();
+  }
 }
 
 function positionSelToolbarNearAnchor(fallbackSx, fallbackSy) {
@@ -6158,30 +6162,35 @@ function openTrayContextAt(clientX, clientY) {
   if (pinnedTray) {
     trayEl.classList.remove('hidden', 'collapsed');
     trayCollapsed = false;
+    scene3d?.requestRender?.();
     return;
   }
   trayCollapsed = false;
-  trayEl.classList.remove('collapsed', 'hidden');
-  trayEl.classList.add('tray-context-mode');
-  document.getElementById('btnCloseTrayContext')?.classList.remove('hidden');
-  if (activeTab !== 'floor') renderGroupFilterRow();
-  renderTray();
-
   const w = Math.min(600, window.innerWidth - 96);
   const h = Math.min(470, window.innerHeight - 96);
   const left = Math.max(76, Math.min(window.innerWidth - w - 16, clientX + 10));
   const top = Math.max(76, Math.min(window.innerHeight - h - 16, clientY - 24));
+  // Định vị và gắn tray-context-mode TRƯỚC khi bỏ hidden để tránh nhảy bố cục 1 khung hình gây nháy compositor
+  trayEl.classList.add('tray-context-mode');
   trayEl.style.left = `${Math.round(left)}px`;
   trayEl.style.top = `${Math.round(top)}px`;
+  document.getElementById('btnCloseTrayContext')?.classList.remove('hidden');
+  if (activeTab !== 'floor') renderGroupFilterRow();
+  renderTray();
+  trayEl.classList.remove('collapsed', 'hidden');
+  scene3d?.requestRender?.();
 }
 
 function closeTrayContext() {
   if (pinnedTray) return;
-  trayEl.classList.remove('tray-context-mode');
+  const wasVisible = !trayEl.classList.contains('hidden');
+  // Ẩn trước khi gỡ tray-context-mode và tọa độ để tránh nhảy về đáy 1 khung hình
   trayEl.classList.add('hidden');
+  trayEl.classList.remove('tray-context-mode');
   trayEl.style.left = '';
   trayEl.style.top = '';
   document.getElementById('btnCloseTrayContext')?.classList.add('hidden');
+  if (wasVisible) scene3d?.requestRender?.();
 }
 
 function setTrayCollapsed(collapsed) {
@@ -6439,7 +6448,7 @@ stage.addEventListener('pointerdown', (e) => {
     closeAllMenus();
     if (e.button === 0 && st.mode === 'idle' && !isBuildToolActive() && !store.floorPickerOpen && workspaceMode !== 'present') {
       closeTrayContext();
-      accPanel.classList.add('hidden');
+      hideAccPanel();
       return;
     }
   }
@@ -6491,7 +6500,7 @@ stage.addEventListener('pointerdown', (e) => {
 
   if (e.button === 0 && st.mode === 'idle') {
     closeTrayContext();
-    accPanel.classList.add('hidden');
+    hideAccPanel();
   }
 
   // 0. Đang vẽ đường dẫn hướng cho Xe nâng / AGV ('drawVehPath')
@@ -7432,7 +7441,7 @@ window.addEventListener('pointerup', (e) => {
         store.emit('selection');
         openAccPanelAt(hitPart, e.clientX, e.clientY);
       } else {
-        accPanel.classList.add('hidden');
+        hideAccPanel();
         openTrayContextAt(e.clientX, e.clientY);
       }
       return;
@@ -7735,6 +7744,11 @@ canvas.addEventListener('dblclick', (e) => {
 });
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// Chặn menu ngữ cảnh mặc định của trình duyệt trên toàn bộ sân khấu & popup nổi (trừ ô nhập liệu)
+stage.addEventListener('contextmenu', (e) => {
+  if (e.target && typeof e.target.closest === 'function' && e.target.closest('input, textarea, [contenteditable="true"]')) return;
+  e.preventDefault();
+});
 
 // ==================== PHÍM TẮT (BAO GỒM PHÍM Z ZOOM CAD & GÕ SỐ ĐO TƯỜNG) ====================
 window.addEventListener('keydown', (e) => {
@@ -9786,7 +9800,7 @@ popups.register('lineRes', lineResBoardEl, {
 popups.register('acc', accPanel, {
   handleSelector: '.acc-head',
   closeOnOutside: true,
-  onClose: () => accPanel.classList.add('hidden'),
+  onClose: () => hideAccPanel(),
   ignoreOutsideSelectors: ['#selToolbar', '#btnAccessories']
 });
 popups.register('sel', selToolbar, {
@@ -10600,14 +10614,22 @@ document.getElementById('inpOpPlaceTime').addEventListener('change', (e) => {
 });
 
 // ==================== BẢNG NGỮ CẢNH CHUỘT PHẢI (PHỤ KIỆN BĂNG TẢI & THUỘC TÍNH THIẾT BỊ) ====================
+function hideAccPanel() {
+  if (!accPanel || accPanel.classList.contains('hidden')) return;
+  accPanel.classList.add('hidden');
+  if (typeof scene3d !== 'undefined' && scene3d) {
+    scene3d.requestRender?.();
+  }
+}
+
 function openAccPanelAt(part, clientX = null, clientY = null) {
   if (!part) return;
   renderAccPanel(part);
   const isCompactConv = accPanel.classList.contains('acc-compact-conv');
   const fallbackW = isCompactConv ? 476 : 364;
   const fallbackH = isCompactConv ? 430 : 400;
-  accPanel.classList.remove('hidden');
   accPanel.classList.add('ctx-pos');
+  accPanel.classList.remove('hidden');
   const accEntry = popups.windows.get('acc');
   if (accEntry) accEntry.customMoved = false;
   if (clientX !== null && clientY !== null) {
@@ -10631,6 +10653,9 @@ function openAccPanelAt(part, clientX = null, clientY = null) {
     popups.placeCentered(accPanel, { fallbackW, fallbackH });
   }
   popups.bringToFront('acc');
+  if (typeof scene3d !== 'undefined' && scene3d) {
+    scene3d.requestRender?.();
+  }
 }
 
 const OP_ACCESSORY_SPAWN_PRESETS = [
@@ -11766,7 +11791,7 @@ function renderAccPanel(part) {
 }
 
 document.getElementById('btnCloseAcc').addEventListener('click', () => {
-  accPanel.classList.add('hidden');
+  hideAccPanel();
 });
 
 document.getElementById('accQuickPresets').addEventListener('click', (e) => {
