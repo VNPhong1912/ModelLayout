@@ -2202,11 +2202,21 @@ export function resolveTrashChuteSpan(part, levels = []) {
   const totalSpanMm = Math.max(1200, topElevMm - baseElevMm);
 
   const intakeOffsetsMm = [];
+  const intakeLevels = [];
   if (topLv && sortedLvs.length > 1) {
     for (let i = 0; i < sortedLvs.length; i++) {
-      const el = Number(sortedLvs[i].elevation) || 0;
+      const lv = sortedLvs[i];
+      const el = Number(lv.elevation) || 0;
       if (el > baseElevMm + 400 && el <= topElevMm + 120) {
-        intakeOffsetsMm.push(el - baseElevMm);
+        const offsetMm = el - baseElevMm;
+        intakeOffsetsMm.push(offsetMm);
+        intakeLevels.push({
+          id: lv.id,
+          name: lv.name || `T${i + 1}`,
+          elevation: el,
+          offsetMm,
+          isTop: lv.id === topLv.id
+        });
       }
     }
   }
@@ -2220,6 +2230,7 @@ export function resolveTrashChuteSpan(part, levels = []) {
     topElevMm,
     totalSpanMm,
     intakeOffsetsMm,
+    intakeLevels,
     floorCount: Math.max(1, intakeOffsetsMm.length)
   };
 }

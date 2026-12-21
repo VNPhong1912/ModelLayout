@@ -480,24 +480,30 @@ export class FloorMaterialSystem {
         // Thang máy khoét đúng lòng giếng cabin; Cầu trượt xả rác khoét đúng cổ ống / miệng nạp
         const chuteStyle = isChute ? (p.chuteStyle || 'inclined_tube') : '';
         const isSlopedChute = isChute && (chuteStyle === 'inclined_tube' || chuteStyle === 'open_u_trough');
-        const chuteLocalOffX = isSlopedChute ? -(Number(p.l) || 2800) * 0.28 : 0;
+        const chuteLocalOffX = isChute
+          ? (chuteStyle === 'open_u_trough'
+              ? -(Number(p.l) || 3200) * 0.30
+              : chuteStyle === 'inclined_tube'
+                ? -(Number(p.l) || 2800) * 0.28
+                : 0)
+          : 0;
         const hl = isElev
           ? Math.max(900, p.l * 0.415)
           : isChute
             ? (isSlopedChute
-                ? Math.max(420, Math.min(700, p.l * 0.22))
+                ? Math.max(440, Math.min(720, p.l * 0.34))
                 : chuteStyle === 'dual_sorted'
                   ? Math.max(520, Math.min(820, p.l * 0.44))
                   : chuteStyle === 'spiral_chute'
                     ? Math.max(680, Math.min(920, p.l * 0.46))
-                    : Math.max(360, Math.min(540, p.l * 0.36)))
+                    : Math.max(380, Math.min(560, p.l * 0.38)))
             : p.l * 0.5;
         const hw = isElev
           ? Math.max(1000, p.w * 0.445)
           : isChute
             ? (chuteStyle === 'spiral_chute'
                 ? Math.max(680, Math.min(920, p.w * 0.46))
-                : Math.max(360, Math.min(580, p.w * 0.40)))
+                : Math.max(380, Math.min(600, p.w * 0.42)))
             : p.w * 0.5;
         const rad0 = degToRad(p.rotDeg || 0);
         const cxWorld = p.x + chuteLocalOffX * Math.cos(rad0);

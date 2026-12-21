@@ -694,6 +694,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       ? Math.max(1.8, Math.min(3.8, (Number(part.h) || 3600) * MM_TO_M))
       : Math.max(1.2, span.totalSpanMm * MM_TO_M);
     const intakeYs = isThumb ? [totalH] : span.intakeOffsetsMm.map(mm => mm * MM_TO_M);
+    const omitUpperIntakes = !isThumb && Boolean(opts.omitUpperIntakes);
     const intakeRad = -degToRad(Number(part.intakeDirDeg) || 0);
     const dischargeRad = -degToRad(Number(part.dischargeDirDeg) || 0);
     const hasCatchBin = part.hasCatchBin !== false;
@@ -774,11 +775,13 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const tiltZ = Math.atan2(dx, -dy);
       const tubeD = Math.min(0.58, Math.max(0.42, W * 0.46));
 
-      addBox(0.86, 0.08, 0.86, topX, totalH + 0.04, 0, lib.steelDark, '#475569');
-      addBox(0.76, 0.42, 0.76, topX, totalH + 0.28, 0, lib.galvFrame, '#94a3b8');
-      addBox(0.92, 0.24, 0.92, topX, totalH + 0.58, 0, lib.inox, '#cbd5e1');
-      addBox(0.78, 0.04, 0.78, topX, totalH + 0.70, 0, lib.gasket, '#1f2937');
-      addUpperGuard(g, topX, totalH, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', true);
+      if (!omitUpperIntakes) {
+        addBox(0.86, 0.08, 0.86, topX, totalH + 0.04, 0, lib.steelDark, '#475569');
+        addBox(0.76, 0.42, 0.76, topX, totalH + 0.28, 0, lib.galvFrame, '#94a3b8');
+        addBox(0.92, 0.24, 0.92, topX, totalH + 0.58, 0, lib.inox, '#cbd5e1');
+        addBox(0.78, 0.04, 0.78, topX, totalH + 0.70, 0, lib.gasket, '#1f2937');
+        addUpperGuard(g, topX, totalH, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', true);
+      }
 
       const tubeGrp = new THREE.Group();
       tubeGrp.position.set(midX, midY, 0);
@@ -804,27 +807,31 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
     } else if (style === 'vertical_duct') {
       const ductW = Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
       const shaftBotY = hasCatchBin ? 1.12 : 0.62;
-      const shaftTopY = totalH + 1.18;
+      const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.18);
       const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
 
       addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, 0, lib.inox, '#d9e1e8');
-      addBox(ductW + 0.06, 0.07, ductW + 0.06, 0, shaftTopY + 0.03, 0, lib.aluSilver, '#94a3b8');
+      if (!omitUpperIntakes) {
+        addBox(ductW + 0.06, 0.07, ductW + 0.06, 0, shaftTopY + 0.03, 0, lib.aluSilver, '#94a3b8');
+      }
       const flangeSteps = Math.max(2, Math.floor(shaftH / 1.2));
       for (let fi = 0; fi <= flangeSteps; fi++) {
         const fy = shaftBotY + (fi / flangeSteps) * shaftH;
         addBox(ductW + 0.085, 0.048, ductW + 0.085, 0, fy, 0, lib.galvFrame, '#94a3b8');
       }
 
-      for (const iy of intakeYs) {
-        const inGrp = new THREE.Group();
-        inGrp.position.set(0, iy, 0);
-        inGrp.rotation.y = intakeRad;
-        addBox(ductW + 0.14, 0.07, ductW + 0.14, 0, 0.035, 0, lib.steelDark, '#475569', inGrp);
-        const doorH = 0.56;
-        addBoxRot(0.32, doorH, ductW * 0.84, ductW * 0.5 + 0.11, 0.86, 0, lib.aluSilver, '#cbd5e1', inGrp, 0, 0, -0.34);
-        addBoxRot(0.05, doorH * 0.72, ductW * 0.66, ductW * 0.5 + 0.27, 0.90, 0, lib.inox, '#e2e8f0', inGrp, 0, 0, -0.34);
-        addBox(0.04, 0.035, 0.24, ductW * 0.5 + 0.34, 1.06, 0, lib.aluDark, '#334155', inGrp);
-        g.add(inGrp);
+      if (!omitUpperIntakes) {
+        for (const iy of intakeYs) {
+          const inGrp = new THREE.Group();
+          inGrp.position.set(0, iy, 0);
+          inGrp.rotation.y = intakeRad;
+          addBox(ductW + 0.14, 0.07, ductW + 0.14, 0, 0.035, 0, lib.steelDark, '#475569', inGrp);
+          const doorH = 0.56;
+          addBoxRot(0.32, doorH, ductW * 0.84, ductW * 0.5 + 0.11, 0.86, 0, lib.aluSilver, '#cbd5e1', inGrp, 0, 0, -0.34);
+          addBoxRot(0.05, doorH * 0.72, ductW * 0.66, ductW * 0.5 + 0.27, 0.90, 0, lib.inox, '#e2e8f0', inGrp, 0, 0, -0.34);
+          addBox(0.04, 0.035, 0.24, ductW * 0.5 + 0.34, 1.06, 0, lib.aluDark, '#334155', inGrp);
+          g.add(inGrp);
+        }
       }
 
       const outGrp = new THREE.Group();
@@ -849,7 +856,9 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const troughW = Math.min(0.86, Math.max(0.56, W * 0.58));
       const sideH = 0.26;
 
-      addUpperGuard(g, topX - 0.16, totalH, 0, 0.96, Math.min(W, troughW + 0.36), lib.yellow, '#eab308', true);
+      if (!omitUpperIntakes) {
+        addUpperGuard(g, topX - 0.16, totalH, 0, 0.96, Math.min(W, troughW + 0.36), lib.yellow, '#eab308', true);
+      }
 
       const uGrp = new THREE.Group();
       uGrp.position.set(midX, midY, 0);
@@ -888,7 +897,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const arcLen = Math.hypot(midR * dTheta, dY) * 1.18;
       const slopeAng = Math.atan2(dY, midR * dTheta);
 
-      addCyl(coreR * 2, totalH + 1.02, 0, (totalH + 1.02) * 0.5, 0, lib.galvFrame, '#94a3b8');
+      const corePoleH = omitUpperIntakes ? totalH : (totalH + 1.02);
+      addCyl(coreR * 2, corePoleH, 0, corePoleH * 0.5, 0, lib.galvFrame, '#94a3b8');
       addCyl(coreR * 3.6, 0.045, 0, 0.022, 0, lib.steelDark, '#334155');
 
       for (let i = 0; i <= steps; i++) {
@@ -902,10 +912,12 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         g.add(seg);
       }
 
-      const topGuardGrp = new THREE.Group();
-      topGuardGrp.rotation.y = intakeRad;
-      addUpperGuard(topGuardGrp, 0, totalH, 0, outerR * 1.95, outerR * 1.95, lib.galvFrame, '#94a3b8', true);
-      g.add(topGuardGrp);
+      if (!omitUpperIntakes) {
+        const topGuardGrp = new THREE.Group();
+        topGuardGrp.rotation.y = intakeRad;
+        addUpperGuard(topGuardGrp, 0, totalH, 0, outerR * 1.95, outerR * 1.95, lib.galvFrame, '#94a3b8', true);
+        g.add(topGuardGrp);
+      }
 
       if (hasCatchBin) {
         const binGrp = new THREE.Group();
@@ -933,24 +945,26 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       addCyl(0.026, spanH + 0.35, -topD * 0.54, segBotY + spanH * 0.5 + 0.15, 0, lib.steelDark, '#334155');
       addCyl(0.026, spanH + 0.35, topD * 0.54, segBotY + spanH * 0.5 + 0.15, 0, lib.steelDark, '#334155');
 
-      for (const iy of intakeYs) {
-        const hopGrp = new THREE.Group();
-        hopGrp.position.set(0, iy, 0);
-        hopGrp.rotation.y = intakeRad;
-        const fw = Math.min(1.06, Math.max(0.86, L * 0.78));
-        for (const sx of [-1, 1]) {
-          for (const sz of [-1, 1]) {
-            addBox(0.055, 0.72, 0.055, sx * fw * 0.44, 0.36, sz * fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+      if (!omitUpperIntakes) {
+        for (const iy of intakeYs) {
+          const hopGrp = new THREE.Group();
+          hopGrp.position.set(0, iy, 0);
+          hopGrp.rotation.y = intakeRad;
+          const fw = Math.min(1.06, Math.max(0.86, L * 0.78));
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              addBox(0.055, 0.72, 0.055, sx * fw * 0.44, 0.36, sz * fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+            }
           }
+          addBox(fw, 0.055, 0.055, 0, 0.72, -fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+          addBox(fw, 0.055, 0.055, 0, 0.72, fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+          addBox(0.055, 0.055, fw, -fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+          addBox(0.055, 0.055, fw, fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+          addBox(0.76, 0.36, 0.76, 0, 0.62, 0, lib.hdpeYellow, '#eab308', hopGrp);
+          addBox(0.96, 0.24, 0.96, 0, 0.88, 0, lib.hdpeYellow, '#eab308', hopGrp);
+          addBox(0.82, 0.04, 0.82, 0, 1.00, 0, lib.gasket, '#1f2937', hopGrp);
+          g.add(hopGrp);
         }
-        addBox(fw, 0.055, 0.055, 0, 0.72, -fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
-        addBox(fw, 0.055, 0.055, 0, 0.72, fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
-        addBox(0.055, 0.055, fw, -fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
-        addBox(0.055, 0.055, fw, fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
-        addBox(0.76, 0.36, 0.76, 0, 0.62, 0, lib.hdpeYellow, '#eab308', hopGrp);
-        addBox(0.96, 0.24, 0.96, 0, 0.88, 0, lib.hdpeYellow, '#eab308', hopGrp);
-        addBox(0.82, 0.04, 0.82, 0, 1.00, 0, lib.gasket, '#1f2937', hopGrp);
-        g.add(hopGrp);
       }
 
       if (hasCatchBin) {
@@ -963,7 +977,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const sepX = Math.min(0.46, Math.max(0.32, L * 0.24));
       const ductW = Math.min(0.48, Math.max(0.36, sepX * 1.15));
       const shaftBotY = hasCatchBin ? 0.92 : 0.38;
-      const shaftTopY = totalH + 1.12;
+      const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.12);
       const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
 
       const pairSpecs = [
@@ -973,17 +987,21 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
 
       for (const sp of pairSpecs) {
         addBox(ductW, shaftH, ductW, sp.ox, shaftBotY + shaftH * 0.5, 0, sp.bodyMat, sp.bodyHex);
-        addBox(ductW + 0.06, 0.055, ductW + 0.06, sp.ox, shaftTopY + 0.02, 0, lib.aluSilver, '#94a3b8');
+        if (!omitUpperIntakes) {
+          addBox(ductW + 0.06, 0.055, ductW + 0.06, sp.ox, shaftTopY + 0.02, 0, lib.aluSilver, '#94a3b8');
+        }
         addBox(ductW * 0.78, 0.22, ductW * 0.78, sp.ox, shaftBotY - 0.10, 0, lib.aluSilver, '#cbd5e1');
-        for (const iy of intakeYs) {
-          const inGrp = new THREE.Group();
-          inGrp.position.set(sp.ox, iy, 0);
-          inGrp.rotation.y = intakeRad;
-          addBox(ductW + 0.10, 0.06, ductW + 0.10, 0, 0.03, 0, lib.steelDark, '#475569', inGrp);
-          addBox(ductW * 0.94, 0.92, ductW + 0.18, 0, 0.52, 0.07, sp.bodyMat, sp.bodyHex, inGrp);
-          addBoxRot(ductW * 0.74, 0.44, 0.045, 0, 0.78, ductW * 0.5 + 0.16, sp.accentMat, sp.accentHex, inGrp, -0.32, 0, 0);
-          addBox(0.18, 0.032, 0.045, 0, 0.92, ductW * 0.5 + 0.24, lib.aluDark, '#334155', inGrp);
-          g.add(inGrp);
+        if (!omitUpperIntakes) {
+          for (const iy of intakeYs) {
+            const inGrp = new THREE.Group();
+            inGrp.position.set(sp.ox, iy, 0);
+            inGrp.rotation.y = intakeRad;
+            addBox(ductW + 0.10, 0.06, ductW + 0.10, 0, 0.03, 0, lib.steelDark, '#475569', inGrp);
+            addBox(ductW * 0.94, 0.92, ductW + 0.18, 0, 0.52, 0.07, sp.bodyMat, sp.bodyHex, inGrp);
+            addBoxRot(ductW * 0.74, 0.44, 0.045, 0, 0.78, ductW * 0.5 + 0.16, sp.accentMat, sp.accentHex, inGrp, -0.32, 0, 0);
+            addBox(0.18, 0.032, 0.045, 0, 0.92, ductW * 0.5 + 0.24, lib.aluDark, '#334155', inGrp);
+            g.add(inGrp);
+          }
         }
         if (hasCatchBin) {
           const binGrp = new THREE.Group();
@@ -1000,7 +1018,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const shaftZ = 0.22;
       const wallPlaneZ = -0.26;
       const shaftBotY = hasCatchBin ? 1.08 : 0.48;
-      const shaftTopY = totalH + 1.32;
+      const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.32);
       const shaftH = Math.max(0.9, shaftTopY - shaftBotY);
 
       addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, shaftZ, lib.galvFrame, '#94a3b8');
@@ -1013,21 +1031,23 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         addBox(0.06, 0.075, brLen + 0.08, ductW * 0.42, by, wallPlaneZ + brLen * 0.5, lib.steelDark, '#334155');
         addBox(ductW + 0.22, 0.16, 0.036, 0, by, wallPlaneZ, lib.steelDark, '#334155');
       }
-      addBoxRot(ductW + 0.24, 0.055, ductW + 0.28, 0, shaftTopY + 0.16, shaftZ, lib.steelDark, '#334155', g, 0.18, 0, 0);
-      addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
-      addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
-      addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
-      addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+      if (!omitUpperIntakes) {
+        addBoxRot(ductW + 0.24, 0.055, ductW + 0.28, 0, shaftTopY + 0.16, shaftZ, lib.steelDark, '#334155', g, 0.18, 0, 0);
+        addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+        addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+        addCyl(0.04, 0.18, -ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+        addCyl(0.04, 0.18, ductW * 0.36, shaftTopY + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
 
-      for (const iy of intakeYs) {
-        const inGrp = new THREE.Group();
-        inGrp.position.set(0, iy, shaftZ);
-        inGrp.rotation.y = intakeRad;
-        addBoxRot(ductW * 0.86, 0.46, 0.58, 0, 0.86, -ductW * 0.5 - 0.20, lib.inox, '#cbd5e1', inGrp, 0.26, 0, 0);
-        addBox(ductW * 0.96, 0.60, 0.06, 0, 0.94, -ductW * 0.5 - 0.46, lib.yellow, '#eab308', inGrp);
-        addBox(ductW * 0.78, 0.44, 0.05, 0, 0.94, -ductW * 0.5 - 0.50, lib.aluSilver, '#e2e8f0', inGrp);
-        addBox(0.22, 0.032, 0.045, 0, 1.06, -ductW * 0.5 - 0.55, lib.aluDark, '#334155', inGrp);
-        g.add(inGrp);
+        for (const iy of intakeYs) {
+          const inGrp = new THREE.Group();
+          inGrp.position.set(0, iy, shaftZ);
+          inGrp.rotation.y = intakeRad;
+          addBoxRot(ductW * 0.86, 0.46, 0.58, 0, 0.86, -ductW * 0.5 - 0.20, lib.inox, '#cbd5e1', inGrp, 0.26, 0, 0);
+          addBox(ductW * 0.96, 0.60, 0.06, 0, 0.94, -ductW * 0.5 - 0.46, lib.yellow, '#eab308', inGrp);
+          addBox(ductW * 0.78, 0.44, 0.05, 0, 0.94, -ductW * 0.5 - 0.50, lib.aluSilver, '#e2e8f0', inGrp);
+          addBox(0.22, 0.032, 0.045, 0, 1.06, -ductW * 0.5 - 0.55, lib.aluDark, '#334155', inGrp);
+          g.add(inGrp);
+        }
       }
 
       const outGrp = new THREE.Group();
@@ -1042,6 +1062,205 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
     }
 
     return g;
+  }
+
+  return g;
+}
+
+/**
+ * Dựng cụm miệng nạp rác / lan can tầng trên (local Y = 0 tại mặt sàn tầng đích)
+ * cho Cầu trượt / Ống xả rác đa tầng (C1–C7) để hiển thị rõ nét & tương tác trực tiếp ngay tại Tầng 2/3/4
+ * ngay cả khi tầng dưới bị ẩn, làm mờ X-Ray hoặc tách lớp trong Floor Picker.
+ */
+export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
+  const pool = _getArchPool(THREE);
+  const tex = getStudioPbrTextures(THREE);
+  const state = opts.state || 'full';
+  const canPick = Boolean(opts.canPick);
+  const pickList = opts.pickables || null;
+  const customGetMat = typeof opts.getMat === 'function' ? opts.getMat : null;
+  const partId = part?.id || '__chute_portal__';
+  const isTop = opts.isTop !== false;
+  const lib = _buildArchMaterials(THREE, pool, tex, false);
+
+  const g = new THREE.Group();
+  const resolveMat = (matObj, fallbackHex) => {
+    if (customGetMat && state !== 'full') {
+      return customGetMat(fallbackHex || '#94a3b8', state, Boolean(opts.isSel), matObj?.transparent ? (matObj.opacity ?? 0.45) : 1);
+    }
+    if (opts.isSel && customGetMat && !matObj?.transparent) {
+      return customGetMat(fallbackHex || '#38bdf8', 'full', true, 1);
+    }
+    return matObj;
+  };
+  const addBox = (sx, sy, sz, px, py, pz, matObj, fallbackHex, target = g, rotZ = 0, cast = true) => {
+    const m = new THREE.Mesh(pool.unitBox, resolveMat(matObj, fallbackHex));
+    m.scale.set(Math.max(0.004, sx), Math.max(0.004, sy), Math.max(0.004, sz));
+    m.position.set(px, py, pz);
+    if (rotZ) m.rotation.z = rotZ;
+    m.castShadow = cast && state === 'full';
+    m.receiveShadow = state === 'full';
+    m.userData.partId = partId;
+    if (canPick && pickList) pickList.push(m);
+    target.add(m);
+    return m;
+  };
+  const addBoxRot = (sx, sy, sz, px, py, pz, matObj, fallbackHex, target = g, rx = 0, ry = 0, rz = 0, cast = true) => {
+    const m = addBox(sx, sy, sz, px, py, pz, matObj, fallbackHex, target, rz, cast);
+    if (rx) m.rotation.x = rx;
+    if (ry) m.rotation.y = ry;
+    return m;
+  };
+  const addCyl = (diam, len, px, py, pz, matObj, fallbackHex, target = g, rotZ = 0, cast = true) => {
+    const m = new THREE.Mesh(pool.unitCyl, resolveMat(matObj, fallbackHex));
+    m.scale.set(Math.max(0.004, diam), Math.max(0.004, len), Math.max(0.004, diam));
+    m.position.set(px, py, pz);
+    if (rotZ) m.rotation.z = rotZ;
+    m.castShadow = cast && state === 'full';
+    m.receiveShadow = state === 'full';
+    m.userData.partId = partId;
+    if (canPick && pickList) pickList.push(m);
+    target.add(m);
+    return m;
+  };
+  const addUpperGuard = (parent, cx, cz, gx, gz, railMat, railHex, openPlusX = true) => {
+    const rh = 0.96;
+    const postT = 0.036;
+    const halfX = gx * 0.5;
+    const halfZ = gz * 0.5;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addCyl(postT, rh, cx + sx * halfX, rh * 0.5, cz + sz * halfZ, railMat, railHex, parent);
+      }
+    }
+    for (const barY of [rh, rh * 0.52]) {
+      addBox(gx, 0.034, 0.034, cx, barY, cz - halfZ, railMat, railHex, parent);
+      addBox(gx, 0.034, 0.034, cx, barY, cz + halfZ, railMat, railHex, parent);
+      addBox(0.034, 0.034, gz, cx - halfX, barY, cz, railMat, railHex, parent);
+      if (!openPlusX) {
+        addBox(0.034, 0.034, gz, cx + halfX, barY, cz, railMat, railHex, parent);
+      }
+    }
+  };
+
+  const style = part?.chuteStyle || 'inclined_tube';
+  const L = Math.max(0.7, (Number(part?.l) || 1400) * MM_TO_M);
+  const W = Math.max(0.7, (Number(part?.w) || 1200) * MM_TO_M);
+  const intakeRad = -degToRad(Number(part?.intakeDirDeg) || 0);
+
+  if (style === 'inclined_tube') {
+    const topX = -L * 0.28;
+    addBox(0.86, 0.08, 0.86, topX, 0.04, 0, lib.steelDark, '#475569');
+    if (isTop) {
+      addBox(0.76, 0.42, 0.76, topX, 0.28, 0, lib.galvFrame, '#94a3b8');
+      addBox(0.92, 0.24, 0.92, topX, 0.58, 0, lib.inox, '#cbd5e1');
+      addBox(0.78, 0.04, 0.78, topX, 0.70, 0, lib.gasket, '#1f2937');
+    }
+    addUpperGuard(g, topX, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', isTop);
+  } else if (style === 'vertical_duct') {
+    const ductW = Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
+    const stubH = isTop ? 1.18 : 1.08;
+    addBox(ductW, stubH, ductW, 0, stubH * 0.5, 0, lib.inox, '#d9e1e8');
+    if (isTop) {
+      addBox(ductW + 0.06, 0.07, ductW + 0.06, 0, stubH + 0.03, 0, lib.aluSilver, '#94a3b8');
+    }
+    const inGrp = new THREE.Group();
+    inGrp.rotation.y = intakeRad;
+    addBox(ductW + 0.14, 0.07, ductW + 0.14, 0, 0.035, 0, lib.steelDark, '#475569', inGrp);
+    const doorH = 0.56;
+    addBoxRot(0.32, doorH, ductW * 0.84, ductW * 0.5 + 0.11, 0.86, 0, lib.aluSilver, '#cbd5e1', inGrp, 0, 0, -0.34);
+    addBoxRot(0.05, doorH * 0.72, ductW * 0.66, ductW * 0.5 + 0.27, 0.90, 0, lib.inox, '#e2e8f0', inGrp, 0, 0, -0.34);
+    addBox(0.04, 0.035, 0.24, ductW * 0.5 + 0.34, 1.06, 0, lib.aluDark, '#334155', inGrp);
+    g.add(inGrp);
+  } else if (style === 'open_u_trough') {
+    const topX = -L * 0.30;
+    const troughW = Math.min(0.86, Math.max(0.56, W * 0.58));
+    addBox(0.46, 0.055, troughW + 0.12, topX, 0.028, 0, lib.steelDark, '#475569');
+    if (isTop) {
+      addBox(0.34, 0.24, 0.042, topX, 0.15, -troughW * 0.5 + 0.021, lib.aluSilver, '#cbd5e1');
+      addBox(0.34, 0.24, 0.042, topX, 0.15, troughW * 0.5 - 0.021, lib.aluSilver, '#cbd5e1');
+    }
+    addUpperGuard(g, topX - 0.16, 0, 0.96, Math.min(W, troughW + 0.36), lib.yellow, '#eab308', isTop);
+  } else if (style === 'spiral_chute') {
+    const outerR = Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
+    const coreR = 0.12;
+    if (isTop) {
+      addCyl(coreR * 2, 1.02, 0, 0.51, 0, lib.galvFrame, '#94a3b8');
+      addCyl(coreR * 2.4, 0.06, 0, 1.02, 0, lib.steelDark, '#334155');
+    }
+    const topGuardGrp = new THREE.Group();
+    topGuardGrp.rotation.y = intakeRad;
+    addBox(outerR * 1.98, 0.045, 0.08, 0, 0.022, -outerR * 0.97, lib.steelDark, '#475569', topGuardGrp);
+    addBox(outerR * 1.98, 0.045, 0.08, 0, 0.022, outerR * 0.97, lib.steelDark, '#475569', topGuardGrp);
+    addBox(0.08, 0.045, outerR * 1.98, -outerR * 0.97, 0.022, 0, lib.steelDark, '#475569', topGuardGrp);
+    addUpperGuard(topGuardGrp, 0, 0, outerR * 1.95, outerR * 1.95, lib.galvFrame, '#94a3b8', isTop);
+    g.add(topGuardGrp);
+  } else if (style === 'modular_hdpe') {
+    const hopGrp = new THREE.Group();
+    hopGrp.rotation.y = intakeRad;
+    const fw = Math.min(1.06, Math.max(0.86, L * 0.78));
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addBox(0.055, 0.72, 0.055, sx * fw * 0.44, 0.36, sz * fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+      }
+    }
+    addBox(fw, 0.055, 0.055, 0, 0.72, -fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+    addBox(fw, 0.055, 0.055, 0, 0.72, fw * 0.44, lib.galvFrame, '#64748b', hopGrp);
+    addBox(0.055, 0.055, fw, -fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+    addBox(0.055, 0.055, fw, fw * 0.44, 0.72, 0, lib.galvFrame, '#64748b', hopGrp);
+    addBox(0.76, 0.36, 0.76, 0, 0.62, 0, lib.hdpeYellow, '#eab308', hopGrp);
+    addBox(0.96, 0.24, 0.96, 0, 0.88, 0, lib.hdpeYellow, '#eab308', hopGrp);
+    addBox(0.82, 0.04, 0.82, 0, 1.00, 0, lib.gasket, '#1f2937', hopGrp);
+    g.add(hopGrp);
+  } else if (style === 'dual_sorted') {
+    const sepX = Math.min(0.46, Math.max(0.32, L * 0.24));
+    const ductW = Math.min(0.48, Math.max(0.36, sepX * 1.15));
+    const stubH = isTop ? 1.12 : 1.04;
+    const pairSpecs = [
+      { ox: -sepX, accentMat: lib.binGreen, accentHex: '#2f8548', bodyMat: lib.whiteCoat, bodyHex: '#f1f5f9' },
+      { ox: sepX, accentMat: lib.binAmber, accentHex: '#c2863a', bodyMat: lib.panelGray, bodyHex: '#cbd5e1' }
+    ];
+    for (const sp of pairSpecs) {
+      addBox(ductW, stubH, ductW, sp.ox, stubH * 0.5, 0, sp.bodyMat, sp.bodyHex);
+      if (isTop) {
+        addBox(ductW + 0.06, 0.055, ductW + 0.06, sp.ox, stubH + 0.02, 0, lib.aluSilver, '#94a3b8');
+      }
+      const inGrp = new THREE.Group();
+      inGrp.position.set(sp.ox, 0, 0);
+      inGrp.rotation.y = intakeRad;
+      addBox(ductW + 0.10, 0.06, ductW + 0.10, 0, 0.03, 0, lib.steelDark, '#475569', inGrp);
+      addBox(ductW * 0.94, 0.92, ductW + 0.18, 0, 0.52, 0.07, sp.bodyMat, sp.bodyHex, inGrp);
+      addBoxRot(ductW * 0.74, 0.44, 0.045, 0, 0.78, ductW * 0.5 + 0.16, sp.accentMat, sp.accentHex, inGrp, -0.32, 0, 0);
+      addBox(0.18, 0.032, 0.045, 0, 0.92, ductW * 0.5 + 0.24, lib.aluDark, '#334155', inGrp);
+      g.add(inGrp);
+    }
+  } else {
+    // C7: Ống xả rác áp mặt ngoài tường (exterior_wall)
+    const ductW = Math.min(0.62, Math.max(0.46, Math.min(L, W) * 0.48));
+    const shaftZ = 0.22;
+    const wallPlaneZ = -0.26;
+    const stubH = isTop ? 1.32 : 1.20;
+    addBox(ductW, stubH, ductW, 0, stubH * 0.5, shaftZ, lib.galvFrame, '#94a3b8');
+    const brLen = Math.max(0.18, shaftZ - ductW * 0.5 - wallPlaneZ);
+    addBox(ductW + 0.08, 0.055, ductW + 0.08, 0, 0.58, shaftZ, lib.steelDark, '#3b4654');
+    addBox(0.06, 0.075, brLen + 0.08, -ductW * 0.42, 0.58, wallPlaneZ + brLen * 0.5, lib.steelDark, '#334155');
+    addBox(0.06, 0.075, brLen + 0.08, ductW * 0.42, 0.58, wallPlaneZ + brLen * 0.5, lib.steelDark, '#334155');
+    addBox(ductW + 0.22, 0.16, 0.036, 0, 0.58, wallPlaneZ, lib.steelDark, '#334155');
+    if (isTop) {
+      addBoxRot(ductW + 0.24, 0.055, ductW + 0.28, 0, stubH + 0.16, shaftZ, lib.steelDark, '#334155', g, 0.18, 0, 0);
+      addCyl(0.04, 0.18, -ductW * 0.36, stubH + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, ductW * 0.36, stubH + 0.06, shaftZ - ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, -ductW * 0.36, stubH + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+      addCyl(0.04, 0.18, ductW * 0.36, stubH + 0.06, shaftZ + ductW * 0.32, lib.galvFrame, '#94a3b8');
+    }
+    const inGrp = new THREE.Group();
+    inGrp.position.set(0, 0, shaftZ);
+    inGrp.rotation.y = intakeRad;
+    addBoxRot(ductW * 0.86, 0.46, 0.58, 0, 0.86, -ductW * 0.5 - 0.20, lib.inox, '#cbd5e1', inGrp, 0.26, 0, 0);
+    addBox(ductW * 0.96, 0.60, 0.06, 0, 0.94, -ductW * 0.5 - 0.46, lib.yellow, '#eab308', inGrp);
+    addBox(ductW * 0.78, 0.44, 0.05, 0, 0.94, -ductW * 0.5 - 0.50, lib.aluSilver, '#e2e8f0', inGrp);
+    addBox(0.22, 0.032, 0.045, 0, 1.06, -ductW * 0.5 - 0.55, lib.aluDark, '#334155', inGrp);
+    g.add(inGrp);
   }
 
   return g;
@@ -1571,7 +1790,7 @@ export class FactoryScene3D {
       const pElev = this.store.getLevelRealElevationMm
         ? this.store.getLevelRealElevationMm(pLvId)
         : Number(levels.find(l => l.id === pLvId)?.elevation || 0);
-      const allowDirShadow = !cullCoveredFloors || (pElev >= topVisibleElevMm - 200) || isElevatorPart(entry.part);
+      const allowDirShadow = !cullCoveredFloors || (pElev >= topVisibleElevMm - 200) || isElevatorPart(entry.part) || isTrashChutePart(entry.part);
       entry.group.traverse((obj) => {
         if (!obj.isMesh || obj.userData?.isPickProxy || obj.userData?.isContactShadow) return;
         if (obj.userData._canCastShadow === undefined) {
@@ -2952,6 +3171,53 @@ export class FactoryScene3D {
     }
   }
 
+  _buildTrashChuteUpperPortals3D(part, isSel = false) {
+    const THREE = this.THREE;
+    if (!THREE || !part || !isTrashChutePart(part)) return;
+    const levelsArr = this.store?.factory?.levels || [];
+    const span = resolveTrashChuteSpan(part, levelsArr);
+    if (!Array.isArray(span.intakeLevels) || !span.intakeLevels.length) return;
+
+    const hasIsolate = Boolean(this.store.isolateTarget);
+    for (const destLv of span.intakeLevels) {
+      if (!destLv?.id) continue;
+      const destMode = hasIsolate
+        ? (this.store.getSpatialPointDisplayMode
+            ? this.store.getSpatialPointDisplayMode(destLv.id, part.x, part.y)
+            : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(destLv.id) : 'full'))
+        : 'full';
+      if (hasIsolate && (!this.store.isLevelShown(destLv.id) || destMode === 'hidden')) continue;
+      const destInteractive = !this.store.floorPickerOpen &&
+        (this.store.spatialScopeMode === 'workshop' ? true : (this.store.isLevelInteractive ? this.store.isLevelInteractive(destLv.id) : true));
+      const isSelOnDest = destInteractive && this.store.selectedIds.has(part.id);
+      const destElevMm = this.store.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(destLv.id)
+        : (Number(destLv.elevation) || 0);
+
+      const portalGrp = new THREE.Group();
+      portalGrp.position.set(part.x * MM_TO_M, destElevMm * MM_TO_M, part.y * MM_TO_M);
+      portalGrp.rotation.y = -degToRad(part.rotDeg || 0);
+      portalGrp.userData.partId = part.id;
+      portalGrp.userData.isChutePortal = true;
+      portalGrp.userData.portalLevelId = destLv.id;
+
+      const intakeMesh = buildTrashChuteUpperIntakeMesh(THREE, part, {
+        state: destMode,
+        isSel: isSelOnDest || isSel,
+        canPick: destMode === 'full' && (hasIsolate ? destInteractive : true),
+        pickables: this.pickables,
+        getMat: (c, st, sel, op) => this._getMat(c, st, sel, op),
+        isTop: destLv.isTop
+      });
+      portalGrp.add(intakeMesh);
+
+      const destWsId = this.store.resolveWorkshopIdForPoint
+        ? this.store.resolveWorkshopIdForPoint(destLv.id, part.x, part.y)
+        : null;
+      this._getOrCreateWorkshopGroup(destLv.id, destWsId).add(portalGrp);
+    }
+  }
+
   _buildWaypointPinRadiusZone3D(THREE, part, isSel = false) {
     const grp = new THREE.Group();
     grp.name = 'waypoint_pin_radius_zone';
@@ -3257,7 +3523,7 @@ export class FactoryScene3D {
     for (const pid of changedSet) {
       const part = partById.get(pid);
       const oldEntry = this.partGroups.get(pid);
-      if (!part || !oldEntry || !oldEntry.group?.parent || isElevatorPart(part)) {
+      if (!part || !oldEntry || !oldEntry.group?.parent || isElevatorPart(part) || isTrashChutePart(part)) {
         return false;
       }
       targetParts.push({ part, oldEntry });
@@ -3932,8 +4198,13 @@ export class FactoryScene3D {
       const blockingHit = partHits.find(h => {
         if (!this._isObjectChainVisible(h.object)) return false;
         const p = this.store?.getPart?.(h.object?.userData?.partId);
-        if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) return false;
+        if (!p) return false;
         const pLv = this.resolveHitVisualLevelId(h.object, p);
+        const isUpperPortalHit = pLv !== (p.levelId || 'lv-1');
+        const hitInteractive = isUpperPortalHit
+          ? (this.store.isLevelInteractive ? this.store.isLevelInteractive(pLv) : true)
+          : (this.store.isPartInteractive ? this.store.isPartInteractive(p) : true);
+        if (!hitInteractive) return false;
         if (slabOcc && slabOcc.levelId !== pLv && slabOcc.distance + 0.025 < h.distance) return false;
         return true;
       });
@@ -4721,6 +4992,8 @@ export class FactoryScene3D {
       if (hasIsolate && st === 'hidden') {
         if (isElevatorPart(part) && part.id !== '__ghost__') {
           this._buildElevatorUpperPortal3D(part, false);
+        } else if (isTrashChutePart(part) && part.id !== '__ghost__') {
+          this._buildTrashChuteUpperPortals3D(part, false);
         }
         continue;
       }
@@ -4736,6 +5009,8 @@ export class FactoryScene3D {
       this._getOrCreateWorkshopGroup(pLvId, pWsId).add(grp);
       if (isElevatorPart(part) && part.id !== '__ghost__') {
         this._buildElevatorUpperPortal3D(part, isSel);
+      } else if (isTrashChutePart(part) && part.id !== '__ghost__') {
+        this._buildTrashChuteUpperPortals3D(part, isSel);
       }
     }
 
@@ -4771,7 +5046,7 @@ export class FactoryScene3D {
     const aid = String(part.assetId || '');
     if (part.groupId === 7 || part.shape === 'operator' || aid.startsWith('OPR_')) return true;
     if (part.groupId === 2 || part.shape === 'forklift' || part.shape === 'agv' || aid.startsWith('VEH_') || isMultiPurposeOpPart(part)) return true;
-    if (isElevatorPart(part) || isCrowdGroupPart(part) || isWaypointPinPart(part)) return true;
+    if (isElevatorPart(part) || isTrashChutePart(part) || isCrowdGroupPart(part) || isWaypointPinPart(part)) return true;
     if (isContainerCapablePart(part) || isPalletLikePart(part) || aid.startsWith('CNT_')) return true;
     return false;
   }
@@ -4911,7 +5186,8 @@ export class FactoryScene3D {
           node === this.floorPickerGroup ||
           node === this.upperAnchorGroup ||
           node === this.snapAnchorRingGroup ||
-          node.userData?.isElevatorPortal
+          node.userData?.isElevatorPortal ||
+          node.userData?.isChutePortal
         ) {
           return;
         }
@@ -5103,7 +5379,7 @@ export class FactoryScene3D {
       return m;
     };
 
-    const isStructRef = part.lineId === 'line-struct' || part.shape === 'column' || isStairPart(part);
+    const isStructRef = part.lineId === 'line-struct' || part.shape === 'column' || isStairPart(part) || isTrashChutePart(part);
     if (state === 'ghost' && !isStructRef) {
       // Kính mờ X-Ray 20% kiến trúc: khối phác thảo sạch kèm nét viền mảnh giúp căn trục mà không tốn GPU và không nhận click
       addBox(L, H, W, 0, H * 0.5, 0, '#64748b');
@@ -5531,12 +5807,17 @@ export class FactoryScene3D {
       isTrashChutePart(part) ||
       ['column', 'door', 'roller_door', 'window'].includes(part.shape)
     ) {
+      const levelsArr = this.store?.factory?.levels || [];
+      const omitUpperIntakes = isTrashChutePart(part) &&
+        part.id !== '__ghost__' &&
+        resolveTrashChuteSpan(part, levelsArr).intakeLevels.length > 0;
       const archMesh = buildArchitecturalPartMesh(THREE, part, {
         state,
         isSel,
         canPick,
         pickables: this.pickables,
-        levels: this.store?.factory?.levels || [],
+        levels: levelsArr,
+        omitUpperIntakes,
         getMat: (c, st, sel, op) => this._getMat(c, st, sel, op)
       });
       g.add(archMesh);
@@ -5591,8 +5872,13 @@ export class FactoryScene3D {
       const validHit = hits.find(h => {
         if (!this._isObjectChainVisible(h.object)) return false;
         const p = this.store?.getPart?.(h.object?.userData?.partId);
-        if (!p || (this.store.isPartInteractive && !this.store.isPartInteractive(p))) return false;
+        if (!p) return false;
         const hitLvId = this.resolveHitVisualLevelId(h.object, p);
+        const isUpperPortalHit = hitLvId !== (p.levelId || 'lv-1');
+        const hitInteractive = isUpperPortalHit
+          ? (this.store.isLevelInteractive ? this.store.isLevelInteractive(hitLvId) : true)
+          : (this.store.isPartInteractive ? this.store.isPartInteractive(p) : true);
+        if (!hitInteractive) return false;
         if (slabOcc && slabOcc.levelId !== hitLvId && slabOcc.distance + 0.025 < h.distance) return false;
         return true;
       });

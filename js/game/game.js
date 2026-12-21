@@ -86,6 +86,7 @@ import {
   isPartitionPart,
   isOfficeDeskRowPart,
   isTrashChutePart,
+  resolveTrashChuteSpan,
   findArchitecturalMagneticSnap,
   getStairGeometryMetrics,
   pointInSlab2D,
@@ -293,10 +294,15 @@ function partHitAtPointer(clientX, clientY) {
     if (scene3d._isObjectChainVisible && !scene3d._isObjectChainVisible(h.object)) continue;
     const id = h.object?.userData?.partId;
     const p = store.getPart ? store.getPart(id) : store.factory.parts.find(x => x.id === id);
-    if (!p || !store.isPartInteractive(p)) continue;
+    if (!p) continue;
     const visLvId = scene3d.resolveHitVisualLevelId
       ? scene3d.resolveHitVisualLevelId(h.object, p)
       : (p.levelId || 'lv-1');
+    const isUpperPortalHit = visLvId !== (p.levelId || 'lv-1');
+    const hitInteractive = isUpperPortalHit
+      ? (store.isLevelInteractive ? store.isLevelInteractive(visLvId) : true)
+      : store.isPartInteractive(p);
+    if (!hitInteractive) continue;
     if (slabOcc && slabOcc.levelId !== visLvId && slabOcc.distance + 0.025 < h.distance) continue;
     return { part: p, visualLevelId: visLvId, object: h.object, distance: h.distance };
   }
@@ -1856,7 +1862,7 @@ function endMove(commit) {
       part.y = st.candidate.y;
       part.z = st.candidate.z;
       part.rotDeg = st.candidate.rotDeg;
-      const targetMoveLv = isElevatorPart(part)
+      const targetMoveLv = (isElevatorPart(part) || (isTrashChutePart(part) && part.targetLevelId))
         ? (part.levelId || 'lv-1')
         : (st.moveLevelId || part.levelId || store.activeLevelId);
       part.levelId = targetMoveLv;
@@ -3404,8 +3410,16 @@ function updateSelToolbar() {
   }
 
   const lvElev = store.getLevelElevationMm(p.levelId || 'lv-1');
+  const chuteSpan = isTrashChutePart(p) ? resolveTrashChuteSpan(p, store.factory.levels || []) : null;
+  let anchorTopMm = lvElev + (p.z || 0) + (chuteSpan ? chuteSpan.totalSpanMm : p.h);
+  if (chuteSpan && chuteSpan.intakeLevels?.length) {
+    const actIntake = chuteSpan.intakeLevels.find(il => il.id === store.activeLevelId);
+    if (actIntake) {
+      anchorTopMm = store.getLevelElevationMm(actIntake.id) + 1150;
+    }
+  }
   if (!_selProjVec) _selProjVec = new THREE.Vector3();
-  _selProjVec.set(p.x * MM, (lvElev + (p.z || 0) + p.h) * MM + 0.4, p.y * MM);
+  _selProjVec.set(p.x * MM, anchorTopMm * MM + 0.4, p.y * MM);
   _selProjVec.project(scene3d.camera);
   if (_selProjVec.z > 1) { hideSelToolbar(); return; }
 
@@ -4169,8 +4183,9 @@ function updateSelToolbar() {
   }
 
   const zNote = p.z ? ` · +${fmtM(p.z)}m` : '';
+  const dispH = chuteSpan ? chuteSpan.totalSpanMm : p.h;
   document.getElementById('selTitle').innerHTML =
-    `<b>${_escRes(p.name)}</b> · ${fmtM(p.l)}×${fmtM(p.w)}×${fmtM(p.h)} m${zNote}`;
+    `<b>${_escRes(p.name)}</b> · ${fmtM(p.l)}×${fmtM(p.w)}×${fmtM(dispH)} m${zNote}`;
   selToolbar.classList.remove('hidden');
   positionSelToolbarNearAnchor(sx, sy);
 }
@@ -4868,6 +4883,7 @@ function syncLevelContextPill() {
 
 let editingWorkshopId = null;
 let _levelBarCloseTimer = null;
+let _pickerLevelFlagsTouched = false;
 
 function showLevelBarSmooth() {
   const el = document.getElementById('levelBar');
@@ -4914,6 +4930,7 @@ function openFloorStackPicker3D() {
 
   store.floorPickerOpen = true;
   store._explodedLevels = false;
+  _pickerLevelFlagsTouched = false;
   editingLevelId = null;
   editingWorkshopId = null;
   store.emit('visibility');
@@ -4975,21 +4992,48 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
     if (nextViewMode) {
       store.applyLevelViewPreset(nextViewMode);
     } else if (targetLevelId && hasMulti) {
-      // Khi chủ động bấm chọn T1/T2/T3 -> luôn vào đúng tầng đó theo chế độ cutaway sạch (gỡ cờ custom cũ gây kẹt hiện cả 3 tầng!)
-      for (const l of store.factory.levels || []) {
-        if (!l) continue;
-        l.visible = true;
-        l.ghost = false;
+      const chosenLv = store.getLevelById(chosenId);
+      const chosenElev = Number(chosenLv?.elevation || 0);
+      if (_pickerLevelFlagsTouched) {
+        // Giữ nguyên toàn bộ thiết lập Mắt / Mờ do thao tác trong phiên mở menu tầng hiện tại; chỉ đảm bảo tầng đang chọn luôn hiển thị
+        if (chosenLv && chosenLv.visible === false) {
+          chosenLv.visible = true;
+          chosenLv.ghost = false;
+          chosenLv._userHidden = false;
+          chosenLv._userGhost = false;
+        }
+        store.levelViewMode = 'custom';
+      } else {
+        // Vào đúng tầng chọn: ẩn các tầng cao hơn để không che trần, giữ nguyên hiển thị rõ (hoặc trạng thái Mắt/Mờ đã chọn riêng) ở các tầng dưới!
+        for (const l of store.factory.levels || []) {
+          if (!l) continue;
+          const lElev = Number(l.elevation || 0);
+          if (l.id === chosenId) {
+            l.visible = true;
+            l.ghost = false;
+            l._userHidden = false;
+            l._userGhost = false;
+          } else if (lElev > chosenElev + 10) {
+            l.visible = false;
+            l.ghost = false;
+          } else {
+            l.visible = l._userHidden ? false : true;
+            l.ghost = (!l._userHidden && l._userGhost) ? true : false;
+          }
+        }
+        store.levelViewMode = 'custom';
       }
-      store.levelViewMode = 'cutaway';
     } else if (targetLevelId) {
       const chosenLv = store.getLevelById(chosenId);
       if (chosenLv) {
         chosenLv.visible = true;
         chosenLv.ghost = false;
+        chosenLv._userHidden = false;
+        chosenLv._userGhost = false;
       }
     }
   }
+  _pickerLevelFlagsTouched = false;
 
   editingLevelId = null;
   editingWorkshopId = null;
@@ -5021,7 +5065,10 @@ function closeFloorStackPicker3D(targetLevelId = null, nextViewMode = null, targ
     const lv = store.getLevelById(chosenId);
     const dispName = localizeLevelName(lv?.name || 'Tầng 1');
     const lvElev = Number(lv?.elevation || 0);
-    if (lvElev > 10 && store.levelViewMode === 'cutaway') {
+    const hasLowerGhost = lvElev > 10 && (store.factory.levels || []).some(
+      l => l && Number(l.elevation || 0) < lvElev - 10 && store.getUnexplodedLevelDisplayMode(l.id) === 'ghost'
+    );
+    if (hasLowerGhost) {
       toast(t('lv_entered_toast', { name: dispName, elev: fmtM(lvElev) }));
     } else {
       toast(`${dispName} (+${fmtM(lvElev)}m)`);
@@ -5399,6 +5446,7 @@ function renderLevelsBar() {
       ghostBtn.innerHTML = GHOST_XRAY_SVG;
       ghostBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        _pickerLevelFlagsTouched = true;
         store.toggleLevelGhost(lv.id);
         syncGroundPlaneToActiveLevel();
         renderLevelsBar();
@@ -5413,6 +5461,7 @@ function renderLevelsBar() {
       visBtn.innerHTML = dispMode === 'hidden' ? EYE_OFF_SVG : iconSvg('eye', 'ico xs');
       visBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        _pickerLevelFlagsTouched = true;
         store.toggleLevelVisible(lv.id);
         syncGroundPlaneToActiveLevel();
         renderLevelsBar();

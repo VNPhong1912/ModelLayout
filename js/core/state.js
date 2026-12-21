@@ -715,6 +715,8 @@ export class FactoryStore {
       if (!lv) continue;
       lv.visible = true;
       lv.ghost = false;
+      lv._userHidden = false;
+      lv._userGhost = false;
     }
     this.levelViewMode = (this.factory.levels?.length || 1) > 1 ? 'all' : 'cutaway';
     this.undoStack = [];
@@ -836,16 +838,11 @@ export class FactoryStore {
    * để bật/tắt hiển thị hoặc chạm làm mờ từng tầng độc lập mà không làm nhảy trạng thái các tầng còn lại.
    */
   _materializeCustomLevelFlags() {
-    const allShownInPicker = Boolean(this.floorPickerOpen && this.levelViewMode !== 'custom');
     for (const l of this.factory.levels || []) {
-      if (allShownInPicker) {
-        l.visible = l.visible !== false;
-        l.ghost = Boolean(l.ghost);
-      } else {
-        const cur = this.getUnexplodedLevelDisplayMode(l.id);
-        l.visible = cur !== 'hidden';
-        l.ghost = cur === 'ghost';
-      }
+      if (!l) continue;
+      const cur = this.getUnexplodedLevelDisplayMode(l.id);
+      l.visible = cur !== 'hidden';
+      l.ghost = cur === 'ghost';
     }
     this.levelViewMode = 'custom';
   }
@@ -861,9 +858,13 @@ export class FactoryStore {
     if (cur === 'hidden') {
       lv.visible = true;
       lv.ghost = false;
+      lv._userHidden = false;
+      lv._userGhost = false;
     } else {
       lv.visible = false;
       lv.ghost = false;
+      lv._userHidden = true;
+      lv._userGhost = false;
     }
     this.emit('visibility');
     return this.getUnexplodedLevelDisplayMode(lv.id);
@@ -880,9 +881,13 @@ export class FactoryStore {
     if (cur === 'ghost') {
       lv.visible = true;
       lv.ghost = false;
+      lv._userHidden = false;
+      lv._userGhost = false;
     } else {
       lv.visible = true;
       lv.ghost = true;
+      lv._userHidden = false;
+      lv._userGhost = true;
     }
     this.emit('visibility');
     return this.getUnexplodedLevelDisplayMode(lv.id);
@@ -900,15 +905,21 @@ export class FactoryStore {
       if (wasGhost) {
         activeLv.visible = true;
         activeLv.ghost = false;
+        activeLv._userHidden = false;
+        activeLv._userGhost = false;
       } else {
         activeLv.visible = true;
         activeLv.ghost = true;
+        activeLv._userHidden = false;
+        activeLv._userGhost = true;
         const hasOtherClear = levels.some(l => l.id !== activeLv.id && l.visible !== false && !l.ghost);
         if (!hasOtherClear) {
           const lower = this.getLowerSupportingLevel(activeLv.id) || levels.find(l => l.id !== activeLv.id);
           if (lower) {
             lower.visible = true;
             lower.ghost = false;
+            lower._userHidden = false;
+            lower._userGhost = false;
           }
         }
       }
@@ -916,8 +927,11 @@ export class FactoryStore {
       return;
     }
     for (const l of levels) {
+      if (!l) continue;
       l.visible = true;
       l.ghost = false;
+      l._userHidden = false;
+      l._userGhost = false;
     }
     this.levelViewMode = (preset === 'all' || preset === 'solo' || preset === 'cutaway') ? preset : 'cutaway';
     this.emit('visibility');
@@ -2895,6 +2909,16 @@ export class FactoryStore {
       }
       if (!(Number(part.elevDoorSec) > 0)) {
         part.elevDoorSec = Number(part.traits?.elevator?.door_time_s || 1.0);
+      }
+    } else if (isTrashChutePart(part)) {
+      if (!part.targetLevelId && (this.factory.levels?.length || 1) > 1) {
+        const sortedLvs = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+        const baseLv = sortedLvs.find(l => l.id === (part.levelId || sortedLvs[0]?.id)) || sortedLvs[0];
+        const baseElev = (Number(baseLv?.elevation) || 0) + (Number(part.z) || 0);
+        const nextUpper = sortedLvs.find(l => (Number(l.elevation) || 0) > baseElev + 400);
+        if (nextUpper) {
+          part.targetLevelId = nextUpper.id;
+        }
       }
     } else if (isVehicleCapablePart(part) && !String(part.flowLabel || '').trim()) {
       part.flowLabel = this.nextSequentialFlowLabel('V');
