@@ -91,7 +91,10 @@ import {
   interpolateChutePathZ,
   buildDefaultChutePathMm,
   analyzeChutePath,
+  evaluateChuteJamRisk,
   projectPointOntoWallSegmentMm,
+  findWallOsnapPointMm,
+  cleanAndMergeWallPathMm,
   findArchitecturalMagneticSnap,
   getStairGeometryMetrics,
   pointInSlab2D,
@@ -494,6 +497,180 @@ function snapPathEndpointToExisting(pt, kind, excludeId = null, tolMm = 260) {
 // Kho cục bộ lớp phủ Nền Bản Vẽ 2D theo từng tầng (tách biệt hoàn toàn khỏi store.factory & Undo)
 const blueprintUnderlays = new Map();
 const _underlayRawDxfCache = new Map();
+// Kho cục bộ các Đường gióng căn khoảng cách (phím L — tách biệt khỏi mô phỏng & vật cản)
+const cadGuideLines = [];
+
+function findGuideLineSnapMm(xMm, yMm, levelId, tolMm = 320) {
+  let best = null;
+  let bestD = tolMm;
+  const lv = levelId || store.activeLevelId || 'lv-1';
+  for (let i = 0; i < cadGuideLines.length; i++) {
+    const ln = cadGuideLines[i];
+    if (!ln || (ln.levelId || 'lv-1') !== lv) continue;
+    const cands = [
+      { x: ln.ax, y: ln.ay },
+      { x: ln.bx, y: ln.by },
+      { x: Math.round((ln.ax + ln.bx) * 0.5), y: Math.round((ln.ay + ln.by) * 0.5) }
+    ];
+    for (const c of cands) {
+      const d = Math.hypot(c.x - xMm, c.y - yMm);
+      if (d <= bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+  }
+  return best;
+}
+
+function syncGuideLinesTo3D() {
+  if (!scene3d || typeof scene3d.setGuideLinesOverlay !== 'function') return;
+  const lvId = store.activeLevelId || 'lv-1';
+  const lvElev = store.getLevelElevationMm ? store.getLevelElevationMm(lvId) : 0;
+  const activeLines = cadGuideLines.filter(ln => ln && (ln.levelId || 'lv-1') === lvId);
+  scene3d.setGuideLinesOverlay(activeLines, lvElev);
+}
+
+function getLowerFloorWallPathsForLevel(levelId = null) {
+  const lvId = levelId || store.activeLevelId || 'lv-1';
+  const activeElev = store.getLevelRealElevationMm
+    ? store.getLevelRealElevationMm(lvId)
+    : (store.getLevelElevationMm ? store.getLevelElevationMm(lvId) : 0);
+  return (store.factory.paths || []).filter((p) => {
+    if (!p || p.kind !== 'wall' || (p.levelId || 'lv-1') === lvId) return false;
+    const pElev = store.getLevelRealElevationMm
+      ? store.getLevelRealElevationMm(p.levelId || 'lv-1')
+      : (store.getLevelElevationMm ? store.getLevelElevationMm(p.levelId || 'lv-1') : 0);
+    return pElev < activeElev - 50;
+  });
+}
+
+function resolveWallSnapAt(gp, lastPt = null, altKey = false, excludePathId = null, draftPts = []) {
+  if (!gp) {
+    scene3d.setActiveSnapAnchorHighlight?.(null);
+    return { x: 0, y: 0, snapped: false, kind: 'grid', fromLower: false, closedLoop: false, otrackGuides: [] };
+  }
+  const lvId = store.activeLevelId || 'lv-1';
+  const visElev = store.getLevelElevationMm(lvId);
+  const activeWalls = (store.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lvId);
+  const lowerWalls = getLowerFloorWallPathsForLevel(lvId);
+  const activeElev = store.getLevelRealElevationMm ? store.getLevelRealElevationMm(lvId) : visElev;
+  const slabRects = [];
+  for (const sl of store.factory.slabs || []) {
+    if (!sl) continue;
+    const sLv = sl.levelId || 'lv-1';
+    if (sLv === lvId) {
+      slabRects.push({ x: sl.x, y: sl.y, w: sl.w, d: sl.d, fromLower: false });
+    } else {
+      const sElev = store.getLevelRealElevationMm ? store.getLevelRealElevationMm(sLv) : store.getLevelElevationMm(sLv);
+      if (sElev < activeElev - 50) {
+        slabRects.push({ x: sl.x, y: sl.y, w: sl.w, d: sl.d, fromLower: true });
+      }
+    }
+  }
+  const activeGuides = cadGuideLines.filter(ln => ln && (ln.levelId || 'lv-1') === lvId);
+  const underlaySnap = (!altKey && blueprintUnderlays.size > 0)
+    ? findUnderlaySnapPointMm(blueprintUnderlays, lvId, gp.x, gp.y, 300)
+    : null;
+
+  const res = findWallOsnapPointMm(gp, {
+    lastPt,
+    draftPts,
+    wallPaths: activeWalls,
+    lowerWallPaths: lowerWalls,
+    slabRects,
+    guideLines: activeGuides,
+    underlaySnap,
+    excludePathId,
+    gridStep: 250,
+    altFree: Boolean(altKey)
+  });
+
+  if (res.snapped) {
+    scene3d.setActiveSnapAnchorHighlight?.({ x: res.x, z: res.y, fromLower: res.fromLower }, visElev, res.kind);
+  } else {
+    scene3d.setActiveSnapAnchorHighlight?.(null);
+  }
+  return res;
+}
+
+function formatWallOsnapBadge(res) {
+  if (!res || !res.snapped) return '';
+  if (res.closedLoop) return `□ ${t('osnap_close_loop')}`;
+  if (res.fromLower && res.kind === 'corner') return `□ ${t('snap_lower_wall_anchor')}`;
+  if (res.kind === 'corner') return `□ ${t('osnap_corner')}`;
+  if (res.kind === 'intersection') return `× ${t('osnap_intersection')}`;
+  if (res.kind === 'midpoint') return `△ ${t('osnap_midpoint')}`;
+  if (res.kind === 'perp') return `⊥ ${t('osnap_perp')}`;
+  if (res.kind === 'edge') return `⊥ ${t('osnap_edge')}`;
+  if (res.kind === 'otrack') return `◇ ${t('osnap_otrack')}`;
+  return '';
+}
+
+function copyLowerFloorWallsToActiveLevel() {
+  const lvId = store.activeLevelId || 'lv-1';
+  const activeElev = store.getLevelRealElevationMm
+    ? store.getLevelRealElevationMm(lvId)
+    : store.getLevelElevationMm(lvId);
+  const sortedLvs = [...(store.factory.levels || [])]
+    .filter(l => l && l.id !== lvId)
+    .map(l => ({
+      id: l.id,
+      elev: store.getLevelRealElevationMm ? store.getLevelRealElevationMm(l.id) : (Number(l.elevation) || 0)
+    }))
+    .filter(l => l.elev < activeElev - 50)
+    .sort((a, b) => b.elev - a.elev);
+
+  let srcWalls = [];
+  for (const candLv of sortedLvs) {
+    const found = (store.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === candLv.id && (p.points?.length || 0) >= 2);
+    if (found.length) {
+      srcWalls = found;
+      break;
+    }
+  }
+  if (!srcWalls.length) {
+    toast(t('wall_copy_lower_none'), true);
+    return;
+  }
+
+  const lv = store.getActiveLevel();
+  const wallHM = Math.max(0.5, Math.min(15, parseFloat(document.getElementById('inpWallHeightM')?.value) || ((lv?.height || 3600) / 1000)));
+  const wallH = Math.round(wallHM * 1000);
+  const existingOnLv = (store.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lvId);
+  const newEntries = [];
+  let addedSegs = 0;
+
+  for (const sw of srcWalls) {
+    const cleaned = cleanAndMergeWallPathMm(sw.points, [...existingOnLv, ...newEntries], { tolMm: 60, minSegMm: 80 });
+    for (const poly of cleaned.polylines) {
+      if (poly.length < 2) continue;
+      const nw = {
+        id: uid('wall'),
+        kind: 'wall',
+        levelId: lvId,
+        layer: '1_COLUMN_WALL',
+        zoneId: store.activeZoneId,
+        width: sw.width || 200,
+        height: wallH,
+        points: poly
+      };
+      newEntries.push(nw);
+      addedSegs += poly.length - 1;
+    }
+  }
+  if (!newEntries.length) {
+    toast(t('wall_overlap_trimmed', { n: srcWalls.length }));
+    return;
+  }
+  store.snapshot();
+  for (const nw of newEntries) {
+    store.factory.paths.push(nw);
+  }
+  store.selectedPathId = newEntries[newEntries.length - 1].id;
+  store.emit('geometry');
+  toast(t('wall_copy_lower_ok', { n: addedSegs }));
+}
 
 function snapBuildPointToAnchors(gp, gridStep = 500, altKey = false) {
   if (!gp) return { x: 0, y: 0, snapped: false, fromLower: false, guides: [] };
@@ -508,6 +685,13 @@ function snapBuildPointToAnchors(gp, gridStep = 500, altKey = false) {
     };
   }
   const visElev = store.getLevelElevationMm(store.activeLevelId);
+  if (cadGuideLines.length > 0) {
+    const gSnap = findGuideLineSnapMm(gp.x, gp.y, store.activeLevelId, 300);
+    if (gSnap) {
+      scene3d.setActiveSnapAnchorHighlight?.({ x: gSnap.x, z: gSnap.y }, visElev);
+      return { x: gSnap.x, y: gSnap.y, snapped: true, fromLower: false, guides: [] };
+    }
+  }
   if (store.snapPointToStructuralAnchors) {
     const res = store.snapPointToStructuralAnchors(gp, store.activeLevelId, 340, gridStep);
     if (!res.snapped && blueprintUnderlays.size > 0) {
@@ -2133,6 +2317,11 @@ function syncLayoutPaneUI() {
   }
   document.getElementById('layoutFloorOpts')?.classList.toggle('hidden', !layoutCfg.drawFloor);
   document.getElementById('layoutWallOpts')?.classList.toggle('hidden', !layoutCfg.drawWall);
+  const btnCopyLowerW = document.getElementById('btnCopyLowerWalls');
+  if (btnCopyLowerW) {
+    const hasLowerWalls = layoutCfg.drawWall && getLowerFloorWallPathsForLevel(store.activeLevelId).length > 0;
+    btnCopyLowerW.classList.toggle('hidden', !hasLowerWalls);
+  }
   document.getElementById('btnTypeSlabSize')?.classList.toggle('hidden', !layoutCfg.drawFloor);
   const surfVal = document.getElementById('selFloorSurface')?.value || 'tile';
   document.getElementById('tileSizeWrap')?.classList.toggle('hidden', surfVal !== 'tile');
@@ -2271,8 +2460,10 @@ function setWorkspaceMode(ws) {
     exitPresentationMode();
   }
   workspaceMode = normalized;
+  if (typeof exitGuideLineMode === 'function' && st.mode === 'drawGuideLine') exitGuideLineMode();
   if (typeof cancelUnderlayInteractiveMode === 'function') cancelUnderlayInteractiveMode();
   if (typeof syncUnderlaysTo3D === 'function') syncUnderlaysTo3D();
+  if (typeof syncGuideLinesTo3D === 'function') syncGuideLinesTo3D();
   stage.classList.remove('zen-hud');
   stopPlacing();
   clearBuildDrafts();
@@ -2979,35 +3170,55 @@ function finishWallDraft() {
         : `${t('opt_mark_aisle')} (${wM}m)`);
     } else {
       const lv = store.getActiveLevel();
+      const lvId = store.activeLevelId || 'lv-1';
       const wallHM = Math.max(0.5, Math.min(15, parseFloat(document.getElementById('inpWallHeightM')?.value) || ((lv?.height || 3600) / 1000)));
-      const pts = [...st.wallPts];
-      pts[0] = snapPathEndpointToExisting(pts[0], 'wall', null, 260);
-      pts[pts.length - 1] = snapPathEndpointToExisting(pts[pts.length - 1], 'wall', null, 260);
-      const newWall = {
-        id: uid('wall'),
-        kind: 'wall',
-        levelId: store.activeLevelId,
-        layer: '1_COLUMN_WALL',
-        zoneId: store.activeZoneId,
-        width: 200,
-        height: Math.round(wallHM * 1000),
-        points: pts
-      };
-      store.factory.paths.push(newWall);
-      store.selectedPathId = newWall.id;
-      store.selectedMarkingId = null;
-      store.selectedSlabId = null;
-      const mergedWallN = store.mergePathWithNeighbors(newWall.id, 260, false);
-      store.emit('geometry');
-      syncBuildBarTo5s(null, newWall);
-      toast(mergedWallN > 0
-        ? `🧲 ${t('opt_draw_wall')}`
-        : `${t('opt_draw_wall')} (${newWall.points.length - 1})`);
+      const existingWalls = (store.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lvId);
+      const cleaned = cleanAndMergeWallPathMm(st.wallPts, existingWalls, { tolMm: 60, minSegMm: 80 });
+      const createdWalls = [];
+      for (const poly of cleaned.polylines) {
+        if (!poly || poly.length < 2) continue;
+        const newWall = {
+          id: uid('wall'),
+          kind: 'wall',
+          levelId: lvId,
+          layer: '1_COLUMN_WALL',
+          zoneId: store.activeZoneId,
+          width: 200,
+          height: Math.round(wallHM * 1000),
+          points: poly
+        };
+        store.factory.paths.push(newWall);
+        createdWalls.push(newWall);
+      }
+      if (createdWalls.length) {
+        const lastW = createdWalls[createdWalls.length - 1];
+        store.selectedPathId = lastW.id;
+        store.selectedMarkingId = null;
+        store.selectedSlabId = null;
+        let mergedWallN = 0;
+        for (const cw of createdWalls) {
+          if (store.factory.paths.some(p => p.id === cw.id)) {
+            mergedWallN += store.mergePathWithNeighbors(cw.id, 120, false);
+          }
+        }
+        store.emit('geometry');
+        syncBuildBarTo5s(null, store.factory.paths.find(p => p.id === store.selectedPathId) || lastW);
+        if (cleaned.trimmedOverlapCount > 0) {
+          toast(`${t('opt_draw_wall')} · ${t('wall_overlap_trimmed', { n: cleaned.trimmedOverlapCount })}`);
+        } else {
+          toast(mergedWallN > 0
+            ? `🧲 ${t('opt_draw_wall')}`
+            : `${t('opt_draw_wall')} (${cleaned.keptSegCount})`);
+        }
+      } else if (cleaned.trimmedOverlapCount > 0) {
+        toast(t('wall_overlap_trimmed', { n: cleaned.trimmedOverlapCount }));
+      }
     }
   }
   st.wallPts = [];
   st.wallLengthTyped = '';
   scene3d.setAlignmentGuides([]);
+  scene3d.setActiveSnapAnchorHighlight?.(null);
 }
 
 function syncBuildBarTo5s(fm = null, pathObj = null) {
@@ -4022,6 +4233,7 @@ function updateSelToolbar() {
     chuteCtrlRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font-size:11px;';
     chuteCtrlRow.innerHTML = `
       <button type="button" id="btnChuteDropTest" class="mini-btn" style="padding:2px 8px;font-size:11px;font-weight:700;border-radius:6px;cursor:pointer;background:#0f766e;color:#ffffff;border:1px solid #0d9488;"></button>
+      <button type="button" id="btnChuteUnjam" class="mini-btn hidden" style="padding:2px 8px;font-size:11px;font-weight:700;border-radius:6px;cursor:pointer;background:#dc2626;color:#ffffff;border:1px solid #ef4444;"></button>
       <button type="button" id="btnChuteXray" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
       <span id="lblChuteTopLv" style="opacity:.78;white-space:nowrap;"></span>
       <select id="selChuteTopLv" style="padding:2px 6px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;"></select>
@@ -4036,6 +4248,13 @@ function updateSelToolbar() {
       const curSel = store.getSelectedParts();
       if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
       simEngine.triggerChuteTestDrop?.(curSel[0].id);
+      setTimeout(() => updateSelToolbar(), 160);
+    });
+    chuteCtrlRow.querySelector('#btnChuteUnjam')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      simEngine.clearChuteDrops?.(curSel[0].id);
+      updateSelToolbar();
     });
     chuteCtrlRow.querySelector('#btnChuteXray')?.addEventListener('click', () => {
       const curSel = store.getSelectedParts();
@@ -4092,6 +4311,7 @@ function updateSelToolbar() {
     chuteCtrlRow.classList.toggle('hidden', !isArchChute);
     if (isArchChute) {
       const btnDrop = chuteCtrlRow.querySelector('#btnChuteDropTest');
+      const btnUnjam = chuteCtrlRow.querySelector('#btnChuteUnjam');
       const btnXray = chuteCtrlRow.querySelector('#btnChuteXray');
       const lblTop = chuteCtrlRow.querySelector('#lblChuteTopLv');
       const selTop = chuteCtrlRow.querySelector('#selChuteTopLv');
@@ -4101,6 +4321,11 @@ function updateSelToolbar() {
       const btnBin = chuteCtrlRow.querySelector('#btnChuteCatchBin');
       const btnDraw = chuteCtrlRow.querySelector('#btnChuteDrawPath');
       if (btnDrop) btnDrop.textContent = `▶ ${t('chute_sim_drop')}`;
+      if (btnUnjam) {
+        const jamCnt = simEngine.getChuteJamCount?.(p.id) || 0;
+        btnUnjam.classList.toggle('hidden', jamCnt <= 0);
+        if (jamCnt > 0) btnUnjam.textContent = `↺ ${t('chute_btn_unjam')} (${jamCnt})`;
+      }
       if (btnXray) {
         const xrayOn = Boolean(p.chuteXray);
         btnXray.textContent = `👁 ${t('chute_sim_xray')}: ${xrayOn ? 'ON' : 'OFF'}`;
@@ -6877,7 +7102,48 @@ stage.addEventListener('pointerdown', (e) => {
     hideAccPanel();
   }
 
-  // 00. Tương tác lớp phủ Nền Bản Vẽ 2D ('calibrateUnderlay' / 'moveUnderlay')
+  // 00. Tương tác lớp phủ Nền Bản Vẽ 2D ('calibrateUnderlay' / 'moveUnderlay') và Đường gióng (phím L)
+  if (st.mode === 'drawGuideLine') {
+    if (e.button === 2) {
+      if (st.guideStart) {
+        st.guideStart = null;
+        st.guideHover = null;
+        st.guideLenTyped = '';
+        scene3d.setGuideDraftOverlay?.(null, 0);
+        hint(t('guide_line_hint'));
+      } else {
+        exitGuideLineMode();
+      }
+      return;
+    }
+    if (e.button === 0) {
+      scene3d.controls.enabled = false;
+      const lvId = store.activeLevelId || 'lv-1';
+      const lvElev = store.getLevelElevationMm(lvId);
+      const gp = rectPointAtElev(e.clientX, e.clientY, lvElev) || groundPointAt(e.clientX, e.clientY);
+      if (gp) {
+        const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
+        const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y) };
+        if (!st.guideStart) {
+          st.guideStart = rawPt;
+          st.guideHover = rawPt;
+          st.guideLenTyped = '';
+          scene3d.setGuideDraftOverlay?.({ ax: rawPt.x, ay: rawPt.y }, lvElev);
+        } else {
+          const ptB = (e.altKey || anch.snapped) ? rawPt : applyOrthoPoint(st.guideStart, rawPt);
+          commitGuideLineSegment(st.guideStart, ptB);
+          st.guideStart = null;
+          st.guideHover = null;
+          st.guideLenTyped = '';
+          scene3d.setGuideDraftOverlay?.(null, 0);
+          hint(t('guide_line_hint'));
+        }
+      }
+      scene3d.controls.enabled = true;
+      return;
+    }
+  }
+
   if (st.mode === 'calibrateUnderlay') {
     scene3d.controls.enabled = false;
     if (e.button === 2) {
@@ -7092,12 +7358,31 @@ stage.addEventListener('pointerdown', (e) => {
       scene3d.controls.enabled = false;
       st.mode = 'drawWall';
       const kind = buildTool === 'aisle_5s' ? 'aisle_5s' : 'wall';
-      if (!st.wallPts.length) {
-        st.wallPts = [e.altKey ? sp : snapPathEndpointToExisting(sp, kind, null, 260)];
+      if (kind === 'wall') {
+        const last = st.wallPts.length ? st.wallPts[st.wallPts.length - 1] : null;
+        const wSnap = resolveWallSnapAt(gp, last, e.altKey, null, st.wallPts);
+        const nextPt = { x: wSnap.x, y: wSnap.y };
+        if (!st.wallPts.length) {
+          st.wallPts = [nextPt];
+        } else {
+          if (Math.hypot(nextPt.x - last.x, nextPt.y - last.y) >= 25) {
+            st.wallPts.push(nextPt);
+          }
+          if (wSnap.closedLoop && st.wallPts.length >= 4) {
+            finishWallDraft();
+            st.mode = 'idle';
+            scene3d.controls.enabled = true;
+            return;
+          }
+        }
       } else {
-        const last = st.wallPts[st.wallPts.length - 1];
-        const ortho = e.altKey ? sp : applyOrthoPoint(last, sp);
-        st.wallPts.push(e.altKey ? ortho : snapPathEndpointToExisting(ortho, kind, null, 260));
+        if (!st.wallPts.length) {
+          st.wallPts = [e.altKey ? sp : snapPathEndpointToExisting(sp, kind, null, 260)];
+        } else {
+          const last = st.wallPts[st.wallPts.length - 1];
+          const ortho = e.altKey ? sp : applyOrthoPoint(last, sp);
+          st.wallPts.push(e.altKey ? ortho : snapPathEndpointToExisting(ortho, kind, null, 260));
+        }
       }
       st.wallLengthTyped = '';
       return;
@@ -7401,6 +7686,28 @@ window.addEventListener('pointermove', (e) => {
     return;
   }
 
+  if (st.mode === 'drawGuideLine') {
+    const lvId = store.activeLevelId || 'lv-1';
+    const lvElev = store.getLevelElevationMm(lvId);
+    const gp = rectPointAtElev(e.clientX, e.clientY, lvElev) || groundPointAt(e.clientX, e.clientY);
+    if (gp) {
+      const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
+      const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y) };
+      if (st.guideStart) {
+        const ptB = (e.altKey || anch.snapped) ? rawPt : applyOrthoPoint(st.guideStart, rawPt);
+        st.guideHover = ptB;
+        scene3d.setGuideDraftOverlay?.({ ax: st.guideStart.x, ay: st.guideStart.y, bx: ptB.x, by: ptB.y }, lvElev);
+        const dx = ptB.x - st.guideStart.x;
+        const dy = ptB.y - st.guideStart.y;
+        const lenMm = Math.round(Math.hypot(dx, dy));
+        const angDeg = Math.round(Math.abs(Math.atan2(dy, dx) * 180 / Math.PI));
+        const typedTxt = st.guideLenTyped ? ` · Nhập: ${st.guideLenTyped} m → Enter` : '';
+        hint(`📏 ${(lenMm / 1000).toFixed(2)} m (${lenMm} mm) · ${angDeg}°${typedTxt}`);
+      }
+    }
+    return;
+  }
+
   if (st.mode === 'calibrateUnderlay') {
     if (Array.isArray(st.ulCalPts) && st.ulCalPts.length === 1) {
       const lvId = st.ulLevelId || store.activeLevelId;
@@ -7656,17 +7963,20 @@ window.addEventListener('pointermove', (e) => {
       const pathObj = (store.factory.paths || []).find(p => p.id === r.id);
       if (!pathObj || !Array.isArray(pathObj.points) || !pathObj.points[r.vertexIndex]) return;
       let pt;
+      const guides = [];
       if (e.altKey) {
         scene3d.setActiveSnapAnchorHighlight?.(null);
         pt = { x: Math.round(gp.x / 50) * 50, y: Math.round(gp.y / 50) * 50 };
       } else if (pathObj.kind === 'wall') {
-        const anch = snapBuildPointToAnchors(gp, 250, false);
-        pt = { x: anch.x, y: anch.y };
+        const adjPt = pathObj.points[r.vertexIndex - 1] || pathObj.points[r.vertexIndex + 1] || null;
+        const otherPts = pathObj.points.filter((_, idx) => idx !== r.vertexIndex);
+        const wSnap = resolveWallSnapAt(gp, adjPt, false, pathObj.id, otherPts);
+        pt = { x: wSnap.x, y: wSnap.y };
+        if (wSnap.otrackGuides?.length) guides.push(...wSnap.otrackGuides);
       } else {
         pt = { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
       }
-      const guides = [];
-      if (!e.altKey) {
+      if (!e.altKey && pathObj.kind !== 'wall') {
         for (const adjIdx of [r.vertexIndex - 1, r.vertexIndex + 1]) {
           const adj = pathObj.points[adjIdx];
           if (!adj) continue;
@@ -7776,9 +8086,9 @@ window.addEventListener('pointermove', (e) => {
     const gp = groundPointAt(e.clientX, e.clientY);
     if (gp) {
       const last = st.wallPts[st.wallPts.length - 1];
-      const anch = buildTool === 'wall' ? snapBuildPointToAnchors(gp, 250, e.altKey) : null;
-      const raw = anch ? { x: anch.x, y: anch.y } : { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
-      const curr = (e.altKey || anch?.snapped) ? raw : applyOrthoPoint(last, raw);
+      const wSnap = buildTool === 'wall' ? resolveWallSnapAt(gp, last, e.altKey, null, st.wallPts) : null;
+      const raw = wSnap ? { x: wSnap.x, y: wSnap.y } : { x: snapToGrid(gp.x, 250), y: snapToGrid(gp.y, 250) };
+      const curr = wSnap ? raw : (e.altKey ? raw : applyOrthoPoint(last, raw));
       st._wallHoverPt = curr;
       const lenMm = Math.round(Math.hypot(curr.x - last.x, curr.y - last.y));
       const guides = [];
@@ -7786,24 +8096,28 @@ window.addEventListener('pointermove', (e) => {
         guides.push({ x1: st.wallPts[i].x, y1: st.wallPts[i].y, x2: st.wallPts[i + 1].x, y2: st.wallPts[i + 1].y, kind: 'spacing' });
       }
       guides.push({ x1: last.x, y1: last.y, x2: curr.x, y2: curr.y, kind: 'align' });
+      if (wSnap?.otrackGuides?.length) {
+        guides.push(...wSnap.otrackGuides);
+      }
       const visWallElev = store.getLevelElevationMm(store.activeLevelId);
       scene3d.setAlignmentGuides(guides, visWallElev);
       const deg = Math.round(((Math.atan2(curr.y - last.y, curr.x - last.x) * 180 / Math.PI) + 360) % 180);
       const dimValTxt = st.wallLengthTyped ? `${st.wallLengthTyped} m ↵` : `${fmtM(lenMm)} m`;
+      const osnapBadge = wSnap ? formatWallOsnapBadge(wSnap) : '';
       renderCadDimensions({
         lines: [{
           ax: last.x, ay: last.y, bx: curr.x, by: curr.y,
           elevMm: visWallElev, offsetMm: 280,
-          color: buildTool === 'aisle_5s' ? 0xf59e0b : 0x0ea5e9,
+          color: buildTool === 'aisle_5s' ? 0xf59e0b : (wSnap?.snapped ? 0x10b981 : 0x0ea5e9),
           badgeClass: st.wallLengthTyped || buildTool === 'aisle_5s' ? 'accent' : '',
           text: `${t('dim_l')}: ${dimValTxt} · ${deg}°`
         }],
-        cursorHud: { x: e.clientX, y: e.clientY, text: `${t('dim_l')}: ${dimValTxt}`, sub: `${deg}°` }
+        cursorHud: { x: e.clientX, y: e.clientY, text: `${t('dim_l')}: ${dimValTxt}`, sub: osnapBadge || `${deg}°` }
       });
       const kindLbl = buildTool === 'aisle_5s' ? 'Đoạn lối đi vàng' : 'Đoạn tường';
-      const anchStr = anch?.fromLower ? ` · 🧲 ${t('snap_lower_wall_anchor')}` : '';
-      const typedStr = st.wallLengthTyped ? ` [Đang gõ: ${st.wallLengthTyped}m + Enter]` : ' (Có thể gõ số mét + Enter)';
-      hint(`╱ ${kindLbl}: ${fmtM(lenMm)} m${anchStr}${typedStr} • Chuột phải để kết thúc`);
+      const anchStr = osnapBadge ? ` · ${osnapBadge}` : '';
+      const typedStr = st.wallLengthTyped ? ` [${st.wallLengthTyped}m + Enter]` : '';
+      hint(`╱ ${kindLbl}: ${fmtM(lenMm)} m${anchStr}${typedStr}`);
     }
     return;
   }
@@ -7862,9 +8176,20 @@ window.addEventListener('pointermove', (e) => {
       if (isFurnish && isBuildToolActive() && (buildTool === 'slab' || buildTool === 'room' || buildTool === 'wall') && !sh) {
         const gpPreview = groundPointAt(hx, hy);
         if (gpPreview) {
-          const anchPrev = snapBuildPointToAnchors(gpPreview, buildTool === 'wall' ? 250 : 500, ev.altKey);
-          if (anchPrev?.fromLower) {
-            hint(`🧲 ${t('snap_lower_wall_anchor')}`);
+          if (buildTool === 'wall') {
+            const wSnapPrev = resolveWallSnapAt(gpPreview, null, ev.altKey, null, []);
+            const bdg = formatWallOsnapBadge(wSnapPrev);
+            if (bdg) hint(bdg);
+            if (wSnapPrev.otrackGuides?.length) {
+              scene3d.setAlignmentGuides(wSnapPrev.otrackGuides, store.getLevelElevationMm(store.activeLevelId));
+            } else {
+              scene3d.setAlignmentGuides([]);
+            }
+          } else {
+            const anchPrev = snapBuildPointToAnchors(gpPreview, 500, ev.altKey);
+            if (anchPrev?.fromLower) {
+              hint(`🧲 ${t('snap_lower_wall_anchor')}`);
+            }
           }
         }
       }
@@ -8018,6 +8343,10 @@ window.addEventListener('pointerup', (e) => {
       commitMarqueeSelection(ms.sx, ms.sy, e.clientX, e.clientY, e.shiftKey);
     }
     st.press = null;
+    return;
+  }
+
+  if (st.mode === 'drawGuideLine') {
     return;
   }
 
@@ -8378,8 +8707,13 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Phím tắt riêng cho Chế độ Trình chiếu: ← / → chuyển chuyền như phát nhạc, W A S D đi bộ 1.65m, Esc thoát!
+  // Phím tắt riêng cho Chế độ Trình chiếu: P / Esc thoát, ← / → chuyển chuyền, W A S D đi bộ 1.65m!
   if (workspaceMode === 'present') {
+    if (k === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      setWorkspaceMode(store.isViewOnlyShareLocked() ? 'sim' : 'furnish');
+      return;
+    }
     if (k === 'escape') {
       e.preventDefault();
       if (hasOpenHudDropdown()) {
@@ -8429,6 +8763,58 @@ window.addEventListener('keydown', (e) => {
       }
     }
     return;
+  }
+
+  if (st.mode === 'drawGuideLine') {
+    if (k === 'escape') {
+      e.preventDefault();
+      exitGuideLineMode();
+      return;
+    }
+    if (st.guideStart) {
+      if (/^[0-9.,]$/.test(e.key)) {
+        e.preventDefault();
+        st.guideLenTyped = (st.guideLenTyped || '') + (e.key === ',' ? '.' : e.key);
+        hint(`📏 ${st.guideLenTyped} m → Enter`);
+        return;
+      }
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        if (st.guideLenTyped) {
+          st.guideLenTyped = st.guideLenTyped.slice(0, -1);
+          hint(st.guideLenTyped ? `📏 ${st.guideLenTyped} m → Enter` : t('guide_line_hint'));
+        } else {
+          st.guideStart = null;
+          st.guideHover = null;
+          scene3d.setGuideDraftOverlay?.(null, 0);
+          hint(t('guide_line_hint'));
+        }
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const meters = parseFloat(st.guideLenTyped || '');
+        if (Number.isFinite(meters) && meters >= 0.05 && st.guideHover) {
+          const dx = st.guideHover.x - st.guideStart.x;
+          const dy = st.guideHover.y - st.guideStart.y;
+          const dist = Math.hypot(dx, dy);
+          const ux = dist > 1 ? dx / dist : 1;
+          const uy = dist > 1 ? dy / dist : 0;
+          const lenMm = Math.round(meters * 1000);
+          const ptB = {
+            x: Math.round(st.guideStart.x + ux * lenMm),
+            y: Math.round(st.guideStart.y + uy * lenMm)
+          };
+          commitGuideLineSegment(st.guideStart, ptB);
+          st.guideStart = null;
+          st.guideHover = null;
+          st.guideLenTyped = '';
+          scene3d.setGuideDraftOverlay?.(null, 0);
+          hint(t('guide_line_hint'));
+        }
+        return;
+      }
+    }
   }
 
   if (st.mode === 'calibrateUnderlay' || st.mode === 'moveUnderlay') {
@@ -8570,6 +8956,24 @@ window.addEventListener('keydown', (e) => {
   if (!e.ctrlKey && !e.metaKey && !e.altKey && k === 'i') {
     e.preventDefault();
     toggleLineResourceBoard();
+    return;
+  }
+  // Phím P: Bật nhanh Chế độ Trình chiếu
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && k === 'p') {
+    e.preventDefault();
+    setWorkspaceMode('present');
+    return;
+  }
+  // Phím L: Vẽ đường gióng căn khoảng cách (Shift+L: Xóa đường gióng tầng hiện tại)
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && k === 'l') {
+    e.preventDefault();
+    if (e.shiftKey) {
+      clearGuideLinesOnActiveLevel();
+    } else if (st.mode === 'drawGuideLine') {
+      exitGuideLineMode();
+    } else {
+      startGuideLineMode();
+    }
     return;
   }
 
@@ -8736,6 +9140,8 @@ function hasOpenHudDropdown() {
   if (cpPop && !cpPop.classList.contains('hidden')) return true;
   const presPop = document.getElementById('presLinePop');
   if (presPop && !presPop.classList.contains('hidden')) return true;
+  const presOptsPop = document.getElementById('presOptsPop');
+  if (presOptsPop && !presOptsPop.classList.contains('hidden')) return true;
   const recPop = document.getElementById('cinemaRecordPop');
   if (recPop && !recPop.classList.contains('hidden')) return true;
   return false;
@@ -8753,6 +9159,8 @@ function closeAllMenus() {
   langMenuPop?.classList.add('hidden');
   document.getElementById('cpLineSelectPop')?.classList.add('hidden');
   document.getElementById('presLinePop')?.classList.add('hidden');
+  document.getElementById('presOptsPop')?.classList.add('hidden');
+  document.getElementById('btnPresOptsMenu')?.classList.remove('active');
   document.getElementById('cinemaRecordPop')?.classList.add('hidden');
   document.getElementById('btnLangToggle')?.classList.remove('active');
   document.getElementById('btnSimLineFilter')?.classList.remove('open');
@@ -12077,6 +12485,8 @@ function renderAccPanel(part) {
         diamRng.value = String(clamped);
         diamNum.value = String(clamped);
         store.updatePart(part.id, { chuteDiameterMm: clamped }, saveUndo);
+        simEngine.reevaluateChuteDrops?.(part.id);
+        updateSelToolbar();
       };
       diamRng.addEventListener('input', () => applyChuteWidthMm(diamRng.value, false));
       diamRng.addEventListener('change', () => {
@@ -12091,7 +12501,77 @@ function renderAccPanel(part) {
       diamRow.append(diamLbl, diamWrap);
       cfgCard.appendChild(diamRow);
 
-      // 2b. Mô phỏng thả rác (Thả thử ngay + Tự thả rác khi chạy mô phỏng)
+      // 2a. Cỡ rác độc lập (150–1000 mm) + Loại rác (Hỗn hợp / Túi mềm / Thùng cứng) + Chỉ báo kẹt ống
+      const curTrashMm = Math.max(150, Math.min(1000, Math.round(Number(part.chuteTrashDiamMm) || 350)));
+      const curTrashType = ['bag', 'carton', 'mixed'].includes(part.chuteTrashType) ? part.chuteTrashType : 'mixed';
+      const trashRow = document.createElement('div');
+      trashRow.className = 'acc-prop-row';
+      const trashLbl = document.createElement('label');
+      trashLbl.textContent = t('chute_lbl_trash_mm');
+      const trashWrap = document.createElement('div');
+      trashWrap.className = 'chute-width-ctrl';
+      const trashRng = document.createElement('input');
+      trashRng.type = 'range';
+      trashRng.min = '150';
+      trashRng.max = '1000';
+      trashRng.step = '25';
+      trashRng.value = String(curTrashMm);
+      const trashNum = document.createElement('input');
+      trashNum.type = 'number';
+      trashNum.min = '150';
+      trashNum.max = '1000';
+      trashNum.step = '25';
+      trashNum.value = String(curTrashMm);
+      const trashUnit = document.createElement('span');
+      trashUnit.textContent = 'mm';
+      const jamPill = document.createElement('span');
+      const refreshJamPill = (livePart) => {
+        const risk = evaluateChuteJamRisk(livePart, levelsArr);
+        const stKey = risk.status === 'jam' ? 'chute_status_jam' : (risk.status === 'tight' ? 'chute_status_tight' : 'chute_status_ok');
+        jamPill.className = `chute-jam-pill ${risk.status}`;
+        jamPill.textContent = `${risk.fillPct}% · ${t(stKey)}`;
+      };
+      const applyTrashDiamMm = (rawVal, saveUndo = true) => {
+        const clamped = Math.max(150, Math.min(1000, Math.round(Number(rawVal) || 350)));
+        trashRng.value = String(clamped);
+        trashNum.value = String(clamped);
+        store.updatePart(part.id, { chuteTrashDiamMm: clamped }, saveUndo);
+        const fresh = store.factory.parts.find(x => x.id === part.id) || { ...part, chuteTrashDiamMm: clamped };
+        refreshJamPill(fresh);
+      };
+      trashRng.addEventListener('input', () => applyTrashDiamMm(trashRng.value, false));
+      trashRng.addEventListener('change', () => {
+        applyTrashDiamMm(trashRng.value, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      trashNum.addEventListener('change', () => {
+        applyTrashDiamMm(trashNum.value, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      trashWrap.append(trashRng, trashNum, trashUnit);
+      trashRow.append(trashLbl, trashWrap);
+      cfgCard.appendChild(trashRow);
+
+      const typeRow = document.createElement('div');
+      typeRow.className = 'chute-type-row';
+      const typeChips = document.createElement('div');
+      typeChips.className = 'chute-type-chips';
+      for (const [tv, tKey] of [['mixed', 'chute_trash_mixed'], ['bag', 'chute_trash_bag'], ['carton', 'chute_trash_carton']]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `op-mini-btn${curTrashType === tv ? ' on' : ''}`;
+        b.textContent = t(tKey);
+        b.addEventListener('click', () => {
+          store.updatePart(part.id, { chuteTrashType: tv }, true);
+          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+        });
+        typeChips.appendChild(b);
+      }
+      refreshJamPill(part);
+      typeRow.append(typeChips, jamPill);
+      cfgCard.appendChild(typeRow);
+
+      // 2b. Mô phỏng thả rác (Thả thử ngay + Thông tắc + Xuyên vỏ + Tự thả rác)
       const simDropRow = document.createElement('div');
       simDropRow.className = 'chute-btn-row';
       const btnTestDrop = document.createElement('button');
@@ -12100,6 +12580,15 @@ function renderAccPanel(part) {
       btnTestDrop.textContent = `▶ ${t('chute_sim_drop')}`;
       btnTestDrop.addEventListener('click', () => {
         simEngine.triggerChuteTestDrop?.(part.id);
+        setTimeout(() => updateSelToolbar(), 160);
+      });
+      const btnUnjamAcc = document.createElement('button');
+      btnUnjamAcc.type = 'button';
+      btnUnjamAcc.className = 'op-mini-btn';
+      btnUnjamAcc.textContent = `↺ ${t('chute_btn_unjam')}`;
+      btnUnjamAcc.addEventListener('click', () => {
+        simEngine.clearChuteDrops?.(part.id);
+        updateSelToolbar();
       });
       const autoDropOn = part.chuteAutoDrop !== false;
       const btnAutoDrop = document.createElement('button');
@@ -12120,7 +12609,7 @@ function renderAccPanel(part) {
         updateSelToolbar();
         renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
       });
-      simDropRow.append(btnTestDrop, btnXrayAcc, btnAutoDrop);
+      simDropRow.append(btnTestDrop, btnUnjamAcc, btnXrayAcc, btnAutoDrop);
       cfgCard.appendChild(simDropRow);
 
       // 3. Công tắc Trụ đỡ thép + Thùng đón có mái che
@@ -13242,7 +13731,9 @@ function bumpPresentationActivity() {
   if (presState.idleTimerId) clearTimeout(presState.idleTimerId);
   presState.idleTimerId = setTimeout(() => {
     if (workspaceMode !== 'present') return;
-    const popOpen = !document.getElementById('presLinePop')?.classList.contains('hidden');
+    const popOpen =
+      !document.getElementById('presLinePop')?.classList.contains('hidden') ||
+      !document.getElementById('presOptsPop')?.classList.contains('hidden');
     if (popOpen || presState.hoveringChrome || presState.userGrabbing) {
       bumpPresentationActivity();
       return;
@@ -14591,6 +15082,22 @@ document.getElementById('presCamModes')?.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-pres-cam]');
   if (!btn) return;
   setPresentationCamMode(btn.dataset.presCam);
+});
+document.getElementById('btnPresOptsMenu')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById('presOptsPop');
+  if (!pop) return;
+  const open = pop.classList.contains('hidden');
+  closeAllMenus();
+  if (open) {
+    pop.classList.remove('hidden');
+    e.currentTarget.classList.add('active');
+    bumpPresentationActivity();
+  }
+});
+document.getElementById('presOptsPop')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  bumpPresentationActivity();
 });
 document.getElementById('btnPresSolo')?.addEventListener('click', (e) => {
   presState.solo = !presState.solo;
@@ -15947,9 +16454,82 @@ window.addEventListener('paste', (ev) => {
   }
 });
 
-// Cập nhật danh sách tầng trong bảng nền 2D khi đổi / thêm tầng
+// ==================== WAVE 50B: ĐƯỜNG GIÓNG KHOẢNG CÁCH (PHÍM L) ====================
+function startGuideLineMode() {
+  if (workspaceMode === 'present') setWorkspaceMode('furnish');
+  if (buildTool) setBuildTool(null);
+  stopPlacing();
+  if (typeof cancelUnderlayInteractiveMode === 'function') cancelUnderlayInteractiveMode();
+  st.mode = 'drawGuideLine';
+  st.guideStart = null;
+  st.guideHover = null;
+  st.guideLenTyped = '';
+  document.getElementById('btnGuideLineTool')?.classList.add('active');
+  canvas.style.cursor = 'crosshair';
+  hint(t('guide_line_hint'));
+  syncGuideLinesTo3D();
+}
+
+function exitGuideLineMode() {
+  if (st.mode === 'drawGuideLine') st.mode = 'idle';
+  st.guideStart = null;
+  st.guideHover = null;
+  st.guideLenTyped = '';
+  scene3d?.setGuideDraftOverlay?.(null, 0);
+  scene3d?.setActiveSnapAnchorHighlight?.(null);
+  document.getElementById('btnGuideLineTool')?.classList.remove('active');
+  if (scene3d?.controls) scene3d.controls.enabled = true;
+  canvas.style.cursor = '';
+  hint(null);
+}
+
+function commitGuideLineSegment(ptA, ptB) {
+  if (!ptA || !ptB) return false;
+  const lenMm = Math.round(Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y));
+  if (lenMm < 20) return false;
+  const lvId = store.activeLevelId || 'lv-1';
+  cadGuideLines.push({
+    id: `gl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    levelId: lvId,
+    ax: Math.round(ptA.x),
+    ay: Math.round(ptA.y),
+    bx: Math.round(ptB.x),
+    by: Math.round(ptB.y)
+  });
+  syncGuideLinesTo3D();
+  toast(`📏 ${(lenMm / 1000).toFixed(2)} m`);
+  return true;
+}
+
+function clearGuideLinesOnActiveLevel() {
+  const lvId = store.activeLevelId || 'lv-1';
+  let removed = 0;
+  for (let i = cadGuideLines.length - 1; i >= 0; i--) {
+    if ((cadGuideLines[i]?.levelId || 'lv-1') === lvId) {
+      cadGuideLines.splice(i, 1);
+      removed++;
+    }
+  }
+  syncGuideLinesTo3D();
+  if (removed > 0) {
+    toast(`${t('guide_line_clear')} (${removed})`);
+  }
+}
+
+document.getElementById('btnCopyLowerWalls')?.addEventListener('click', () => {
+  copyLowerFloorWallsToActiveLevel();
+});
+
+document.getElementById('btnGuideLineTool')?.addEventListener('click', () => {
+  if (st.mode === 'drawGuideLine') exitGuideLineMode();
+  else startGuideLineMode();
+});
+
+// Cập nhật danh sách tầng trong bảng nền 2D & đường gióng khi đổi / thêm tầng
 store.subscribe((topic) => {
   if (topic === 'levels' || topic === 'factory' || topic === 'all') {
+    syncGuideLinesTo3D();
+    syncLayoutPaneUI();
     if (underlayPanelEl && !underlayPanelEl.classList.contains('hidden')) {
       renderUnderlayPanel();
     }

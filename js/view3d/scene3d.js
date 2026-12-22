@@ -2109,6 +2109,10 @@ export class FactoryScene3D {
     this.rootGroup = new THREE.Group();
     this.guideGroup = new THREE.Group();
     this.cadDimGroup = new THREE.Group();
+    this.guideLinesGroup = new THREE.Group();
+    this.guideLinesGroup.name = 'cad_guide_lines_group';
+    this.guideDraftGroup = new THREE.Group();
+    this.guideDraftGroup.name = 'cad_guide_draft_group';
     this.railHoverGroup = new THREE.Group();
     this._hoveredRailKey = null;
     this.clearanceGroup = new THREE.Group();
@@ -2160,6 +2164,8 @@ export class FactoryScene3D {
     this.scene.add(this.snapAnchorRingGroup);
     this.scene.add(this.guideGroup);
     this.scene.add(this.cadDimGroup);
+    this.scene.add(this.guideLinesGroup);
+    this.scene.add(this.guideDraftGroup);
     this.scene.add(this.railHoverGroup);
     this.scene.add(this.clearanceGroup);
     this.scene.add(this.routeGroup);
@@ -2568,6 +2574,8 @@ export class FactoryScene3D {
     const next = Boolean(active);
     const changed = Boolean(this._presentationActive) !== next;
     this._presentationActive = next;
+    if (this.guideLinesGroup) this.guideLinesGroup.visible = !next;
+    if (this.guideDraftGroup) this.guideDraftGroup.visible = !next;
     if (!this._presentationActive) {
       this._applyFloatingLabelsVisibility();
     }
@@ -5113,7 +5121,8 @@ export class FactoryScene3D {
         bagDark: mk('chute_drop_bag_dark_v2', { color: 0x0284c7, roughness: 0.42, metalness: 0.06 }),
         bagGreen: mk('chute_drop_bag_green_v2', { color: 0x16a34a, roughness: 0.42, metalness: 0.06 }),
         carton: mk('chute_drop_carton_v2', { color: 0xd99b52, roughness: 0.72, metalness: 0.04 }),
-        jamWarn: mk('chute_drop_jam_warn_v2', { color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.45, roughness: 0.42, metalness: 0.08 })
+        jamWarn: mk('chute_drop_jam_warn_v2', { color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.45, roughness: 0.42, metalness: 0.08 }),
+        jamRed: mk('chute_drop_jam_red_v2', { color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.55, roughness: 0.36, metalness: 0.08 })
       };
     }
 
@@ -5163,7 +5172,7 @@ export class FactoryScene3D {
         continue;
       }
       const expY = stLv ? stLv.curY : ((this.store?.getLevelExplodeOffsetMm?.(lvId) || 0) * MM_TO_M);
-      const sz = Math.max(0.20, Math.min(0.62, Number(d.sizeM) || 0.32));
+      const sz = Math.max(0.14, Math.min(1.05, Number(d.sizeM) || 0.35));
       slot.visible = true;
       slot.position.set((Number(d.x) || 0) * MM_TO_M, (Number(d.z) || 0) * MM_TO_M + expY, (Number(d.y) || 0) * MM_TO_M);
       slot.rotation.set(Number(d.pitchRad) || 0, Number(d.yawRad) || 0, Number(d.rollRad) || 0);
@@ -5174,19 +5183,196 @@ export class FactoryScene3D {
       bag.visible = !isCarton;
       neck.visible = !isCarton;
       if (isCarton) {
-        body.scale.set(sz * 1.15, sz * 0.74, sz * 0.92);
-        body.material = d.slowJam ? this._chuteDropMats.jamWarn : this._chuteDropMats.carton;
+        body.scale.set(sz * 1.12, sz * 0.76, sz * 0.92);
+        body.material = d.jammed
+          ? this._chuteDropMats.jamRed
+          : (d.slowJam ? this._chuteDropMats.jamWarn : this._chuteDropMats.carton);
       } else {
-        const bagMat = d.slowJam
-          ? this._chuteDropMats.jamWarn
-          : (d.kind === 'bag_green' ? this._chuteDropMats.bagGreen : this._chuteDropMats.bagDark);
-        bag.scale.set(sz * 0.96, sz * 1.06, sz * 0.96);
+        const bagMat = d.jammed
+          ? this._chuteDropMats.jamRed
+          : (d.slowJam
+              ? this._chuteDropMats.jamWarn
+              : (d.kind === 'bag_green' ? this._chuteDropMats.bagGreen : this._chuteDropMats.bagDark));
+        bag.scale.set(sz * 0.96, sz * 1.04, sz * 0.96);
         bag.material = bagMat;
-        neck.position.y = sz * 0.52;
+        neck.position.y = sz * 0.50;
         neck.scale.set(sz * 0.32, sz * 0.24, sz * 0.32);
         neck.material = bagMat;
       }
     }
+    this.requestRender();
+  }
+
+  /**
+   * Vẽ tập các đường gióng căn khoảng cách (Reference Line — phím L) đã chốt trên mặt sàn tầng đang chọn.
+   * Hoàn toàn độc lập khỏi mô phỏng & vật cản; tự động ẩn trong chế độ Trình chiếu.
+   */
+  setGuideLinesOverlay(lines = [], elevMm = 0) {
+    if (!this.guideLinesGroup || !this.THREE) return;
+    this._disposeOverlayGroup(this.guideLinesGroup);
+    if (!Array.isArray(lines) || !lines.length) {
+      this.requestRender();
+      return;
+    }
+    const THREE = this.THREE;
+    const y = (Number(elevMm) || 0) * MM_TO_M + 0.058;
+    const pool = _getArchPool(THREE);
+    const lib = _buildArchMaterials(THREE, pool, null, false);
+    const tickPts = [];
+
+    for (const ln of lines) {
+      if (!ln) continue;
+      const ax = (Number(ln.ax) || 0) * MM_TO_M;
+      const az = (Number(ln.ay) || 0) * MM_TO_M;
+      const bx = (Number(ln.bx) || 0) * MM_TO_M;
+      const bz = (Number(ln.by) || 0) * MM_TO_M;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenM = Math.hypot(dx, dz);
+      if (lenM < 0.02) continue;
+
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(ax, y, az),
+        new THREE.Vector3(bx, y, bz)
+      ]);
+      const mat = new THREE.LineDashedMaterial({
+        color: 0x06b6d4,
+        dashSize: 0.34,
+        gapSize: 0.16,
+        transparent: true,
+        opacity: 0.96,
+        depthTest: false
+      });
+      const lineObj = new THREE.Line(geo, mat);
+      lineObj.computeLineDistances();
+      lineObj.renderOrder = 24;
+      lineObj.raycast = () => {};
+      this.guideLinesGroup.add(lineObj);
+
+      const nx = -dz / lenM;
+      const nz = dx / lenM;
+      const tick = 0.14;
+      tickPts.push(
+        new THREE.Vector3(ax - nx * tick, y, az - nz * tick),
+        new THREE.Vector3(ax + nx * tick, y, az + nz * tick),
+        new THREE.Vector3(bx - nx * tick, y, bz - nz * tick),
+        new THREE.Vector3(bx + nx * tick, y, bz + nz * tick)
+      );
+
+      for (const [px, pz] of [[ax, az], [bx, bz]]) {
+        const dot = new THREE.Mesh(pool.unitSphere, lib.nodeCyan);
+        dot.scale.set(0.11, 0.04, 0.11);
+        dot.position.set(px, y + 0.005, pz);
+        dot.renderOrder = 25;
+        dot.raycast = () => {};
+        this.guideLinesGroup.add(dot);
+      }
+
+      // Nhãn khoảng cách nổi gọn tại trung điểm đường gióng (VD: 4.50 m)
+      if (typeof document !== 'undefined') {
+        const lbl = lenM >= 1 ? `${lenM.toFixed(2).replace(/\.00$/, '')} m` : `${Math.round(lenM * 1000)} mm`;
+        const cvs = document.createElement('canvas');
+        cvs.width = 256;
+        cvs.height = 68;
+        const ctx = cvs.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, cvs.width, cvs.height);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.92)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.roundRect(10, 8, cvs.width - 20, cvs.height - 16, 16);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, cvs.width * 0.5, cvs.height * 0.5 + 1);
+          const tex = new THREE.CanvasTexture(cvs);
+          tex.userData = { _sharedCached: false };
+          const spMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+          spMat.userData = { _sharedCached: false };
+          const sp = new THREE.Sprite(spMat);
+          sp.position.set((ax + bx) * 0.5, y + 0.24, (az + bz) * 0.5);
+          sp.scale.set(1.38, 0.37, 1);
+          sp.renderOrder = 27;
+          sp.raycast = () => {};
+          this.guideLinesGroup.add(sp);
+        }
+      }
+    }
+
+    if (tickPts.length) {
+      const tGeo = new THREE.BufferGeometry().setFromPoints(tickPts);
+      const tMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.95, depthTest: false });
+      const tLs = new THREE.LineSegments(tGeo, tMat);
+      tLs.renderOrder = 25;
+      tLs.raycast = () => {};
+      this.guideLinesGroup.add(tLs);
+    }
+    this.guideLinesGroup.visible = !this._presentationActive;
+    this.requestRender();
+  }
+
+  /**
+   * Vẽ nét nháp đường gióng đang kéo (0 cấp phát CanvasTexture mỗi khung hình để giữ mượt 60 FPS).
+   */
+  setGuideDraftOverlay(draftLine = null, elevMm = 0) {
+    if (!this.guideDraftGroup || !this.THREE) return;
+    this._disposeOverlayGroup(this.guideDraftGroup);
+    if (!draftLine) {
+      this.requestRender();
+      return;
+    }
+    const THREE = this.THREE;
+    const y = (Number(elevMm) || 0) * MM_TO_M + 0.064;
+    const pool = _getArchPool(THREE);
+    const lib = _buildArchMaterials(THREE, pool, null, false);
+    const ax = (Number(draftLine.ax) || 0) * MM_TO_M;
+    const az = (Number(draftLine.ay) || 0) * MM_TO_M;
+
+    const startDot = new THREE.Mesh(pool.unitSphere, lib.draftWarn);
+    startDot.scale.set(0.16, 0.05, 0.16);
+    startDot.position.set(ax, y + 0.004, az);
+    startDot.renderOrder = 26;
+    startDot.raycast = () => {};
+    this.guideDraftGroup.add(startDot);
+
+    if (Number.isFinite(draftLine.bx) && Number.isFinite(draftLine.by)) {
+      const bx = Number(draftLine.bx) * MM_TO_M;
+      const bz = Number(draftLine.by) * MM_TO_M;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenM = Math.hypot(dx, dz);
+      if (lenM >= 0.01) {
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(ax, y, az),
+          new THREE.Vector3(bx, y, bz)
+        ]);
+        const mat = new THREE.LineDashedMaterial({
+          color: 0xf59e0b,
+          dashSize: 0.28,
+          gapSize: 0.14,
+          transparent: true,
+          opacity: 0.98,
+          depthTest: false
+        });
+        const lineObj = new THREE.Line(geo, mat);
+        lineObj.computeLineDistances();
+        lineObj.renderOrder = 26;
+        lineObj.raycast = () => {};
+        this.guideDraftGroup.add(lineObj);
+
+        const endDot = new THREE.Mesh(pool.unitSphere, lib.draftWarn);
+        endDot.scale.set(0.16, 0.05, 0.16);
+        endDot.position.set(bx, y + 0.004, bz);
+        endDot.renderOrder = 26;
+        endDot.raycast = () => {};
+        this.guideDraftGroup.add(endDot);
+      }
+    }
+    this.guideDraftGroup.visible = !this._presentationActive;
     this.requestRender();
   }
 
@@ -5243,9 +5429,10 @@ export class FactoryScene3D {
     const y = elevMm * MM_TO_M + 0.04;
     const alignPts = [];
     const spacePts = [];
+    const otrackPts = [];
 
     for (const g of guides) {
-      const target = g.kind === 'spacing' ? spacePts : alignPts;
+      const target = g.kind === 'otrack' ? otrackPts : (g.kind === 'spacing' ? spacePts : alignPts);
       target.push(
         new THREE.Vector3(g.x1 * MM_TO_M, y, g.y1 * MM_TO_M),
         new THREE.Vector3(g.x2 * MM_TO_M, y, g.y2 * MM_TO_M)
@@ -5260,6 +5447,21 @@ export class FactoryScene3D {
     if (spacePts.length) {
       const geo = new THREE.BufferGeometry().setFromPoints(spacePts);
       const line = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xfbbf24 }));
+      this.guideGroup.add(line);
+    }
+    if (otrackPts.length) {
+      const geo = new THREE.BufferGeometry().setFromPoints(otrackPts);
+      const mat = new THREE.LineDashedMaterial({
+        color: 0x10b981,
+        dashSize: 0.30,
+        gapSize: 0.16,
+        transparent: true,
+        opacity: 0.94,
+        depthTest: false
+      });
+      const line = new THREE.LineSegments(geo, mat);
+      line.computeLineDistances();
+      line.renderOrder = 25;
       this.guideGroup.add(line);
     }
     this.requestRender();
@@ -5931,6 +6133,112 @@ export class FactoryScene3D {
       }
       if (pathInteractive && this.store.selectedPathId === path.id) {
         this._addPathExcelHandles(path, lvY + 0.02, pathLvGrp);
+      }
+    }
+
+    // 4b. Trụ bịt góc vuông L / T cho tường (khép kín tuyệt đối khe hở góc ngoài theo chiều dày tường)
+    if (!this.store.hideWalls) {
+      const wallCornerMap = new Map();
+      const levelsSortedC = [...(fac.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+      for (const path of fac.paths || []) {
+        if (!path || path.kind !== 'wall') continue;
+        if (!this.store.isLayerVisible(path.layer)) continue;
+        const zone = fac.zones?.find?.(z => z.id === path.zoneId);
+        if (zone && zone.visible === false) continue;
+        const pathLvId = path.levelId || 'lv-1';
+        const st = hasIsolate ? this.store.getSpatialObjectDisplayMode(path, 'path') : 'full';
+        if (hasIsolate && st === 'hidden') continue;
+        const pts = path.points || [];
+        if (pts.length < 2) continue;
+
+        const tw = (path.width || 220) * MM_TO_M;
+        const rawWallHMm = Number(path.height || 3600);
+        const curLvIdx = levelsSortedC.findIndex(l => l.id === pathLvId);
+        const curLvObj = curLvIdx >= 0 ? levelsSortedC[curLvIdx] : null;
+        const upperLvObj = (curLvIdx >= 0 && curLvIdx + 1 < levelsSortedC.length) ? levelsSortedC[curLvIdx + 1] : null;
+        let effWallHMm = rawWallHMm;
+        if (upperLvObj && curLvObj) {
+          const upperSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === upperLvObj.id);
+          const upperThickMm = upperSlabs.length ? Math.max(120, Number(upperSlabs[0].thickness || 160)) : 160;
+          const storySpanMm = Math.max(1200, Number(upperLvObj.elevation || 0) - Number(curLvObj.elevation || 0));
+          if (rawWallHMm >= storySpanMm * 0.70) effWallHMm = Math.max(800, storySpanMm - upperThickMm);
+        }
+        const th = effWallHMm * MM_TO_M;
+        const isSupportingLowerFloor = Boolean(upperLvObj) && pathLvId !== (this.store.activeLevelId || 'lv-1');
+        const useWallCutaway = Boolean(this.store.cutawayWalls && !isSupportingLowerFloor);
+        const lvY = (this.store.getLevelRealElevationMm ? this.store.getLevelRealElevationMm(pathLvId) : this.store.getLevelElevationMm(pathLvId)) * MM_TO_M;
+
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i], b = pts[i + 1];
+          if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 30) continue;
+          for (const ep of [a, b]) {
+            const cKey = `${pathLvId}|${Math.round(ep.x / 20) * 20},${Math.round(ep.y / 20) * 20}`;
+            let rec = wallCornerMap.get(cKey);
+            if (!rec) {
+              rec = { x: ep.x, y: ep.y, lvId: pathLvId, lvY, tw, th, st, useWallCutaway, count: 0 };
+              wallCornerMap.set(cKey, rec);
+            }
+            rec.count++;
+            if (tw > rec.tw) rec.tw = tw;
+            if (th > rec.th) rec.th = th;
+            if (st === 'full') rec.st = 'full';
+          }
+        }
+      }
+
+      if (wallCornerMap.size > 0) {
+        const cornerBodyKey = `wall_corner_body_${lightTheme ? 'L' : 'D'}`;
+        let cornerBodyMat = this.matCache.get(cornerBodyKey);
+        if (!cornerBodyMat) {
+          cornerBodyMat = new THREE.MeshStandardMaterial({
+            color: lightTheme ? 0xf8fafc : 0xe2e8f0,
+            roughness: 0.48,
+            metalness: 0.06,
+            envMapIntensity: 0.78
+          });
+          cornerBodyMat.userData = { _sharedCached: true };
+          this.matCache.set(cornerBodyKey, cornerBodyMat);
+        }
+        let cornerSkirtMat = this.matCache.get('wall_skirt_inox');
+        if (!cornerSkirtMat) {
+          cornerSkirtMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.28, envMapIntensity: 1.05 });
+          cornerSkirtMat.userData = { _sharedCached: true };
+          this.matCache.set('wall_skirt_inox', cornerSkirtMat);
+        }
+        for (const rec of wallCornerMap.values()) {
+          if (rec.count < 2) continue;
+          const wsId = this.store.resolveWorkshopIdForPoint ? this.store.resolveWorkshopIdForPoint(rec.lvId, rec.x, rec.y) : null;
+          const targetGrp = this._getOrCreateWorkshopGroup(rec.lvId, wsId);
+          const cw = Math.max(0.05, rec.tw - 0.002);
+          const cx = rec.x * MM_TO_M;
+          const cz = rec.y * MM_TO_M;
+          if (rec.st === 'ghost') {
+            const gm = new THREE.Mesh(this.unitBox, this._getMat('#64748b', 'ghost', false));
+            gm.scale.set(cw, Math.max(0.1, rec.th - 0.002), cw);
+            gm.position.set(cx, rec.lvY + rec.th * 0.5, cz);
+            targetGrp.add(gm);
+          } else {
+            const skirtH = Math.min(0.13, rec.th * 0.22);
+            const sk = new THREE.Mesh(this.unitBox, cornerSkirtMat);
+            sk.scale.set(cw + 0.012, skirtH, cw + 0.012);
+            sk.position.set(cx, rec.lvY + skirtH * 0.5, cz);
+            targetGrp.add(sk);
+            const postH = rec.useWallCutaway ? Math.min(0.92, rec.th) : rec.th;
+            const bodyH = Math.max(0.05, postH - skirtH);
+            const post = new THREE.Mesh(this.unitBox, cornerBodyMat);
+            post.scale.set(cw, bodyH, cw);
+            post.position.set(cx, rec.lvY + skirtH + bodyH * 0.5, cz);
+            post.castShadow = true;
+            post.receiveShadow = true;
+            targetGrp.add(post);
+            if (!rec.useWallCutaway) {
+              const cap = new THREE.Mesh(this.unitBox, cornerSkirtMat);
+              cap.scale.set(cw + 0.018, 0.052, cw + 0.018);
+              cap.position.set(cx, rec.lvY + rec.th - 0.025, cz);
+              targetGrp.add(cap);
+            }
+          }
+        }
       }
     }
 
@@ -8578,13 +8886,34 @@ export class FactoryScene3D {
     const lowerSegs = (anchors.segments || []).filter(s => s.fromLower);
     const lowerPts = (anchors.points || []).filter(p => p.fromLower || p.hasLowerAnchor);
     const lowerRects = (anchors.rects || []).filter(r => r.fromLower);
-    if (!lowerSegs.length && !lowerPts.length && !lowerRects.length) return;
+
+    // Bổ sung toàn bộ đoạn tường (kể cả tường xiên & đỉnh giữa) từ tầng dưới để xếp chồng tường chuẩn đồng trục
+    const activeElevMm = this.store.getLevelRealElevationMm
+      ? this.store.getLevelRealElevationMm(activeLvId)
+      : (this.store.getLevelElevationMm ? this.store.getLevelElevationMm(activeLvId) : 0);
+    const lowerWallSegs = [];
+    for (const p of this.store.factory?.paths || []) {
+      if (!p || p.kind !== 'wall' || !Array.isArray(p.points) || p.points.length < 2) continue;
+      const pLvId = p.levelId || 'lv-1';
+      if (pLvId === activeLvId) continue;
+      const pElev = this.store.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(pLvId)
+        : (this.store.getLevelElevationMm ? this.store.getLevelElevationMm(pLvId) : 0);
+      if (pElev >= activeElevMm - 50) continue;
+      for (let i = 0; i < p.points.length - 1; i++) {
+        const a = p.points[i], b = p.points[i + 1];
+        if (a && b && Math.hypot(b.x - a.x, b.y - a.y) >= 20) {
+          lowerWallSegs.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y });
+        }
+      }
+    }
+    if (!lowerSegs.length && !lowerWallSegs.length && !lowerPts.length && !lowerRects.length) return;
 
     const expY = (this.store.getLevelExplodeOffsetMm ? this.store.getLevelExplodeOffsetMm(activeLvId) : 0) * MM_TO_M;
     const yPlane = activeRealYM + expY + 0.011;
 
     const dashPts = [];
-    for (const seg of lowerSegs) {
+    for (const seg of [...lowerSegs, ...lowerWallSegs]) {
       dashPts.push(
         new THREE.Vector3(seg.ax * MM_TO_M, yPlane, seg.ay * MM_TO_M),
         new THREE.Vector3(seg.bx * MM_TO_M, yPlane, seg.by * MM_TO_M)
@@ -8651,9 +8980,14 @@ export class FactoryScene3D {
   }
 
   /**
-   * Vòng khóa từ tính phát sáng khi con trỏ bắt dính vào điểm neo đỉnh tường / góc sàn tầng dưới
+   * Ký hiệu bắt điểm CAD OSNAP trực quan tại điểm bắt dính:
+   * - corner: □ Hình vuông xanh lá (xanh ngọc nếu chiếu từ tầng dưới)
+   * - midpoint: △ Tam giác vàng hổ phách
+   * - perp / edge: ⊥ Góc vuông xanh dương (T-junction)
+   * - intersection: × Chữ thập hồng cánh sen
+   * - otrack: ◇ Hình thoi xanh ngọc (gióng suy luận góc xa)
    */
-  setActiveSnapAnchorHighlight(anchorPtMm = null, elevMm = 0) {
+  setActiveSnapAnchorHighlight(anchorPtMm = null, elevMm = 0, snapKind = 'corner') {
     if (!this.snapAnchorRingGroup || !this.THREE) return;
     this._disposeOverlayGroup(this.snapAnchorRingGroup);
     if (!anchorPtMm) {
@@ -8661,32 +8995,78 @@ export class FactoryScene3D {
       return;
     }
     const THREE = this.THREE;
-    const y = elevMm * MM_TO_M + 0.032;
+    const y = elevMm * MM_TO_M + 0.042;
     const x = anchorPtMm.x * MM_TO_M;
     const z = anchorPtMm.z * MM_TO_M;
+    const kind = String(snapKind || anchorPtMm.kind || 'corner');
+    const isLower = Boolean(anchorPtMm.fromLower);
 
-    const ringGeo = new THREE.RingGeometry(0.18, 0.30, 32);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+    const colHex =
+      kind === 'midpoint' ? 0xf59e0b :
+      kind === 'intersection' ? 0xec4899 :
+      (kind === 'perp' || kind === 'edge') ? 0x0ea5e9 :
+      kind === 'otrack' ? 0x34d399 :
+      (isLower ? 0x06b6d4 : 0x10b981);
+
+    const lineMat = new THREE.LineBasicMaterial({
+      color: colHex,
       transparent: true,
-      opacity: 0.95,
-      side: THREE.DoubleSide,
+      opacity: 0.98,
       depthTest: false
     });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = -Math.PI * 0.5;
-    ring.position.set(x, y, z);
-    ring.renderOrder = 28;
-    this.snapAnchorRingGroup.add(ring);
+    const r = 0.24;
+    const pts = [];
+
+    if (kind === 'midpoint') {
+      // △ Tam giác đều trung điểm
+      const p0 = new THREE.Vector3(x, y, z - r * 1.15);
+      const p1 = new THREE.Vector3(x + r * 1.05, y, z + r * 0.85);
+      const p2 = new THREE.Vector3(x - r * 1.05, y, z + r * 0.85);
+      pts.push(p0, p1, p1, p2, p2, p0);
+    } else if (kind === 'intersection') {
+      // × Giao điểm 2 bức tường
+      pts.push(
+        new THREE.Vector3(x - r, y, z - r), new THREE.Vector3(x + r, y, z + r),
+        new THREE.Vector3(x + r, y, z - r), new THREE.Vector3(x - r, y, z + r)
+      );
+    } else if (kind === 'perp' || kind === 'edge') {
+      // ⊥ Chân vuông góc chữ T
+      pts.push(
+        new THREE.Vector3(x - r, y, z + r * 0.65), new THREE.Vector3(x + r, y, z + r * 0.65),
+        new THREE.Vector3(x, y, z + r * 0.65), new THREE.Vector3(x, y, z - r),
+        new THREE.Vector3(x, y, z + r * 0.15), new THREE.Vector3(x + r * 0.45, y, z + r * 0.15),
+        new THREE.Vector3(x + r * 0.45, y, z + r * 0.15), new THREE.Vector3(x + r * 0.45, y, z + r * 0.65)
+      );
+    } else if (kind === 'otrack') {
+      // ◇ Hình thoi gióng góc OTRACK
+      const p0 = new THREE.Vector3(x, y, z - r * 1.1);
+      const p1 = new THREE.Vector3(x + r * 1.1, y, z);
+      const p2 = new THREE.Vector3(x, y, z + r * 1.1);
+      const p3 = new THREE.Vector3(x - r * 1.1, y, z);
+      pts.push(p0, p1, p1, p2, p2, p3, p3, p0);
+    } else {
+      // □ Hình vuông góc tường / đỉnh mút
+      const p0 = new THREE.Vector3(x - r, y, z - r);
+      const p1 = new THREE.Vector3(x + r, y, z - r);
+      const p2 = new THREE.Vector3(x + r, y, z + r);
+      const p3 = new THREE.Vector3(x - r, y, z + r);
+      pts.push(p0, p1, p1, p2, p2, p3, p3, p0);
+    }
+
+    const glyphGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const glyph = new THREE.LineSegments(glyphGeo, lineMat);
+    glyph.renderOrder = 29;
+    glyph.raycast = () => {};
+    this.snapAnchorRingGroup.add(glyph);
 
     const core = new THREE.Mesh(
       this.unitBox,
-      new THREE.MeshBasicMaterial({ color: 0xfbbf24, depthTest: false })
+      new THREE.MeshBasicMaterial({ color: colHex, depthTest: false })
     );
-    core.scale.set(0.16, 0.03, 0.16);
-    core.rotation.y = Math.PI * 0.25;
-    core.position.set(x, y + 0.005, z);
-    core.renderOrder = 29;
+    core.scale.set(0.11, 0.03, 0.11);
+    core.position.set(x, y + 0.004, z);
+    core.renderOrder = 30;
+    core.raycast = () => {};
     this.snapAnchorRingGroup.add(core);
     this.requestRender();
   }

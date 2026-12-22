@@ -2503,7 +2503,7 @@ export function analyzeChutePath(pointsMm = [], opts = {}) {
 /**
  * Tính quỹ đạo trượt trọng lực 3D trong không gian thế giới (đơn vị: mm)
  * từ miệng nạp cao nhất xuống tâm miệng xả / thùng đón cho toàn bộ 11 kiểu ống trượt rác (C1–C7, O1–O4).
- * Trả về mảng điểm có thứ tự: `[{ x, y, z, slopeDeg }]` với `z = baseElevMm + localDzMm`.
+ * Trả về mảng điểm có thứ tự: `[{ x, y, z, slopeDeg, bendDeg }]` với `z = baseElevMm + localDzMm`.
  */
 export function computeChuteSlideTrajectoryMm(part, levels = []) {
   if (!isTrashChutePart(part)) return [];
@@ -2553,7 +2553,7 @@ export function computeChuteSlideTrajectoryMm(part, levels = []) {
       const last = localPts[localPts.length - 1];
       const dropDz = Math.max(150, last.dz - 350);
       if (last.dz - dropDz > 10) {
-        localPts.push({ dx: last.dx, dy: last.dy, dz: dropDz });
+        localPts.push({ dx: last.dx, dy: last.dy, dz: dropDz, _isCatchBinDrop: true });
       }
     }
   } else if (style === 'inclined_tube' || style === 'open_u_trough') {
@@ -2566,7 +2566,7 @@ export function computeChuteSlideTrajectoryMm(part, levels = []) {
     localPts.push({ dx: topX, dy: 0, dz: topDz });
     localPts.push({ dx: botX, dy: 0, dz: botDz });
     if (hasCatchBin) {
-      localPts.push({ dx: botX + (isOpenU ? 380 : 140), dy: 0, dz: 520 });
+      localPts.push({ dx: botX + (isOpenU ? 380 : 140), dy: 0, dz: 520, _isCatchBinDrop: true });
     }
   } else if (style === 'spiral_chute') {
     // Trường hợp 3: Máng trượt xoắn ốc (C4) — đúng 24 bước xoắn khớp hình học scene3d.js
@@ -2602,7 +2602,8 @@ export function computeChuteSlideTrajectoryMm(part, levels = []) {
       localPts.push({
         dx: binLocalX * cd - binLocalY * sd,
         dy: binLocalX * sd + binLocalY * cd,
-        dz: 520
+        dz: 520,
+        _isCatchBinDrop: true
       });
     }
   } else {
@@ -2639,7 +2640,7 @@ export function computeChuteSlideTrajectoryMm(part, levels = []) {
   };
 
   const n = worldRaw.length;
-  return worldRaw.map((pt, i) => {
+  const out = worldRaw.map((pt, i) => {
     const slopeDeg = n < 2
       ? 0
       : (i < n - 1 ? calcSegSlopeDeg(worldRaw[i], worldRaw[i + 1]) : calcSegSlopeDeg(worldRaw[n - 2], worldRaw[n - 1]));
@@ -2647,9 +2648,112 @@ export function computeChuteSlideTrajectoryMm(part, levels = []) {
       x: Math.round(pt.x) || 0,
       y: Math.round(pt.y) || 0,
       z: Math.round(pt.z) || 0,
-      slopeDeg
+      slopeDeg,
+      bendDeg: 0
     };
   });
+
+  for (let i = 1; i < n - 1; i++) {
+    // Điểm rơi tự do từ miệng xả xuống thùng đón không phải khúc cua ống kín
+    if (localPts[i + 1]?._isCatchBinDrop) {
+      out[i].bendDeg = 0;
+      continue;
+    }
+    const a = out[i - 1];
+    const b = out[i];
+    const c = out[i + 1];
+    const v1x = b.x - a.x;
+    const v1y = b.y - a.y;
+    const v1z = b.z - a.z;
+    const v2x = c.x - b.x;
+    const v2y = c.y - b.y;
+    const v2z = c.z - b.z;
+    const l1 = Math.hypot(v1x, v1y, v1z);
+    const l2 = Math.hypot(v2x, v2y, v2z);
+    if (l1 > 1e-3 && l2 > 1e-3) {
+      const cosAng = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y + v1z * v2z) / (l1 * l2)));
+      const deg = (Math.acos(cosAng) * 180) / Math.PI;
+      out[i].bendDeg = Math.round(Math.max(0, Math.min(180, deg)) * 100) / 100;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Đánh giá độ lọt lòng và nguy cơ tắc nghẽn thực tế của kiện rác qua ống trượt
+ * (thuần toán học theo đơn vị mm, không phụ thuộc Three.js).
+ */
+export function evaluateChuteJamRisk(part, levels = []) {
+  const style = part?.chuteStyle || 'inclined_tube';
+  const defaultPipeDiam = style === 'outdoor_canopy' ? 700 : (style === 'outdoor_box' ? 650 : 600);
+  const pipeDiamMm = Math.max(350, Math.min(1200, Math.round(Number(part?.chuteDiameterMm) || defaultPipeDiam)));
+  const innerDiamMm = Math.max(260, pipeDiamMm - 26);
+  const trashDiamMm = Math.max(150, Math.min(1000, Math.round(Number(part?.chuteTrashDiamMm) || 350)));
+  const rawType = typeof part?.chuteTrashType === 'string' ? part.chuteTrashType.trim() : '';
+  const trashType = (rawType === 'bag' || rawType === 'carton' || rawType === 'mixed') ? rawType : 'mixed';
+  const isRound = (
+    style === 'outdoor_round' ||
+    style === 'outdoor_facade' ||
+    style === 'inclined_tube' ||
+    style === 'modular_hdpe'
+  );
+
+  const bagEff = trashDiamMm * 0.90;
+  const cartonEff = trashDiamMm * (isRound ? 1.22 : 1.04);
+  const effMm = trashType === 'bag' ? bagEff : cartonEff;
+  const fillRatio = effMm / innerDiamMm;
+  const fillPct = Math.round(fillRatio * 100);
+
+  const chutePart = part
+    ? (isTrashChutePart(part) ? part : { ...part, shape: 'trash_chute' })
+    : null;
+  const traj = chutePart ? computeChuteSlideTrajectoryMm(chutePart, levels) : [];
+
+  let maxBendDeg = 0;
+  let minSlopeDeg = 90;
+  let maxElbowRatio = 0;
+  const bendCoeff = trashType === 'bag' ? 0.34 : 0.44;
+
+  if (traj.length >= 2) {
+    minSlopeDeg = Infinity;
+    for (let i = 0; i < traj.length; i++) {
+      const s = Number(traj[i].slopeDeg);
+      if (Number.isFinite(s) && s < minSlopeDeg) minSlopeDeg = s;
+    }
+    if (!Number.isFinite(minSlopeDeg)) minSlopeDeg = 90;
+    for (let i = 1; i < traj.length - 1; i++) {
+      const bendDeg = Math.max(0, Math.min(180, Number(traj[i].bendDeg) || 0));
+      if (bendDeg > maxBendDeg) maxBendDeg = bendDeg;
+      const effAperture = innerDiamMm * Math.max(0.40, 1 - bendCoeff * Math.sin(degToRad(Math.min(90, bendDeg))));
+      const elbowRatio = effMm / effAperture;
+      if (elbowRatio > maxElbowRatio) maxElbowRatio = elbowRatio;
+    }
+  }
+
+  const status = (fillRatio >= 0.94 || maxElbowRatio >= 0.94)
+    ? 'jam'
+    : (fillRatio >= 0.72 || maxElbowRatio >= 0.80 || (minSlopeDeg < 28 && fillRatio >= 0.58))
+      ? 'tight'
+      : 'ok';
+
+  const reason = fillRatio >= 0.94
+    ? 'oversize'
+    : (maxElbowRatio >= 0.94 ? 'elbow' : (status === 'tight' ? 'friction' : 'ok'));
+
+  return {
+    pipeDiamMm,
+    innerDiamMm,
+    trashDiamMm,
+    trashType,
+    fillRatio,
+    fillPct,
+    maxBendDeg,
+    minSlopeDeg,
+    maxElbowRatio,
+    status,
+    reason
+  };
 }
 
 /**
@@ -3325,4 +3429,759 @@ export function findArchitecturalMagneticSnap(
   }
 
   return null;
+}
+
+// ==========================================================================
+// Wave 51 — AutoCAD Wall OSNAP (4-Type + Polar OTRACK) & Wall Overlap Clean-Up
+// (Thuần toán học không gian 2D mm, không phụ thuộc Three.js)
+// ==========================================================================
+
+function _roundMm(v) {
+  const r = Math.round(v);
+  return r === 0 ? 0 : r;
+}
+
+function _readPt2DMm(pt) {
+  if (!pt) return null;
+  const x = Number(Array.isArray(pt) ? pt[0] : pt.x);
+  const y = Number(Array.isArray(pt) ? pt[1] : pt.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function _extractWallSegmentsMm(paths, excludePathId = null, fromLower = false) {
+  const segs = [];
+  if (!Array.isArray(paths)) return segs;
+  for (let pi = 0; pi < paths.length; pi++) {
+    const path = paths[pi];
+    if (!path) continue;
+    if (path.kind && path.kind !== 'wall') continue;
+    if (excludePathId != null && path.id != null && path.id === excludePathId) continue;
+    const pts = Array.isArray(path.points) ? path.points : (Array.isArray(path) ? path : null);
+    if (!pts || pts.length < 2) continue;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = _readPt2DMm(pts[i]);
+      const b = _readPt2DMm(pts[i + 1]);
+      if (!a || !b) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 20) continue;
+      segs.push({
+        ax: a.x,
+        ay: a.y,
+        bx: b.x,
+        by: b.y,
+        len,
+        ux: dx / len,
+        uy: dy / len,
+        fromLower: Boolean(fromLower)
+      });
+    }
+  }
+  return segs;
+}
+
+/**
+ * Bắt điểm OSNAP 5 tầng chuẩn AutoCAD cho công cụ vẽ tường (đơn vị: mm):
+ * 1. Corner / Endpoint / Interior Vertex (tol 260 mm, hỗ trợ closedLoop về đỉnh đầu draft)
+ * 2. Wall-Wall Intersection (tol 220 mm)
+ * 3. Midpoint (tol 210 mm)
+ * 4. Perpendicular T-Junction (tol 250 mm) & Wall Body Edge (tol 210 mm)
+ * 5. Polar Ortho Lock (14°) + OTRACK Corner Alignment (tol 180 mm)
+ * Fallback: lưới `gridStep` (giữ khóa trực giao khi đang trong góc 14°).
+ */
+export function findWallOsnapPointMm(rawPt, opts = {}) {
+  const raw = _readPt2DMm(rawPt);
+  if (!raw) {
+    return {
+      x: 0,
+      y: 0,
+      snapped: false,
+      kind: 'grid',
+      fromLower: false,
+      closedLoop: false,
+      otrackGuides: []
+    };
+  }
+
+  const {
+    lastPt = null,
+    draftPts = [],
+    wallPaths = [],
+    lowerWallPaths = [],
+    slabRects = [],
+    guideLines = [],
+    underlaySnap = null,
+    excludePathId = null,
+    gridStep = 250,
+    altFree = false
+  } = opts || {};
+
+  if (altFree) {
+    return {
+      x: _roundMm(Math.round(raw.x / 50) * 50),
+      y: _roundMm(Math.round(raw.y / 50) * 50),
+      snapped: false,
+      kind: 'free',
+      fromLower: false,
+      closedLoop: false,
+      otrackGuides: []
+    };
+  }
+
+  const last = _readPt2DMm(lastPt);
+  const step = Number.isFinite(Number(gridStep)) && Number(gridStep) > 0 ? Number(gridStep) : 250;
+
+  const activeSegs = _extractWallSegmentsMm(wallPaths, excludePathId, false);
+  const lowerSegs = _extractWallSegmentsMm(lowerWallPaths, null, true);
+
+  // Chuẩn hóa guideLines [{ ax, ay, bx, by }]
+  const guideSegs = [];
+  if (Array.isArray(guideLines)) {
+    for (let i = 0; i < guideLines.length; i++) {
+      const g = guideLines[i];
+      if (!g) continue;
+      const ax = Number(g.ax ?? g.x1);
+      const ay = Number(g.ay ?? g.y1);
+      const bx = Number(g.bx ?? g.x2);
+      const by = Number(g.by ?? g.y2);
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) continue;
+      const len = Math.hypot(bx - ax, by - ay);
+      guideSegs.push({
+        ax,
+        ay,
+        bx,
+        by,
+        len,
+        fromLower: Boolean(g.fromLower)
+      });
+    }
+  }
+
+  // Thu thập & khử trùng lặp các góc trong bán kính 10 mm (ưu tiên tầng đang hoạt động & isDraftStart)
+  const corners = [];
+  const pushCorner = (x, y, fromLower = false, isDraftStart = false) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    for (let i = 0; i < corners.length; i++) {
+      const c = corners[i];
+      if (Math.hypot(c.x - x, c.y - y) <= 10) {
+        if (c.fromLower && !fromLower) {
+          c.x = x;
+          c.y = y;
+          c.fromLower = false;
+        }
+        if (isDraftStart) {
+          c.isDraftStart = true;
+          if (c.fromLower) {
+            c.x = x;
+            c.y = y;
+            c.fromLower = false;
+          }
+        }
+        return;
+      }
+    }
+    corners.push({
+      x,
+      y,
+      fromLower: Boolean(fromLower),
+      isDraftStart: Boolean(isDraftStart)
+    });
+  };
+
+  for (let i = 0; i < activeSegs.length; i++) {
+    const s = activeSegs[i];
+    pushCorner(s.ax, s.ay, false, false);
+    pushCorner(s.bx, s.by, false, false);
+  }
+
+  const validDraftPts = [];
+  if (Array.isArray(draftPts)) {
+    for (let i = 0; i < draftPts.length; i++) {
+      const dp = _readPt2DMm(draftPts[i]);
+      if (dp) validDraftPts.push(dp);
+    }
+  }
+  for (let i = 0; i < validDraftPts.length; i++) {
+    const dp = validDraftPts[i];
+    pushCorner(dp.x, dp.y, false, i === 0 && validDraftPts.length >= 3);
+  }
+
+  for (let i = 0; i < guideSegs.length; i++) {
+    const g = guideSegs[i];
+    pushCorner(g.ax, g.ay, g.fromLower, false);
+    pushCorner(g.bx, g.by, g.fromLower, false);
+  }
+
+  const uSnap = _readPt2DMm(underlaySnap);
+  if (uSnap) {
+    pushCorner(uSnap.x, uSnap.y, false, false);
+  }
+
+  if (Array.isArray(slabRects)) {
+    for (let i = 0; i < slabRects.length; i++) {
+      const sr = slabRects[i];
+      if (!sr) continue;
+      const sx = Number(sr.x);
+      const sy = Number(sr.y);
+      const sw = Number(sr.w);
+      const sd = Number(sr.d);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sw) || !Number.isFinite(sd)) continue;
+      const fl = Boolean(sr.fromLower);
+      pushCorner(sx, sy, fl, false);
+      pushCorner(sx + sw, sy, fl, false);
+      pushCorner(sx + sw, sy + sd, fl, false);
+      pushCorner(sx, sy + sd, fl, false);
+    }
+  }
+
+  for (let i = 0; i < lowerSegs.length; i++) {
+    const s = lowerSegs[i];
+    pushCorner(s.ax, s.ay, true, false);
+    pushCorner(s.bx, s.by, true, false);
+  }
+
+  // ------------------------------------------------------------------------
+  // Priority 1 — Corner / Endpoint / Interior Vertex (tol 260 mm)
+  // ------------------------------------------------------------------------
+  let bestCorner = null;
+  let bestCornerScore = Infinity;
+  for (let i = 0; i < corners.length; i++) {
+    const c = corners[i];
+    if (last && !c.isDraftStart && Math.hypot(c.x - last.x, c.y - last.y) <= 10) continue;
+    const d = Math.hypot(raw.x - c.x, raw.y - c.y);
+    if (d > 260) continue;
+    const score = d - (!c.fromLower ? 35 : 0) - (c.isDraftStart ? 35 : 0);
+    if (score < bestCornerScore) {
+      bestCornerScore = score;
+      bestCorner = c;
+    }
+  }
+  if (bestCorner) {
+    return {
+      x: _roundMm(bestCorner.x),
+      y: _roundMm(bestCorner.y),
+      snapped: true,
+      kind: 'corner',
+      fromLower: Boolean(bestCorner.fromLower),
+      closedLoop: Boolean(bestCorner.isDraftStart),
+      otrackGuides: []
+    };
+  }
+
+  // ------------------------------------------------------------------------
+  // Priority 2 — Exact Wall-Wall Intersection (tol 220 mm)
+  // ------------------------------------------------------------------------
+  let bestInter = null;
+  let bestInterD = Infinity;
+  for (let i = 0; i < activeSegs.length; i++) {
+    const s1 = activeSegs[i];
+    const rx = s1.bx - s1.ax;
+    const ry = s1.by - s1.ay;
+    const s1MinX = Math.min(s1.ax, s1.bx);
+    const s1MaxX = Math.max(s1.ax, s1.bx);
+    const s1MinY = Math.min(s1.ay, s1.by);
+    const s1MaxY = Math.max(s1.ay, s1.by);
+    for (let j = i + 1; j < activeSegs.length; j++) {
+      const s2 = activeSegs[j];
+      if (
+        s1MaxX < Math.min(s2.ax, s2.bx) ||
+        Math.max(s2.ax, s2.bx) < s1MinX ||
+        s1MaxY < Math.min(s2.ay, s2.by) ||
+        Math.max(s2.ay, s2.by) < s1MinY
+      ) {
+        continue;
+      }
+      const crossUnit = s1.ux * s2.uy - s1.uy * s2.ux;
+      if (Math.abs(crossUnit) < 1e-4) continue;
+      const sx = s2.bx - s2.ax;
+      const sy = s2.by - s2.ay;
+      const denom = rx * sy - ry * sx;
+      if (Math.abs(denom) < 1e-6) continue;
+      const qpx = s2.ax - s1.ax;
+      const qpy = s2.ay - s1.ay;
+      const t = (qpx * sy - qpy * sx) / denom;
+      const u = (qpx * ry - qpy * rx) / denom;
+      if (t <= 0.02 || t >= 0.98 || u <= 0.02 || u >= 0.98) continue;
+      const ix = s1.ax + t * rx;
+      const iy = s1.ay + t * ry;
+      if (last && Math.hypot(ix - last.x, iy - last.y) <= 10) continue;
+      const d = Math.hypot(raw.x - ix, raw.y - iy);
+      if (d <= 220 && d < bestInterD) {
+        bestInterD = d;
+        bestInter = { x: ix, y: iy };
+      }
+    }
+  }
+  if (bestInter) {
+    return {
+      x: _roundMm(bestInter.x),
+      y: _roundMm(bestInter.y),
+      snapped: true,
+      kind: 'intersection',
+      fromLower: false,
+      closedLoop: false,
+      otrackGuides: []
+    };
+  }
+
+  // ------------------------------------------------------------------------
+  // Priority 3 — Midpoint (tol 210 mm)
+  // ------------------------------------------------------------------------
+  let bestMid = null;
+  let bestMidScore = Infinity;
+  const checkMidSegs = (list) => {
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (s.len < 20) continue;
+      const mx = (s.ax + s.bx) * 0.5;
+      const my = (s.ay + s.by) * 0.5;
+      if (last && Math.hypot(mx - last.x, my - last.y) <= 10) continue;
+      const d = Math.hypot(raw.x - mx, raw.y - my);
+      if (d > 210) continue;
+      const score = d - (!s.fromLower ? 25 : 0);
+      if (score < bestMidScore) {
+        bestMidScore = score;
+        bestMid = { x: mx, y: my, fromLower: Boolean(s.fromLower) };
+      }
+    }
+  };
+  checkMidSegs(activeSegs);
+  checkMidSegs(guideSegs);
+  checkMidSegs(lowerSegs);
+  if (bestMid) {
+    return {
+      x: _roundMm(bestMid.x),
+      y: _roundMm(bestMid.y),
+      snapped: true,
+      kind: 'midpoint',
+      fromLower: bestMid.fromLower,
+      closedLoop: false,
+      otrackGuides: []
+    };
+  }
+
+  // ------------------------------------------------------------------------
+  // Priority 4 — Perpendicular T-Junction (tol 250 mm) & Wall Body Edge (tol 210 mm)
+  // ------------------------------------------------------------------------
+  const allWallSegs = activeSegs.concat(lowerSegs);
+  if (last) {
+    let bestPerp = null;
+    let bestPerpScore = Infinity;
+    for (let i = 0; i < allWallSegs.length; i++) {
+      const s = allWallSegs[i];
+      const projS = (last.x - s.ax) * s.ux + (last.y - s.ay) * s.uy;
+      const t = projS / s.len;
+      if (t < 0.02 || t > 0.98) continue;
+      const fx = s.ax + s.ux * projS;
+      const fy = s.ay + s.uy * projS;
+      if (Math.hypot(fx - last.x, fy - last.y) < 60) continue;
+      const d = Math.hypot(raw.x - fx, raw.y - fy);
+      if (d > 250) continue;
+      const score = d - (!s.fromLower ? 25 : 0);
+      if (score < bestPerpScore) {
+        bestPerpScore = score;
+        bestPerp = { x: fx, y: fy, fromLower: Boolean(s.fromLower) };
+      }
+    }
+    if (bestPerp) {
+      return {
+        x: _roundMm(bestPerp.x),
+        y: _roundMm(bestPerp.y),
+        snapped: true,
+        kind: 'perp',
+        fromLower: bestPerp.fromLower,
+        closedLoop: false,
+        otrackGuides: []
+      };
+    }
+  }
+
+  let bestEdge = null;
+  let bestEdgeScore = Infinity;
+  for (let i = 0; i < allWallSegs.length; i++) {
+    const s = allWallSegs[i];
+    const projS = (raw.x - s.ax) * s.ux + (raw.y - s.ay) * s.uy;
+    const t = projS / s.len;
+    if (t < 0.02 || t > 0.98) continue;
+    const px = s.ax + s.ux * projS;
+    const py = s.ay + s.uy * projS;
+    if (last && Math.hypot(px - last.x, py - last.y) <= 10) continue;
+    const d = Math.hypot(raw.x - px, raw.y - py);
+    if (d > 210) continue;
+    const score = d - (!s.fromLower ? 25 : 0);
+    if (score < bestEdgeScore) {
+      bestEdgeScore = score;
+      bestEdge = { x: px, y: py, fromLower: Boolean(s.fromLower) };
+    }
+  }
+  if (bestEdge) {
+    return {
+      x: _roundMm(bestEdge.x),
+      y: _roundMm(bestEdge.y),
+      snapped: true,
+      kind: 'edge',
+      fromLower: bestEdge.fromLower,
+      closedLoop: false,
+      otrackGuides: []
+    };
+  }
+
+  // ------------------------------------------------------------------------
+  // Priority 5 — AutoCAD Polar / OTRACK Corner Alignment (tol 180 mm)
+  // ------------------------------------------------------------------------
+  let lockAxis = null; // 'h' | 'v' | null
+  let baseX = snapToGrid(raw.x, step);
+  let baseY = snapToGrid(raw.y, step);
+  let probeX = raw.x;
+  let probeY = raw.y;
+
+  if (last) {
+    const dx = raw.x - last.x;
+    const dy = raw.y - last.y;
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+    if (adx >= ady && adx > 1e-6 && ady / adx <= 0.25) {
+      lockAxis = 'h';
+      baseX = snapToGrid(raw.x, step);
+      baseY = last.y;
+      probeX = raw.x;
+      probeY = last.y;
+    } else if (ady > adx && ady > 1e-6 && adx / ady <= 0.25) {
+      lockAxis = 'v';
+      baseX = last.x;
+      baseY = snapToGrid(raw.y, step);
+      probeX = last.x;
+      probeY = raw.y;
+    }
+  }
+
+  let bestCornerX = null;
+  let bestScoreX = Infinity;
+  let bestCornerY = null;
+  let bestScoreY = Infinity;
+
+  for (let i = 0; i < corners.length; i++) {
+    const c = corners[i];
+    if (!last || Math.abs(c.x - last.x) > 10) {
+      const dxC = Math.abs(probeX - c.x);
+      if (dxC <= 180) {
+        const scX = dxC + (c.fromLower ? 20 : 0) + Math.abs(probeY - c.y) * 0.0001;
+        if (scX < bestScoreX) {
+          bestScoreX = scX;
+          bestCornerX = c;
+        }
+      }
+    }
+    if (!last || Math.abs(c.y - last.y) > 10) {
+      const dyC = Math.abs(probeY - c.y);
+      if (dyC <= 180) {
+        const scY = dyC + (c.fromLower ? 20 : 0) + Math.abs(probeX - c.x) * 0.0001;
+        if (scY < bestScoreY) {
+          bestScoreY = scY;
+          bestCornerY = c;
+        }
+      }
+    }
+  }
+
+  let useX = false;
+  let useY = false;
+  if (lockAxis === 'h') {
+    useX = Boolean(bestCornerX);
+  } else if (lockAxis === 'v') {
+    useY = Boolean(bestCornerY);
+  } else {
+    useX = Boolean(bestCornerX);
+    useY = Boolean(bestCornerY);
+  }
+
+  if (useX || useY) {
+    const snapX = _roundMm(useX ? bestCornerX.x : baseX);
+    const snapY = _roundMm(useY ? bestCornerY.y : baseY);
+    const otrackGuides = [];
+    if (useX) {
+      otrackGuides.push({
+        x1: _roundMm(bestCornerX.x),
+        y1: _roundMm(bestCornerX.y),
+        x2: snapX,
+        y2: snapY,
+        kind: 'otrack'
+      });
+    }
+    if (useY) {
+      otrackGuides.push({
+        x1: _roundMm(bestCornerY.x),
+        y1: _roundMm(bestCornerY.y),
+        x2: snapX,
+        y2: snapY,
+        kind: 'otrack'
+      });
+    }
+    const trackFromLower = Boolean(
+      (useX && bestCornerX.fromLower) || (useY && bestCornerY.fromLower)
+    );
+    return {
+      x: snapX,
+      y: snapY,
+      snapped: true,
+      kind: 'otrack',
+      fromLower: trackFromLower,
+      closedLoop: false,
+      otrackGuides
+    };
+  }
+
+  // ------------------------------------------------------------------------
+  // Fallback — Grid (giữ khóa trực giao 14° khi có lastPt)
+  // ------------------------------------------------------------------------
+  return {
+    x: _roundMm(baseX),
+    y: _roundMm(baseY),
+    snapped: false,
+    kind: 'grid',
+    fromLower: false,
+    closedLoop: false,
+    otrackGuides: []
+  };
+}
+
+/**
+ * Làm sạch, khóa tâm nút giao L/T và cắt bỏ các đoạn tường trùng lặp (đơn vị: mm):
+ * 1. Loại đỉnh rác, gộp trùng liên tiếp (< 25 mm), gộp đỉnh thẳng hàng (lệch <= 8 mm).
+ * 2. Bắt đỉnh vào đầu tường hiện có (ưu tiên) hoặc hình chiếu vuông góc lên thân tường (<= tolMm).
+ * 3. Cắt bỏ các khoảng trùng tuyến tính với tường có sẵn (|dot| >= 0.998, khoảng cách <= tolMm, chồng >= 30 mm).
+ * 4. Nối lại các đoạn còn lại liên tục (<= 15 mm) thành mảng polyline sạch tọa độ nguyên mm.
+ */
+export function cleanAndMergeWallPathMm(newPoints = [], existingWallPaths = [], opts = {}) {
+  const tolMm = Number.isFinite(Number(opts?.tolMm)) ? Math.max(0, Number(opts.tolMm)) : 60;
+  const minSegMm = Number.isFinite(Number(opts?.minSegMm)) ? Math.max(1, Number(opts.minSegMm)) : 80;
+
+  // 1. Làm sạch mảng đỉnh đầu vào
+  const rawValid = [];
+  if (Array.isArray(newPoints)) {
+    for (let i = 0; i < newPoints.length; i++) {
+      const p = _readPt2DMm(newPoints[i]);
+      if (p) rawValid.push(p);
+    }
+  }
+  if (rawValid.length < 2) {
+    return { polylines: [], trimmedOverlapCount: 0, originalSegCount: 0, keptSegCount: 0 };
+  }
+
+  const dedup = [rawValid[0]];
+  for (let i = 1; i < rawValid.length; i++) {
+    const prev = dedup[dedup.length - 1];
+    const cur = rawValid[i];
+    if (Math.hypot(cur.x - prev.x, cur.y - prev.y) >= 25) {
+      dedup.push(cur);
+    }
+  }
+  if (dedup.length < 2) {
+    return { polylines: [], trimmedOverlapCount: 0, originalSegCount: 0, keptSegCount: 0 };
+  }
+
+  const isClosed =
+    dedup.length >= 4 &&
+    Math.hypot(dedup[0].x - dedup[dedup.length - 1].x, dedup[0].y - dedup[dedup.length - 1].y) <= 25;
+  if (isClosed) {
+    dedup[dedup.length - 1] = { x: dedup[0].x, y: dedup[0].y };
+  }
+
+  const cleaned = [dedup[0]];
+  for (let i = 1; i < dedup.length; i++) {
+    const cur = dedup[i];
+    while (cleaned.length >= 2) {
+      if (isClosed && i === dedup.length - 1 && cleaned.length <= 3) break;
+      const A = cleaned[cleaned.length - 2];
+      const B = cleaned[cleaned.length - 1];
+      const C = cur;
+      const abx = B.x - A.x;
+      const aby = B.y - A.y;
+      const bcx = C.x - B.x;
+      const bcy = C.y - B.y;
+      const dot = abx * bcx + aby * bcy;
+      const acx = C.x - A.x;
+      const acy = C.y - A.y;
+      const acLen = Math.hypot(acx, acy);
+      const perpDist = acLen > 1e-6
+        ? Math.abs(abx * acy - aby * acx) / acLen
+        : Math.hypot(abx, aby);
+      if (dot > 0 && perpDist <= 8) {
+        cleaned.pop();
+      } else {
+        break;
+      }
+    }
+    cleaned.push(cur);
+  }
+  if (cleaned.length < 2) {
+    return { polylines: [], trimmedOverlapCount: 0, originalSegCount: 0, keptSegCount: 0 };
+  }
+
+  // 2. Thu thập các đoạn & đỉnh tường hiện có (len >= 20)
+  const existSegs = _extractWallSegmentsMm(existingWallPaths, null, false);
+  const existVerts = [];
+  for (let i = 0; i < existSegs.length; i++) {
+    const s = existSegs[i];
+    existVerts.push({ x: s.ax, y: s.ay });
+    existVerts.push({ x: s.bx, y: s.by });
+  }
+
+  // 3. Khóa đỉnh về đỉnh tường có sẵn (ưu tiên) hoặc hình chiếu vuông góc trên thân tường (<= tolMm)
+  const snappedPts = cleaned.map((p) => {
+    let bestVert = null;
+    let bestVertD = tolMm + 1e-9;
+    for (let i = 0; i < existVerts.length; i++) {
+      const v = existVerts[i];
+      const d = Math.hypot(p.x - v.x, p.y - v.y);
+      if (d <= tolMm && d < bestVertD) {
+        bestVertD = d;
+        bestVert = v;
+      }
+    }
+    if (bestVert) {
+      return { x: bestVert.x, y: bestVert.y };
+    }
+
+    let bestProj = null;
+    let bestProjD = tolMm + 1e-9;
+    for (let i = 0; i < existSegs.length; i++) {
+      const s = existSegs[i];
+      const projS = Math.max(0, Math.min(s.len, (p.x - s.ax) * s.ux + (p.y - s.ay) * s.uy));
+      const qx = s.ax + s.ux * projS;
+      const qy = s.ay + s.uy * projS;
+      const d = Math.hypot(p.x - qx, p.y - qy);
+      if (d <= tolMm && d < bestProjD) {
+        bestProjD = d;
+        bestProj = { x: qx, y: qy };
+      }
+    }
+    if (bestProj) {
+      return bestProj;
+    }
+
+    return { x: p.x, y: p.y };
+  });
+
+  // 4. Lọc & cắt các đoạn chồng tuyến tính lên tường có sẵn
+  const remainingSegs = [];
+  let originalSegCount = 0;
+  let keptSegCount = 0;
+  let trimmedOverlapCount = 0;
+
+  for (let i = 0; i < snappedPts.length - 1; i++) {
+    const A = snappedPts[i];
+    const B = snappedPts[i + 1];
+    const dx = B.x - A.x;
+    const dy = B.y - A.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < minSegMm) continue;
+
+    originalSegCount += 1;
+    const ux = dx / segLen;
+    const uy = dy / segLen;
+    const blocked = [];
+
+    for (let j = 0; j < existSegs.length; j++) {
+      const s = existSegs[j];
+      const absDot = Math.abs(ux * s.ux + uy * s.uy);
+      if (absDot < 0.998) continue;
+
+      const distC = Math.abs((s.ax - A.x) * uy - (s.ay - A.y) * ux);
+      const distD = Math.abs((s.bx - A.x) * uy - (s.by - A.y) * ux);
+      if (distC > tolMm || distD > tolMm) continue;
+
+      const tC = ((s.ax - A.x) * ux + (s.ay - A.y) * uy) / segLen;
+      const tD = ((s.bx - A.x) * ux + (s.by - A.y) * uy) / segLen;
+      const t0 = Math.max(0, Math.min(tC, tD));
+      const t1 = Math.min(1, Math.max(tC, tD));
+      if ((t1 - t0) * segLen >= 30) {
+        blocked.push([t0, t1]);
+      }
+    }
+
+    if (blocked.length === 0) {
+      remainingSegs.push({ ax: A.x, ay: A.y, bx: B.x, by: B.y });
+      keptSegCount += 1;
+      continue;
+    }
+
+    blocked.sort((u, v) => u[0] - v[0]);
+    const merged = [[blocked[0][0], blocked[0][1]]];
+    const mergeGapT = 15 / segLen;
+    for (let bi = 1; bi < blocked.length; bi++) {
+      const prev = merged[merged.length - 1];
+      const cur = blocked[bi];
+      if (cur[0] <= prev[1] + mergeGapT) {
+        if (cur[1] > prev[1]) prev[1] = cur[1];
+      } else {
+        merged.push([cur[0], cur[1]]);
+      }
+    }
+
+    trimmedOverlapCount += merged.length;
+
+    let cursorT = 0;
+    for (let mi = 0; mi < merged.length; mi++) {
+      const b0 = merged[mi][0];
+      const b1 = merged[mi][1];
+      if ((b0 - cursorT) * segLen >= minSegMm) {
+        remainingSegs.push({
+          ax: A.x + ux * (cursorT * segLen),
+          ay: A.y + uy * (cursorT * segLen),
+          bx: A.x + ux * (b0 * segLen),
+          by: A.y + uy * (b0 * segLen)
+        });
+        keptSegCount += 1;
+      }
+      if (b1 > cursorT) cursorT = b1;
+    }
+    if ((1 - cursorT) * segLen >= minSegMm) {
+      remainingSegs.push({
+        ax: A.x + ux * (cursorT * segLen),
+        ay: A.y + uy * (cursorT * segLen),
+        bx: B.x,
+        by: B.y
+      });
+      keptSegCount += 1;
+    }
+  }
+
+  // 5. Nối lại các đoạn liên tiếp (khoảng cách <= 15 mm) thành mảng polyline nguyên mm
+  const polylines = [];
+  for (let i = 0; i < remainingSegs.length; i++) {
+    const seg = remainingSegs[i];
+    const aPt = { x: _roundMm(seg.ax), y: _roundMm(seg.ay) };
+    const bPt = { x: _roundMm(seg.bx), y: _roundMm(seg.by) };
+    if (Math.hypot(bPt.x - aPt.x, bPt.y - aPt.y) < 1) continue;
+    const curPoly = polylines.length > 0 ? polylines[polylines.length - 1] : null;
+    if (curPoly) {
+      const prevEnd = curPoly[curPoly.length - 1];
+      if (Math.hypot(prevEnd.x - aPt.x, prevEnd.y - aPt.y) <= 15) {
+        curPoly.push(bPt);
+        continue;
+      }
+    }
+    polylines.push([aPt, bPt]);
+  }
+
+  if (polylines.length >= 2) {
+    const firstPoly = polylines[0];
+    const lastPoly = polylines[polylines.length - 1];
+    const firstStart = firstPoly[0];
+    const lastEnd = lastPoly[lastPoly.length - 1];
+    if (Math.hypot(lastEnd.x - firstStart.x, lastEnd.y - firstStart.y) <= 15) {
+      polylines[polylines.length - 1] = lastPoly.concat(firstPoly.slice(1));
+      polylines.shift();
+    }
+  }
+
+  return {
+    polylines,
+    trimmedOverlapCount,
+    originalSegCount,
+    keptSegCount
+  };
 }

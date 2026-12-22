@@ -11691,3 +11691,170 @@ html[data-graphics="eco"] .mode-switch.di-mode .mode-slider-thumb {
   border-color: rgba(124, 104, 82, 0.28);
   color: #1f1a15;
 }
+
+/* ==================== WAVE 50: CHUTE JAM CONTROLS, COMPACT MAIN MENU & PRESENTATION DECK ==================== */
+.chute-type-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+.chute-type-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chute-jam-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.chute-jam-pill.ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.chute-jam-pill.tight {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+.chute-jam-pill.jam {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+[data-theme="dark"] .chute-jam-pill.ok { color: #6ee7b7; }
+[data-theme="dark"] .chute-jam-pill.tight { color: #fcd34d; }
+[data-theme="dark"] .chute-jam-pill.jam { color: #fca5a5; }
+
+/* Thu gọn thanh menu chính #dynamicIsland (ôm gọn nội dung, nút phụ ưu tiên icon) */
+.dynamic-island {
+  height: 44px;
+  width: max-content;
+  max-width: calc(100vw - 168px);
+  display: inline-flex;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.dynamic-island .di-wing {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+.dynamic-island .di-proj-btn {
+  height: 32px;
+  max-width: 122px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.dynamic-island .di-line-btn {
+  height: 32px;
+  max-width: 126px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.dynamic-island .di-pill-btn {
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.dynamic-island .di-pill-btn.di-icon-only {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+.dynamic-island .di-pill-btn.di-icon-only > span {
+  display: none;
+}
+.dynamic-island .di-play-btn.di-play-compact {
+  height: 32px;
+  padding: 0 9px;
+  gap: 4px;
+  font-size: 12px;
+}
+.dynamic-island .di-play-btn.di-play-compact > span {
+  display: none;
+}
+.dynamic-island .mode-switch.di-mode {
+  height: 34px;
+}
+.dynamic-island .mode-switch.di-mode button {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.dynamic-island .studio-switch {
+  height: 32px;
+}
+.hud-pop button,
+.hud-pop a {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+/* Thu gọn menu Trình chiếu #presentDeck (viên nang gọn ưu tiên icon + popover ⚙ mở lên trên) */
+.present-deck.present-deck-compact {
+  padding: 5px 9px;
+  gap: 5px 6px;
+  border-radius: 18px !important;
+}
+.present-deck-compact .pd-track-btn {
+  height: 28px;
+  max-width: 158px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.present-deck-compact .pd-play-btn.pd-play-icon {
+  height: 28px;
+  width: 34px;
+  padding: 0;
+  justify-content: center;
+}
+.present-deck-compact .pd-play-btn.pd-play-icon > span {
+  display: none;
+}
+.present-deck-compact .pd-chip {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.present-deck-compact .pd-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.present-deck-compact .pd-exit-btn.pd-exit-compact {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.pd-opts-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.pd-opts-pop {
+  bottom: 38px;
+  top: auto !important;
+  right: 0;
+  left: auto;
+  min-width: 168px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pd-opts-pop .pop-toggle {
+  width: 100%;
+  justify-content: flex-start;
+}

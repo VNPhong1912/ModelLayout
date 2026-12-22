@@ -61,7 +61,7 @@
             <a href="./cad.html" id="lnkCadEditor"><i data-ico="ruler"></i> <span data-i18n="cad_editor">Trình sửa CAD</span></a>
           </div>
         </div>
-        <button type="button" id="btnIslandShare" class="di-pill-btn di-share-btn" data-i18n-title="share_menu_open" title="Chia sẻ / Nhập mã">
+        <button type="button" id="btnIslandShare" class="di-pill-btn di-share-btn di-icon-only" data-i18n-title="share_menu_open" title="Chia sẻ / Mã">
           <i data-ico="share" class="ico sm"></i>
           <span data-i18n="share_btn">Chia sẻ</span>
         </button>
@@ -89,13 +89,13 @@
         <div class="mode-slider-thumb" id="modeSliderThumb"></div>
         <button type="button" data-ws="furnish" class="active"><i data-ico="layout" class="ico sm"></i> <span data-i18n="design">Thiết kế</span></button>
         <button type="button" data-ws="sim"><i data-ico="play" class="ico sm"></i> <span data-i18n="simulate">Mô phỏng</span></button>
-        <button type="button" data-ws="present"><i data-ico="eye" class="ico sm"></i> <span data-i18n="present">Trình chiếu</span></button>
+        <button type="button" data-ws="present" title="Trình chiếu (P)"><i data-ico="eye" class="ico sm"></i> <span data-i18n="present">Trình chiếu</span></button>
       </div>
 
-      <!-- Cánh phải: Chạy · Lưu trình · Control Panel -->
+      <!-- Cánh phải: Chạy · Lưu trình · Control Panel (tối giản ưu tiên icon) -->
       <div class="di-wing di-wing-right">
         <div class="di-seg di-sim-quick">
-          <button type="button" id="btnSimPlay" class="di-play-btn" title="Space">
+          <button type="button" id="btnSimPlay" class="di-play-btn di-play-compact" title="Space">
             <i data-ico="play" class="ico sm"></i>
             <span data-i18n="play">Chạy</span>
             <em id="lblIslandSpeed" class="di-speed-tag">1×</em>
@@ -105,11 +105,11 @@
         <span class="di-divider"></span>
 
         <div class="di-seg">
-          <button type="button" id="btnSimRouting" class="di-pill-btn" data-i18n-title="flow" title="Lưu trình">
+          <button type="button" id="btnSimRouting" class="di-pill-btn di-icon-only" data-i18n-title="flow" title="Lưu trình">
             <i data-ico="workflow" class="ico sm"></i>
             <span data-i18n="flow">Lưu trình</span>
           </button>
-          <button type="button" id="btnLineResources" class="di-pill-btn accent-soft" data-i18n-title="control_panel" title="Control Panel (I)">
+          <button type="button" id="btnLineResources" class="di-pill-btn accent-soft di-icon-only" data-i18n-title="control_panel" title="Control Panel (I)">
             <i data-ico="sliders" class="ico sm"></i>
             <span data-i18n="control_panel">Control Panel</span>
           </button>
@@ -212,6 +212,11 @@
         </div>
       </div>
 
+      <!-- Đường gióng căn khoảng cách (Phím L) -->
+      <button class="rail-btn" id="btnGuideLineTool" type="button" data-i18n-title="guide_line_tool" title="Đường gióng (L)">
+        <i data-ico="ruler"></i>
+      </button>
+
       <!-- Ghi hình 60 FPS trực tiếp ở mọi chế độ (Thiết kế / Mô phỏng / Trình chiếu · Alt+R) -->
       <button class="rail-btn rail-rec-btn" id="btnRailRecord" type="button" data-i18n-title="rec_quick_tip" title="Ghi hình 60 FPS (Alt+R)">
         <span class="rec-dot-ico" aria-hidden="true"></span>
@@ -294,8 +299,8 @@
       <div id="presInspectBody" class="pic-body"></div>
     </aside>
 
-    <div id="presentDeck" class="present-deck glass-surface hidden">
-      <!-- Playlist Chuyền (Next / Prev như phát nhạc!) -->
+    <div id="presentDeck" class="present-deck present-deck-compact glass-surface hidden">
+      <!-- Playlist Chuyền -->
       <div class="pd-seg pd-playlist">
         <button type="button" id="btnPresPrev" class="pd-icon-btn" data-i18n-title="pres_prev_line" title="Chuyền trước (←)">⏮</button>
         <div class="menu-anchor pd-track-wrap">
@@ -311,9 +316,9 @@
 
       <span class="di-divider sm"></span>
 
-      <!-- Điều khiển chạy mô phỏng -->
+      <!-- Chạy / Tốc độ (icon gọn) -->
       <div class="pd-seg">
-        <button type="button" id="btnPresPlay" class="pd-play-btn" title="Space">
+        <button type="button" id="btnPresPlay" class="pd-play-btn pd-play-icon" title="Space">
           <i data-ico="play" class="ico sm"></i>
           <span data-i18n="play">Chạy</span>
         </button>
@@ -322,32 +327,38 @@
 
       <span class="di-divider sm"></span>
 
-      <!-- Chế độ Camera Trình chiếu: Góc tĩnh / Bay dọc chuyền (đa góc mặt OP) / Đi bộ (có va chạm) / Bám theo -->
+      <!-- Camera Trình chiếu 1 từ gọn: Tĩnh / Bay / Đi bộ / Bám -->
       <div class="pd-seg pd-cam-group" id="presCamModes">
-        <button type="button" class="pd-chip active" data-pres-cam="free"><span data-i18n="pres_cam_free">Góc tĩnh</span></button>
-        <button type="button" class="pd-chip" data-pres-cam="tour"><span data-i18n="pres_cam_tour">Bay dọc chuyền</span></button>
-        <button type="button" class="pd-chip" data-pres-cam="walk"><span data-i18n="pres_cam_walk">Đi bộ</span></button>
-        <button type="button" class="pd-chip" data-pres-cam="follow"><span data-i18n="pres_cam_follow">Bám theo</span></button>
+        <button type="button" class="pd-chip active" data-pres-cam="free" data-i18n-title="pres_cam_free" title="Góc tĩnh"><span data-i18n="pres_cam_free_s">Tĩnh</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="tour" data-i18n-title="pres_cam_tour" title="Bay dọc chuyền"><span data-i18n="pres_cam_tour_s">Bay</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="walk" data-i18n-title="pres_cam_walk" title="Đi bộ"><span data-i18n="pres_cam_walk_s">Đi bộ</span></button>
+        <button type="button" class="pd-chip" data-pres-cam="follow" data-i18n-title="pres_cam_follow" title="Bám theo"><span data-i18n="pres_cam_follow_s">Bám</span></button>
       </div>
 
       <span class="di-divider sm"></span>
 
-      <!-- Tiện ích trình chiếu: Chỉ chuyền này / Nhãn nổi / Tự chuyển / Thẻ KPI / Chụp PNG / Toàn màn hình / Thoát -->
+      <!-- Gộp 5 tùy chọn hiển thị vào 1 popover ⚙ + các nút icon chụp / quay / toàn màn hình / thoát -->
       <div class="pd-seg">
-        <button type="button" id="btnPresSolo" class="pd-chip" data-i18n-title="pres_solo" title="Chỉ chuyền này"><span data-i18n="pres_solo">Chỉ chuyền này</span></button>
-        <button type="button" id="btnPresLabels" class="pd-chip active" data-i18n-title="pres_labels" title="Nhãn nổi"><span data-i18n="pres_labels">Nhãn nổi</span></button>
-        <button type="button" id="btnPresWalls" class="pd-chip active" data-i18n-title="hide_walls" title="Ẩn tường"><span data-i18n="hide_walls">Ẩn tường</span></button>
-        <button type="button" id="btnPresAutoNext" class="pd-chip" data-i18n-title="pres_auto_next" title="Tự chuyển"><span data-i18n="pres_auto_next">Tự chuyển</span></button>
-        <button type="button" id="btnPresToggleCard" class="pd-chip active" data-i18n-title="pres_kpi_card" title="Thẻ KPI"><span data-i18n="pres_kpi_card">Thẻ KPI</span></button>
-        <button type="button" id="btnPresSnapshot" class="pd-chip" data-i18n-title="pres_snapshot" title="Chụp PNG"><i data-ico="download" class="ico xs"></i> <span data-i18n="pres_snapshot">Chụp PNG</span></button>
+        <div class="menu-anchor pd-opts-wrap">
+          <button type="button" id="btnPresOptsMenu" class="pd-icon-btn" data-i18n-title="pres_opts_tip" title="Tùy chọn hiển thị">
+            <i data-ico="settings" class="ico xs"></i>
+          </button>
+          <div id="presOptsPop" class="hud-pop pd-opts-pop glass-surface hidden">
+            <button type="button" id="btnPresSolo" class="pop-toggle"><i data-ico="spark"></i> <span data-i18n="pres_solo">Chỉ chuyền này</span></button>
+            <button type="button" id="btnPresLabels" class="pop-toggle active"><i data-ico="eye"></i> <span data-i18n="pres_labels">Nhãn nổi</span></button>
+            <button type="button" id="btnPresWalls" class="pop-toggle active"><i data-ico="wall"></i> <span data-i18n="hide_walls">Ẩn tường</span></button>
+            <button type="button" id="btnPresAutoNext" class="pop-toggle"><i data-ico="play"></i> <span data-i18n="pres_auto_next">Tự chuyển</span></button>
+            <button type="button" id="btnPresToggleCard" class="pop-toggle active"><i data-ico="layers"></i> <span data-i18n="pres_kpi_card">Thẻ KPI</span></button>
+          </div>
+        </div>
+        <button type="button" id="btnPresSnapshot" class="pd-icon-btn" data-i18n-title="pres_snapshot" title="Chụp PNG"><i data-ico="download" class="ico xs"></i></button>
         <div class="menu-anchor pd-rec-wrap">
-          <button type="button" id="btnPresRecord" class="pd-chip pd-rec-btn" data-i18n-title="rec_quick_tip" title="Ghi hình 60 FPS (Alt+R)">
+          <button type="button" id="btnPresRecord" class="pd-icon-btn pd-rec-btn" data-i18n-title="rec_quick_tip" title="Quay phim 60 FPS (Alt+R)">
             <span class="rec-dot-ico" aria-hidden="true"></span>
-            <span data-i18n="rec_cinema_btn">Quay phim</span>
           </button>
         </div>
         <button type="button" id="btnPresFullscreen" class="pd-icon-btn" data-i18n-title="pres_fullscreen" title="Toàn màn hình">⛶</button>
-        <button type="button" id="btnPresExit" class="pd-exit-btn" title="Esc"><i data-ico="x" class="ico xs"></i> <span data-i18n="pres_exit">Thoát</span></button>
+        <button type="button" id="btnPresExit" class="pd-exit-btn pd-exit-compact" title="Esc / P"><i data-ico="x" class="ico xs"></i></button>
       </div>
     </div>
 
@@ -1102,6 +1113,9 @@
                   <span>m</span>
                 </div>
               </div>
+              <button type="button" id="btnCopyLowerWalls" class="btool-sub hidden">
+                <i data-ico="layers"></i> <span data-i18n="wall_copy_lower">Chép tường tầng dưới</span>
+              </button>
             </div>
 
             <div class="layout-action-row">

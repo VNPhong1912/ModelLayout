@@ -212,6 +212,16 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     ...((overrides.hasCatchBin !== undefined || tpl.hasCatchBin !== undefined) ? { hasCatchBin: (overrides.hasCatchBin ?? tpl.hasCatchBin) !== false } : {}),
     ...((overrides.chuteAutoDrop !== undefined || tpl.chuteAutoDrop !== undefined) ? { chuteAutoDrop: Boolean(overrides.chuteAutoDrop ?? tpl.chuteAutoDrop) } : {}),
     ...((overrides.chuteXray !== undefined || tpl.chuteXray !== undefined) ? { chuteXray: Boolean(overrides.chuteXray ?? tpl.chuteXray) } : {}),
+    ...((overrides.chuteTrashDiamMm !== undefined || tpl.chuteTrashDiamMm !== undefined)
+      ? { chuteTrashDiamMm: Math.max(150, Math.min(1000, Math.round(Number(overrides.chuteTrashDiamMm ?? tpl.chuteTrashDiamMm) || 350))) }
+      : {}),
+    ...((overrides.chuteTrashType !== undefined || tpl.chuteTrashType !== undefined)
+      ? {
+          chuteTrashType: ['mixed', 'bag', 'carton'].includes(String(overrides.chuteTrashType ?? tpl.chuteTrashType).trim())
+            ? String(overrides.chuteTrashType ?? tpl.chuteTrashType).trim()
+            : 'mixed'
+        }
+      : {}),
     ...((overrides.domain || tpl.domain) ? { domain: overrides.domain || tpl.domain } : {}),
     ...(Boolean(overrides.officeTag ?? tpl.officeTag) ? { officeTag: true } : {}),
     workers: overrides.workers ?? tpl.workers ?? 0,
@@ -339,7 +349,13 @@ export function ensureMultiFloorSchema(project) {
       if (cleanMoi) p.moiRef = cleanMoi;
       else delete p.moiRef;
     }
-    if (p.shape === 'trash_chute' || p.chuteStyle !== undefined || p.chutePath !== undefined) {
+    if (
+      p.shape === 'trash_chute' ||
+      p.chuteStyle !== undefined ||
+      p.chutePath !== undefined ||
+      p.chuteTrashDiamMm !== undefined ||
+      p.chuteTrashType !== undefined
+    ) {
       if (typeof p.chuteStyle === 'string') {
         const cleanStyle = p.chuteStyle.trim();
         if (cleanStyle) p.chuteStyle = cleanStyle;
@@ -358,6 +374,15 @@ export function ensureMultiFloorSchema(project) {
       }
       if (p.chuteXray !== undefined) {
         p.chuteXray = Boolean(p.chuteXray);
+      }
+      if (p.chuteTrashDiamMm !== undefined) {
+        p.chuteTrashDiamMm = Math.max(150, Math.min(1000, Math.round(Number(p.chuteTrashDiamMm) || 350)));
+      }
+      if (p.chuteTrashType !== undefined) {
+        const rawTrashType = typeof p.chuteTrashType === 'string' ? p.chuteTrashType.trim() : '';
+        p.chuteTrashType = (rawTrashType === 'mixed' || rawTrashType === 'bag' || rawTrashType === 'carton')
+          ? rawTrashType
+          : 'mixed';
       }
       if (p.intakeDirDeg !== undefined) {
         p.intakeDirDeg = Number(p.intakeDirDeg) || 0;

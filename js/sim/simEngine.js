@@ -38,7 +38,7 @@ import {
   isSemiAutoGlueDispenserPart,
   isOpPartContract
 } from '../core/assetContract.js';
-import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, resolveTrashChuteSpan, computeChuteSlideTrajectoryMm } from '../core/snap.js';
+import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, resolveTrashChuteSpan, computeChuteSlideTrajectoryMm, evaluateChuteJamRisk } from '../core/snap.js';
 import { normalizeAccessories, LINE_JIG_BY_ID } from '../parts/conveyorAccessories.js';
 import { getStudioPbrTextures } from '../view3d/pbrStudioTextures.js';
 import {
@@ -10802,10 +10802,18 @@ export class FactorySimEngine {
       totalM += Math.max(0.01, segM);
       cumLenM.push(totalM);
     }
-    const kinds = ['bag_dark', 'carton', 'bag_green'];
-    const kind = kinds[Math.abs(kindIdx) % kinds.length];
-    const diamMm = Number(part.chuteDiameterMm) || 600;
-    const sizeM = Math.max(0.24, Math.min(0.58, diamMm * 0.00056));
+    const trashType = ['bag', 'carton', 'mixed'].includes(part.chuteTrashType) ? part.chuteTrashType : 'mixed';
+    let kind = 'bag_dark';
+    if (trashType === 'carton') {
+      kind = 'carton';
+    } else if (trashType === 'bag') {
+      kind = (Math.abs(kindIdx) % 2 === 0) ? 'bag_dark' : 'bag_green';
+    } else {
+      const kinds = ['bag_dark', 'carton', 'bag_green'];
+      kind = kinds[Math.abs(kindIdx) % kinds.length];
+    }
+    const trashDiamMm = Math.max(150, Math.min(1000, Math.round(Number(part.chuteTrashDiamMm) || 350)));
+    const sizeM = trashDiamMm * 0.001;
     const span = resolveTrashChuteSpan(part, levels || []);
     const baseLvId = part.levelId || 'lv-1';
     const spanLevelIds = [baseLvId, ...(span.intakeLevels || []).map(l => l.id).filter(Boolean)];
@@ -10824,6 +10832,7 @@ export class FactorySimEngine {
       speedMps: 0.65,
       settleSec: 0,
       kind,
+      trashDiamMm,
       sizeM,
       x: p0.x,
       y: p0.y,
@@ -10831,9 +10840,33 @@ export class FactorySimEngine {
       yawRad: 0,
       pitchRad: 0,
       rollRad: 0,
-      slowJam: false
+      slowJam: false,
+      jammed: false,
+      jamReason: '',
+      blockedByAhead: false
     });
     return true;
+  }
+
+  _ensureChuteTestRaf() {
+    if (!this.running && typeof requestAnimationFrame === 'function' && !this._chuteTestRaf) {
+      let lastTs = performance.now();
+      const tick = (nowTs) => {
+        this._chuteTestRaf = null;
+        if (this.running || !this.chuteDrops?.length) {
+          if (!this.chuteDrops?.length) this.scene3d?.syncChuteTrashDrops?.([]);
+          return;
+        }
+        const dt = Math.min(0.05, Math.max(0.008, (nowTs - lastTs) * 0.001));
+        lastTs = nowTs;
+        this._stepChuteTrashDrops(dt, false);
+        const hasMoving = this.chuteDrops.some(d => !d.jammed || d.distM >= d.totalM);
+        if (this.chuteDrops.length > 0 && hasMoving && !this.running) {
+          this._chuteTestRaf = requestAnimationFrame(tick);
+        }
+      };
+      this._chuteTestRaf = requestAnimationFrame(tick);
+    }
   }
 
   _stepChuteTrashDrops(dt, autoSpawn = true) {
@@ -10842,12 +10875,22 @@ export class FactorySimEngine {
     if (!this._chuteSpawnClock) this._chuteSpawnClock = new Map();
     const parts = this.store?.factory?.parts || [];
     const levels = this.store?.factory?.levels || [];
+    const chuteMap = new Map();
+    for (const p of parts) {
+      if (p && isTrashChutePart(p)) chuteMap.set(p.id, p);
+    }
 
     if (autoSpawn) {
       let cIdx = 0;
-      for (const p of parts) {
-        if (!p || !isTrashChutePart(p) || p.chuteAutoDrop === false) continue;
+      for (const p of chuteMap.values()) {
+        if (p.chuteAutoDrop === false) continue;
         cIdx++;
+        // Giới hạn tối đa 3 kiện kẹt dồn cục trên cùng 1 ống để nhìn rõ pileup mà không tràn pool
+        let jammedHere = 0;
+        for (let k = 0; k < this.chuteDrops.length; k++) {
+          if (this.chuteDrops[k].partId === p.id && this.chuteDrops[k].jammed) jammedHere++;
+        }
+        if (jammedHere >= 3) continue;
         const prevT = this._chuteSpawnClock.has(p.id)
           ? this._chuteSpawnClock.get(p.id)
           : (1.2 + (cIdx % 3) * 0.9);
@@ -10862,60 +10905,247 @@ export class FactorySimEngine {
     }
 
     if (!this.chuteDrops.length) return;
-    const keep = [];
+
+    // Nhóm các kiện rác theo từng ống và sắp xếp từ trước ra sau (distM lớn nhất đi trước) để tính dồn ứ (pileup)
+    const byPart = new Map();
     for (let i = 0; i < this.chuteDrops.length; i++) {
       const d = this.chuteDrops[i];
-      if (d.distM >= d.totalM) {
-        d.settleSec += safeDt;
-        if (d.settleSec < 1.35) keep.push(d);
-        continue;
+      if (!chuteMap.has(d.partId)) continue;
+      let arr = byPart.get(d.partId);
+      if (!arr) { arr = []; byPart.set(d.partId, arr); }
+      arr.push(d);
+    }
+
+    const keep = [];
+    for (const [partId, group] of byPart.entries()) {
+      const part = chuteMap.get(partId);
+      const style = part?.chuteStyle || 'inclined_tube';
+      const pipeDiamMm = Math.max(350, Math.min(1200, Math.round(Number(part?.chuteDiameterMm) || (style === 'outdoor_canopy' ? 700 : style === 'outdoor_box' ? 650 : 600))));
+      const innerDiamMm = Math.max(260, pipeDiamMm - 26);
+      const isRound = ['outdoor_round', 'outdoor_facade', 'inclined_tube', 'modular_hdpe'].includes(style);
+      const muBase = style === 'modular_hdpe' ? 0.36 : 0.32;
+
+      group.sort((a, b) => (b.distM || 0) - (a.distM || 0));
+
+      let aheadDrop = null;
+      for (let gi = 0; gi < group.length; gi++) {
+        const d = group[gi];
+        if (d.distM >= d.totalM) {
+          d.jammed = false;
+          d.blockedByAhead = false;
+          d.slowJam = false;
+          d.settleSec += safeDt;
+          if (d.settleSec < 1.35) keep.push(d);
+          continue;
+        }
+
+        const isCarton = d.kind === 'carton';
+        const parcelDiamMm = Math.max(150, Math.min(1000, Number(d.trashDiamMm) || Math.round((d.sizeM || 0.35) * 1000)));
+        const effSizeMm = isCarton
+          ? parcelDiamMm * (isRound ? 1.22 : 1.04)
+          : parcelDiamMm * 0.90;
+        const fillRatio = effSizeMm / innerDiamMm;
+
+        // Tìm đoạn hiện tại dọc quỹ đạo 3D
+        let segIdx = 0;
+        while (segIdx < d.cumLenM.length - 2 && d.cumLenM[segIdx + 1] < d.distM) {
+          segIdx++;
+        }
+        const pA = d.traj[segIdx];
+        const pB = d.traj[segIdx + 1] || pA;
+        const slopeDeg = Number.isFinite(pA.slopeDeg) ? pA.slopeDeg : 45;
+        const slopeRad = Math.max(2, Math.min(90, slopeDeg)) * Math.PI / 180;
+        const sinS = Math.sin(slopeRad);
+        const cosS = Math.cos(slopeRad);
+
+        // Cơ chế 1: Kẹt miệng nạp / tiết diện thẳng (quá cỡ so với lòng trong)
+        let jamReason = '';
+        if (fillRatio >= 0.94) {
+          jamReason = 'oversize';
+        }
+
+        // Cơ chế 2: Kẹt tại khớp co / khúc cua gãy góc (bendDeg > 10°)
+        if (!jamReason) {
+          const checkVertexBend = (vIdx) => {
+            if (vIdx <= 0 || vIdx >= d.traj.length - 1) return false;
+            const bDeg = Number(d.traj[vIdx]?.bendDeg) || 0;
+            if (bDeg <= 10) return false;
+            const vDistM = d.cumLenM[vIdx] || 0;
+            if (Math.abs(d.distM - vDistM) > 0.38) return false;
+            const pen = (isCarton ? 0.44 : 0.34) * Math.sin(degToRad(Math.min(90, bDeg)));
+            const elbowApMm = innerDiamMm * Math.max(0.40, 1 - pen);
+            return effSizeMm >= elbowApMm * 0.94;
+          };
+          if (checkVertexBend(segIdx) || checkVertexBend(segIdx + 1)) {
+            jamReason = 'elbow';
+          }
+        }
+
+        // Cơ chế 3: Ma sát thành ống tăng theo tỷ lệ chèn (fillRatio) × độ dốc thực tế
+        const muEff = muBase + Math.max(0, fillRatio - 0.60) * 1.45;
+        const netAccel = 9.81 * (sinS - muEff * cosS);
+        const tightMove = fillRatio >= 0.72 || slopeDeg < 26;
+
+        let blockedByAhead = false;
+        let maxAllowedDist = d.totalM;
+        if (aheadDrop && aheadDrop.distM < aheadDrop.totalM) {
+          const gapM = Math.max(0.24, ((d.sizeM || 0.35) + (aheadDrop.sizeM || 0.35)) * 0.50);
+          maxAllowedDist = Math.max(0, aheadDrop.distM - gapM);
+        }
+
+        if (jamReason === 'oversize') {
+          d.distM = Math.min(d.distM, Math.min(0.22, maxAllowedDist));
+          d.speedMps = 0;
+          d.jammed = true;
+          d.slowJam = true;
+          d.jamReason = 'oversize';
+          d.blockedByAhead = false;
+        } else if (jamReason === 'elbow') {
+          d.speedMps = 0;
+          d.jammed = true;
+          d.slowJam = true;
+          d.jamReason = 'elbow';
+          d.blockedByAhead = false;
+        } else {
+          // Tự động thông tắc khi người dùng nới ống rộng hơn hoặc sửa góc cua!
+          const wasJammed = Boolean(d.jammed);
+          if (wasJammed && netAccel > 0.05 && (!aheadDrop || d.distM < maxAllowedDist - 0.03)) {
+            d.jammed = false;
+            d.jamReason = '';
+            d.blockedByAhead = false;
+            d.speedMps = Math.max(0.48, d.speedMps || 0);
+          }
+
+          if (netAccel <= 0 && slopeDeg < 78) {
+            // Ma sát thắng trọng lực: giảm tốc dần về 0 và đứng hẳn trong ống
+            const decel = Math.min(-0.65, netAccel);
+            d.speedMps = Math.max(0, (d.speedMps || 0) + decel * safeDt);
+            if (d.speedMps <= 0.05) {
+              d.speedMps = 0;
+              d.jammed = true;
+              d.slowJam = true;
+              d.jamReason = 'friction';
+              d.blockedByAhead = false;
+            } else {
+              d.jammed = false;
+              d.slowJam = true;
+              d.jamReason = '';
+            }
+          } else {
+            const maxV = slopeDeg >= 75 ? 6.2 : (tightMove ? 2.1 : 4.2);
+            d.speedMps = Math.min(maxV, (d.speedMps || 0.45) + Math.max(0.45, netAccel) * safeDt);
+            d.jammed = false;
+            d.slowJam = tightMove;
+            d.jamReason = '';
+          }
+
+          if (!d.jammed) {
+            const candDist = d.distM + d.speedMps * safeDt;
+            // Cơ chế 4: Dồn ứ dây chuyền (chạm đuôi kiện đang kẹt hoặc đi chậm phía trước)
+            if (aheadDrop && candDist >= maxAllowedDist) {
+              d.distM = Math.max(0, maxAllowedDist);
+              if (aheadDrop.jammed || aheadDrop.blockedByAhead) {
+                d.speedMps = 0;
+                d.jammed = true;
+                d.slowJam = true;
+                blockedByAhead = true;
+                d.jamReason = aheadDrop.jamReason || 'pileup';
+              } else {
+                d.speedMps = Math.min(d.speedMps, aheadDrop.speedMps || 0.4);
+              }
+            } else {
+              d.distM = Math.min(d.totalM, candDist);
+            }
+          }
+          d.blockedByAhead = blockedByAhead;
+        }
+
+        let curIdx = segIdx;
+        while (curIdx < d.cumLenM.length - 2 && d.cumLenM[curIdx + 1] < d.distM) curIdx++;
+        const a = d.traj[curIdx];
+        const b = d.traj[curIdx + 1] || a;
+        const s0 = d.cumLenM[curIdx];
+        const sLen = Math.max(0.01, (d.cumLenM[curIdx + 1] || d.totalM) - s0);
+        const frac = Math.max(0, Math.min(1, (d.distM - s0) / sLen));
+
+        d.x = a.x + (b.x - a.x) * frac;
+        d.y = a.y + (b.y - a.y) * frac;
+        d.z = a.z + (b.z - a.z) * frac;
+        d.yawRad = -Math.atan2(b.y - a.y, b.x - a.x);
+        if (!d.jammed) {
+          d.pitchRad = (d.distM * 1.4) % (Math.PI * 2);
+          d.rollRad = (d.distM * 0.7) % (Math.PI * 2);
+        }
+        d.upperShown = Array.isArray(d.spanLevelIds)
+          ? d.spanLevelIds.some(lid => lid !== d.levelId && Boolean(this.store?.isLevelShown?.(lid)))
+          : Boolean(d.targetLevelId && this.store?.isLevelShown?.(d.targetLevelId));
+        aheadDrop = d;
+        keep.push(d);
       }
-
-      // Tìm đoạn hiện tại dọc quỹ đạo 3D
-      let segIdx = 0;
-      while (segIdx < d.cumLenM.length - 2 && d.cumLenM[segIdx + 1] < d.distM) {
-        segIdx++;
-      }
-      const pA = d.traj[segIdx];
-      const pB = d.traj[segIdx + 1] || pA;
-      const segStart = d.cumLenM[segIdx];
-      const segLen = Math.max(0.01, (d.cumLenM[segIdx + 1] || d.totalM) - segStart);
-      const slopeDeg = Number.isFinite(pA.slopeDeg) ? pA.slopeDeg : 45;
-      const sinS = Math.sin(Math.max(4, Math.min(90, slopeDeg)) * Math.PI / 180);
-
-      // Gia tốc trọng lực có ma sát trượt; đoạn dốc < 25° trượt chậm rõ rệt để báo trực quan nguy cơ tắc
-      const isLowSlope = slopeDeg < 25;
-      d.slowJam = isLowSlope;
-      if (isLowSlope) {
-        d.speedMps = Math.max(0.32, Math.min(0.62, d.speedMps * 0.90 + 0.08));
-      } else {
-        const accel = 7.4 * sinS;
-        const maxV = slopeDeg >= 75 ? 6.2 : 4.2;
-        d.speedMps = Math.min(maxV, d.speedMps + accel * safeDt);
-      }
-
-      d.distM = Math.min(d.totalM, d.distM + d.speedMps * safeDt);
-      let curIdx = segIdx;
-      while (curIdx < d.cumLenM.length - 2 && d.cumLenM[curIdx + 1] < d.distM) curIdx++;
-      const a = d.traj[curIdx];
-      const b = d.traj[curIdx + 1] || a;
-      const s0 = d.cumLenM[curIdx];
-      const sLen = Math.max(0.01, (d.cumLenM[curIdx + 1] || d.totalM) - s0);
-      const frac = Math.max(0, Math.min(1, (d.distM - s0) / sLen));
-
-      d.x = a.x + (b.x - a.x) * frac;
-      d.y = a.y + (b.y - a.y) * frac;
-      d.z = a.z + (b.z - a.z) * frac;
-      d.yawRad = -Math.atan2(b.y - a.y, b.x - a.x);
-      d.pitchRad = (d.distM * 1.4) % (Math.PI * 2);
-      d.rollRad = (d.distM * 0.7) % (Math.PI * 2);
-      d.upperShown = Array.isArray(d.spanLevelIds)
-        ? d.spanLevelIds.some(lid => lid !== d.levelId && Boolean(this.store?.isLevelShown?.(lid)))
-        : Boolean(d.targetLevelId && this.store?.isLevelShown?.(d.targetLevelId));
-      keep.push(d);
     }
     this.chuteDrops = keep;
     this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
+  }
+
+  /**
+   * Đếm số kiện rác đang bị kẹt trên 1 ống (hoặc toàn xưởng nếu partId=null).
+   */
+  getChuteJamCount(partId = null) {
+    if (!Array.isArray(this.chuteDrops) || !this.chuteDrops.length) return 0;
+    let cnt = 0;
+    for (let i = 0; i < this.chuteDrops.length; i++) {
+      const d = this.chuteDrops[i];
+      if (d?.jammed && (!partId || d.partId === partId)) cnt++;
+    }
+    return cnt;
+  }
+
+  /**
+   * Thông tắc: xóa các kiện rác đang chạy/kẹt trong 1 ống (hoặc toàn bộ ống) và trả vỏ X-Ray về trạng thái mặc định.
+   */
+  clearChuteDrops(partId = null) {
+    if (!Array.isArray(this.chuteDrops)) this.chuteDrops = [];
+    if (partId) {
+      this.chuteDrops = this.chuteDrops.filter(d => d?.partId !== partId);
+    } else {
+      this.chuteDrops = [];
+    }
+    if (!this.chuteDrops.length && this._chuteTestRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._chuteTestRaf);
+      this._chuteTestRaf = null;
+    }
+    this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
+  }
+
+  /**
+   * Đánh giá lại tức thì các kiện rác đang kẹt khi người dùng đổi độ rộng ống / cỡ rác / đường ống
+   * để kiện rác tự giải phóng và trượt tiếp ngay cả khi đang ở chế độ Thiết kế.
+   */
+  reevaluateChuteDrops(partId = null) {
+    if (!Array.isArray(this.chuteDrops) || !this.chuteDrops.length) return;
+    const parts = this.store?.factory?.parts || [];
+    const levels = this.store?.factory?.levels || [];
+    for (const d of this.chuteDrops) {
+      if (partId && d.partId !== partId) continue;
+      const p = parts.find(x => x && x.id === d.partId && isTrashChutePart(x));
+      if (!p) continue;
+      const traj = computeChuteSlideTrajectoryMm(p, levels);
+      if (traj && traj.length >= 2) {
+        const cumLenM = [0];
+        let totalM = 0;
+        for (let i = 1; i < traj.length; i++) {
+          const a = traj[i - 1], b = traj[i];
+          totalM += Math.max(0.01, Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) * 0.001);
+          cumLenM.push(totalM);
+        }
+        d.traj = traj;
+        d.cumLenM = cumLenM;
+        d.totalM = totalM;
+        d.distM = Math.min(d.distM, totalM);
+      }
+    }
+    this._stepChuteTrashDrops(0.016, false);
+    this._ensureChuteTestRaf();
   }
 
   /**
@@ -10926,36 +11156,17 @@ export class FactorySimEngine {
     const levels = this.store?.factory?.levels || [];
     const part = parts.find(p => p && p.id === partId && isTrashChutePart(p));
     if (!part) return false;
-    const ensureTestRaf = () => {
-      if (!this.running && typeof requestAnimationFrame === 'function' && !this._chuteTestRaf) {
-        let lastTs = performance.now();
-        const tick = (nowTs) => {
-          this._chuteTestRaf = null;
-          if (this.running || !this.chuteDrops?.length) {
-            if (!this.chuteDrops?.length) this.scene3d?.syncChuteTrashDrops?.([]);
-            return;
-          }
-          const dt = Math.min(0.05, Math.max(0.008, (nowTs - lastTs) * 0.001));
-          lastTs = nowTs;
-          this._stepChuteTrashDrops(dt, false);
-          if (this.chuteDrops.length > 0 && !this.running) {
-            this._chuteTestRaf = requestAnimationFrame(tick);
-          }
-        };
-        this._chuteTestRaf = requestAnimationFrame(tick);
-      }
-    };
     const spawned1 = this._spawnChuteDropForPart(part, levels, 0);
     if (!spawned1) return false;
     setTimeout(() => {
       const liveP = (this.store?.factory?.parts || []).find(p => p && p.id === partId);
       if (liveP && this._spawnChuteDropForPart(liveP, this.store?.factory?.levels || [], 1)) {
-        this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
-        ensureTestRaf();
+        this._stepChuteTrashDrops(0.016, false);
+        this._ensureChuteTestRaf();
       }
     }, 420);
-    this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
-    ensureTestRaf();
+    this._stepChuteTrashDrops(0.016, false);
+    this._ensureChuteTestRaf();
     return true;
   }
 
