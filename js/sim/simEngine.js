@@ -38,7 +38,7 @@ import {
   isSemiAutoGlueDispenserPart,
   isOpPartContract
 } from '../core/assetContract.js';
-import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, computeChuteSlideTrajectoryMm } from '../core/snap.js';
+import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, resolveTrashChuteSpan, computeChuteSlideTrajectoryMm } from '../core/snap.js';
 import { normalizeAccessories, LINE_JIG_BY_ID } from '../parts/conveyorAccessories.js';
 import { getStudioPbrTextures } from '../view3d/pbrStudioTextures.js';
 import {
@@ -10805,12 +10805,18 @@ export class FactorySimEngine {
     const kinds = ['bag_dark', 'carton', 'bag_green'];
     const kind = kinds[Math.abs(kindIdx) % kinds.length];
     const diamMm = Number(part.chuteDiameterMm) || 600;
-    const sizeM = Math.max(0.22, Math.min(0.46, diamMm * 0.00050));
+    const sizeM = Math.max(0.24, Math.min(0.58, diamMm * 0.00056));
+    const span = resolveTrashChuteSpan(part, levels || []);
+    const baseLvId = part.levelId || 'lv-1';
+    const spanLevelIds = [baseLvId, ...(span.intakeLevels || []).map(l => l.id).filter(Boolean)];
+    const upperShown = spanLevelIds.some(lid => lid !== baseLvId && Boolean(this.store?.isLevelShown?.(lid)));
     const p0 = traj[0];
     this.chuteDrops.push({
       partId: part.id,
-      levelId: part.levelId || 'lv-1',
+      levelId: baseLvId,
       targetLevelId: part.targetLevelId || null,
+      spanLevelIds,
+      upperShown,
       traj,
       cumLenM,
       totalM,
@@ -10903,7 +10909,9 @@ export class FactorySimEngine {
       d.yawRad = -Math.atan2(b.y - a.y, b.x - a.x);
       d.pitchRad = (d.distM * 1.4) % (Math.PI * 2);
       d.rollRad = (d.distM * 0.7) % (Math.PI * 2);
-      d.upperShown = Boolean(d.targetLevelId && this.store?.isLevelShown?.(d.targetLevelId));
+      d.upperShown = Array.isArray(d.spanLevelIds)
+        ? d.spanLevelIds.some(lid => lid !== d.levelId && Boolean(this.store?.isLevelShown?.(lid)))
+        : Boolean(d.targetLevelId && this.store?.isLevelShown?.(d.targetLevelId));
       keep.push(d);
     }
     this.chuteDrops = keep;
@@ -10918,31 +10926,36 @@ export class FactorySimEngine {
     const levels = this.store?.factory?.levels || [];
     const part = parts.find(p => p && p.id === partId && isTrashChutePart(p));
     if (!part) return false;
+    const ensureTestRaf = () => {
+      if (!this.running && typeof requestAnimationFrame === 'function' && !this._chuteTestRaf) {
+        let lastTs = performance.now();
+        const tick = (nowTs) => {
+          this._chuteTestRaf = null;
+          if (this.running || !this.chuteDrops?.length) {
+            if (!this.chuteDrops?.length) this.scene3d?.syncChuteTrashDrops?.([]);
+            return;
+          }
+          const dt = Math.min(0.05, Math.max(0.008, (nowTs - lastTs) * 0.001));
+          lastTs = nowTs;
+          this._stepChuteTrashDrops(dt, false);
+          if (this.chuteDrops.length > 0 && !this.running) {
+            this._chuteTestRaf = requestAnimationFrame(tick);
+          }
+        };
+        this._chuteTestRaf = requestAnimationFrame(tick);
+      }
+    };
     const spawned1 = this._spawnChuteDropForPart(part, levels, 0);
     if (!spawned1) return false;
     setTimeout(() => {
       const liveP = (this.store?.factory?.parts || []).find(p => p && p.id === partId);
-      if (liveP) this._spawnChuteDropForPart(liveP, this.store?.factory?.levels || [], 1);
+      if (liveP && this._spawnChuteDropForPart(liveP, this.store?.factory?.levels || [], 1)) {
+        this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
+        ensureTestRaf();
+      }
     }, 420);
     this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
-
-    if (!this.running && typeof requestAnimationFrame === 'function' && !this._chuteTestRaf) {
-      let lastTs = performance.now();
-      const tick = (nowTs) => {
-        this._chuteTestRaf = null;
-        if (this.running || !this.chuteDrops?.length) {
-          if (!this.chuteDrops?.length) this.scene3d?.syncChuteTrashDrops?.([]);
-          return;
-        }
-        const dt = Math.min(0.05, Math.max(0.008, (nowTs - lastTs) * 0.001));
-        lastTs = nowTs;
-        this._stepChuteTrashDrops(dt, false);
-        if (this.chuteDrops.length > 0 && !this.running) {
-          this._chuteTestRaf = requestAnimationFrame(tick);
-        }
-      };
-      this._chuteTestRaf = requestAnimationFrame(tick);
-    }
+    ensureTestRaf();
     return true;
   }
 

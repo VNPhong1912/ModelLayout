@@ -166,6 +166,15 @@ function _buildArchMaterials(THREE, pool, tex, isThumb = false) {
     binGreen: mat('chute_bin_green', { color: 0x2f8548, roughness: 0.44, metalness: 0.10 }),
     binAmber: mat('chute_bin_amber', { color: 0xc2863a, roughness: 0.44, metalness: 0.10 }),
     canopyRoof: mat('chute_canopy_roof', { color: 0x64748b, roughness: 0.44, metalness: 0.64 }),
+    chuteXrayShell: mat('chute_xray_shell', {
+      color: 0xbfe6ff,
+      roughness: 0.16,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.FrontSide
+    }),
     concretePad: mat('chute_concrete_pad', { color: 0x9ca3af, roughness: 0.88, metalness: 0.04 }),
     nodeCyan: mat('chute_node_cyan', { color: 0x06b6d4, emissive: 0x0891b2, emissiveIntensity: 0.48, roughness: 0.28, metalness: 0.15 }),
     draftOk: mat('chute_draft_ok', { color: 0x10b981, emissive: 0x059669, emissiveIntensity: 0.35, transparent: true, opacity: 0.78, roughness: 0.35 }),
@@ -720,6 +729,19 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
     const intakeRad = -degToRad(Number(part.intakeDirDeg) || 0);
     const dischargeRad = -degToRad(Number(part.dischargeDirDeg) || 0);
     const hasCatchBin = part.hasCatchBin !== false;
+    const chuteXrayOn = !isThumb && state === 'full' && Boolean(opts.chuteXray || part.chuteXray);
+    const markShell = (mesh) => {
+      if (!mesh) return mesh;
+      mesh.userData.isChuteShell = true;
+      mesh.userData.solidMat = mesh.material;
+      mesh.userData.solidCastShadow = mesh.castShadow;
+      if (chuteXrayOn) {
+        mesh.material = lib.chuteXrayShell;
+        mesh.castShadow = false;
+        mesh.renderOrder = 1;
+      }
+      return mesh;
+    };
 
     const addBoxRot = (sx, sy, sz, px, py, pz, matObj, fallbackHex, target = g, rx = 0, ry = 0, rz = 0, cast = true) => {
       const m = addBox(sx, sy, sz, px, py, pz, matObj, fallbackHex, target, rz, cast);
@@ -824,7 +846,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
 
       if (profStyle === 'outdoor_box') {
         // O2: Ống hộp vuông kín mạ kẽm + bích nối bulông + cửa thăm chống kẹt bên hông
-        addBox(diamM, diamM, segLen + 0.04, 0, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
+        markShell(addBox(diamM, diamM, segLen + 0.04, 0, 0, 0, lib.galvFrame, '#94a3b8', segGrp));
         const modCnt = Math.max(1, Math.round(segLen / 1.65));
         for (let mi = 0; mi <= modCnt; mi++) {
           const lz = ((mi / modCnt) - 0.5) * segLen;
@@ -835,9 +857,9 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
           const hatchCnt = Math.max(1, Math.floor(segLen / 2.2));
           for (let hi = 0; hi < hatchCnt; hi++) {
             const hz = ((hi + 0.5) / hatchCnt - 0.5) * segLen;
-            addBox(0.045, diamM * 0.56, 0.56, diamM * 0.5 + 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp);
+            markShell(addBox(0.045, diamM * 0.56, 0.56, diamM * 0.5 + 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp));
             addBox(0.06, 0.14, 0.05, diamM * 0.5 + 0.045, 0, hz + 0.22, lib.steelDark, '#334155', segGrp);
-            addBox(0.045, diamM * 0.56, 0.56, -diamM * 0.5 - 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp);
+            markShell(addBox(0.045, diamM * 0.56, 0.56, -diamM * 0.5 - 0.02, 0, hz, lib.inox, '#cbd5e1', segGrp));
           }
         }
       } else if (profStyle === 'outdoor_canopy' || profStyle === 'open_u_trough') {
@@ -845,8 +867,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         const tw = Math.max(0.55, diamM);
         const wallH = Math.max(0.28, tw * 0.44);
         addBox(tw, 0.05, segLen + 0.04, 0, -wallH * 0.5, 0, lib.inox, '#cbd5e1', segGrp);
-        addBox(0.045, wallH, segLen + 0.04, -tw * 0.5 + 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
-        addBox(0.045, wallH, segLen + 0.04, tw * 0.5 - 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp);
+        markShell(addBox(0.045, wallH, segLen + 0.04, -tw * 0.5 + 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp));
+        markShell(addBox(0.045, wallH, segLen + 0.04, tw * 0.5 - 0.022, 0, 0, lib.galvFrame, '#94a3b8', segGrp));
         if (profStyle === 'outdoor_canopy') {
           const archR = tw * 0.56;
           const facets = 5;
@@ -856,7 +878,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
             const fx = Math.sin(a) * archR;
             const fy = wallH * 0.45 + Math.cos(a) * archR * 0.72;
             const chordW = archR * stepA * 1.12;
-            addBoxRot(chordW, 0.036, segLen + 0.08, fx, fy, 0, lib.canopyRoof, '#64748b', segGrp, 0, 0, -a);
+            markShell(addBoxRot(chordW, 0.036, segLen + 0.08, fx, fy, 0, lib.canopyRoof, '#64748b', segGrp, 0, 0, -a));
           }
           const ribCnt = Math.max(2, Math.round(segLen / 1.35));
           for (let ri = 0; ri <= ribCnt; ri++) {
@@ -869,7 +891,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         addBox(tw + 0.05, 0.06, 0.24, 0, -wallH * 0.5 - 0.01, segLen * 0.5 - 0.14, lib.hazard, '#eab308', segGrp);
       } else {
         // O1 / O4 / Ống tròn bích kín mạ kẽm ngoài trời (mô-đun 1.55m nối bích + gioăng EPDM)
-        addCylRot(diamM, segLen + 0.04, 0, 0, 0, lib.inox, '#cbd5e1', segGrp, Math.PI * 0.5, 0, 0);
+        markShell(addCylRot(diamM, segLen + 0.04, 0, 0, 0, lib.inox, '#cbd5e1', segGrp, Math.PI * 0.5, 0, 0));
         const modCnt = Math.max(1, Math.round(segLen / 1.55));
         for (let mi = 0; mi <= modCnt; mi++) {
           const lz = ((mi / modCnt) - 0.5) * segLen;
@@ -980,10 +1002,10 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       for (let i = 1; i < ptsM.length - 1; i++) {
         const pt = ptsM[i];
         if (style === 'outdoor_box' || style === 'outdoor_canopy') {
-          addBox(diamM * 1.12, diamM * 1.12, diamM * 1.12, pt.x, pt.y, pt.z, lib.galvFrame, '#94a3b8');
+          markShell(addBox(diamM * 1.12, diamM * 1.12, diamM * 1.12, pt.x, pt.y, pt.z, lib.galvFrame, '#94a3b8'));
           addBox(diamM * 1.18, diamM * 0.14, diamM * 1.18, pt.x, pt.y + diamM * 0.52, pt.z, lib.steelDark, '#334155');
         } else {
-          addSphere(diamM * 1.08, pt.x, pt.y, pt.z, lib.inox, '#cbd5e1');
+          markShell(addSphere(diamM * 1.08, pt.x, pt.y, pt.z, lib.inox, '#cbd5e1'));
         }
         if (autoSupp && pt.y >= 1.05) {
           const segYaw = -Math.atan2(ptsM[i + 1].z - ptsM[i].z, ptsM[i + 1].x - ptsM[i].x);
@@ -1017,11 +1039,11 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       outGrp.rotation.y = endYaw + dischargeRad;
       const dropMouthY = Math.max(0.55, pLast.y);
       if (style === 'outdoor_box') {
-        addBox(diamM * 0.96, 0.42, diamM * 0.96, 0, dropMouthY - 0.14, 0, lib.galvFrame, '#94a3b8', outGrp);
+        markShell(addBox(diamM * 0.96, 0.42, diamM * 0.96, 0, dropMouthY - 0.14, 0, lib.galvFrame, '#94a3b8', outGrp));
         addBox(diamM * 1.04, 0.07, diamM * 1.04, 0, dropMouthY - 0.32, 0, lib.hazard, '#eab308', outGrp);
       } else {
-        addSphere(diamM * 1.04, 0, dropMouthY, 0, lib.inox, '#cbd5e1', outGrp);
-        addCyl(diamM * 0.94, 0.42, 0.04, dropMouthY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+        markShell(addSphere(diamM * 1.04, 0, dropMouthY, 0, lib.inox, '#cbd5e1', outGrp));
+        markShell(addCyl(diamM * 0.94, 0.42, 0.04, dropMouthY - 0.22, 0, lib.steelDark, '#475569', outGrp));
       }
       if (hasCatchBin) {
         addOutdoorBinBay(outGrp, 0.12, 0, 0, style === 'outdoor_canopy', style !== 'outdoor_box');
@@ -1081,8 +1103,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const outGrp = new THREE.Group();
       outGrp.position.set(botX, 0, 0);
       outGrp.rotation.y = dischargeRad;
-      addSphere(diamM * 1.05, 0, botY, 0, lib.inox, '#cbd5e1', outGrp);
-      addCyl(diamM * 0.92, 0.38, 0.06, botY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+      markShell(addSphere(diamM * 1.05, 0, botY, 0, lib.inox, '#cbd5e1', outGrp));
+      markShell(addCyl(diamM * 0.92, 0.38, 0.06, botY - 0.22, 0, lib.steelDark, '#475569', outGrp));
       if (hasCatchBin) {
         addOutdoorBinBay(outGrp, 0.10, 0, 0, false, true);
       }
@@ -1117,7 +1139,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const outGrp = new THREE.Group();
       outGrp.position.set(botX, 0, 0);
       outGrp.rotation.y = dischargeRad;
-      addBox(diamM * 0.96, 0.40, diamM * 0.96, 0.04, botY - 0.15, 0, lib.galvFrame, '#94a3b8', outGrp);
+      markShell(addBox(diamM * 0.96, 0.40, diamM * 0.96, 0.04, botY - 0.15, 0, lib.galvFrame, '#94a3b8', outGrp));
       addBox(diamM * 1.04, 0.075, diamM * 1.04, 0.04, botY - 0.34, 0, lib.hazard, '#eab308', outGrp);
       if (hasCatchBin) {
         addOutdoorBinBay(outGrp, 0.14, 0, 0, false, false);
@@ -1186,8 +1208,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
           const inGrp = new THREE.Group();
           inGrp.position.set(ix, iy + 0.72, pipeZ);
           inGrp.rotation.y = intakeRad;
-          addSphere(diamM * 1.04, 0, 0, 0, lib.inox, '#cbd5e1', inGrp);
-          addBoxRot(diamM * 0.88, diamM * 0.76, 0.62, 0, 0.14, -diamM * 0.48 - 0.18, lib.galvFrame, '#94a3b8', inGrp, 0.22, 0, 0);
+          markShell(addSphere(diamM * 1.04, 0, 0, 0, lib.inox, '#cbd5e1', inGrp));
+          markShell(addBoxRot(diamM * 0.88, diamM * 0.76, 0.62, 0, 0.14, -diamM * 0.48 - 0.18, lib.galvFrame, '#94a3b8', inGrp, 0.22, 0, 0));
           addBox(diamM + 0.18, diamM + 0.16, 0.08, 0, 0.20, -diamM * 0.5 - 0.44, lib.steelDark, '#334155', inGrp);
           addBox(diamM * 0.80, diamM * 0.62, 0.05, 0, 0.20, -diamM * 0.5 - 0.49, lib.yellow, '#eab308', inGrp);
           g.add(inGrp);
@@ -1198,8 +1220,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const outGrp = new THREE.Group();
       outGrp.position.set(botX, 0, pipeZ);
       outGrp.rotation.y = dischargeRad;
-      addSphere(diamM * 1.04, 0, botY, 0, lib.inox, '#cbd5e1', outGrp);
-      addCyl(diamM * 0.90, 0.36, 0.04, botY - 0.22, 0, lib.steelDark, '#475569', outGrp);
+      markShell(addSphere(diamM * 1.04, 0, botY, 0, lib.inox, '#cbd5e1', outGrp));
+      markShell(addCyl(diamM * 0.90, 0.36, 0.04, botY - 0.22, 0, lib.steelDark, '#475569', outGrp));
       if (hasCatchBin) {
         addOutdoorBinBay(outGrp, 0.08, 0.12, 0, false, true);
       }
@@ -1229,7 +1251,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const tubeGrp = new THREE.Group();
       tubeGrp.position.set(midX, midY, 0);
       tubeGrp.rotation.z = tiltZ;
-      addCyl(tubeD, tubeLen, 0, 0, 0, lib.inox, '#cbd5e1', tubeGrp);
+      markShell(addCyl(tubeD, tubeLen, 0, 0, 0, lib.inox, '#cbd5e1', tubeGrp));
       const collarCount = Math.max(2, Math.round(tubeLen / 1.35));
       for (let ci = 0; ci < collarCount; ci++) {
         const frac = (ci + 0.5) / collarCount - 0.5;
@@ -1253,7 +1275,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.18);
       const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
 
-      addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, 0, lib.inox, '#d9e1e8');
+      markShell(addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, 0, lib.inox, '#d9e1e8'));
       if (!omitUpperIntakes) {
         addBox(ductW + 0.06, 0.07, ductW + 0.06, 0, shaftTopY + 0.03, 0, lib.aluSilver, '#94a3b8');
       }
@@ -1279,8 +1301,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
 
       const outGrp = new THREE.Group();
       outGrp.rotation.y = dischargeRad;
-      addBoxRot(ductW * 0.94, 0.56, ductW * 0.94, 0.14, shaftBotY - 0.16, 0, lib.inox, '#cbd5e1', outGrp, 0, 0, 0.42);
-      addBox(ductW * 0.92, 0.26, ductW * 0.92, 0.34, shaftBotY - 0.38, 0, lib.aluSilver, '#cbd5e1', outGrp);
+      markShell(addBoxRot(ductW * 0.94, 0.56, ductW * 0.94, 0.14, shaftBotY - 0.16, 0, lib.inox, '#cbd5e1', outGrp, 0, 0, 0.42));
+      markShell(addBox(ductW * 0.92, 0.26, ductW * 0.92, 0.34, shaftBotY - 0.38, 0, lib.aluSilver, '#cbd5e1', outGrp));
       if (hasCatchBin) {
         addCatchBin(outGrp, 0.36, 0, 0.82, 0.74, 0.60, lib.panelGray, '#cbd5e1', false);
       }
@@ -1307,8 +1329,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       uGrp.position.set(midX, midY, 0);
       uGrp.rotation.z = pitchZ;
       addBox(slideLen, 0.045, troughW, 0, 0, 0, lib.inox, '#e2e8f0', uGrp);
-      addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, -troughW * 0.5 + 0.021, lib.aluSilver, '#cbd5e1', uGrp);
-      addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, troughW * 0.5 - 0.021, lib.aluSilver, '#cbd5e1', uGrp);
+      markShell(addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, -troughW * 0.5 + 0.021, lib.aluSilver, '#cbd5e1', uGrp));
+      markShell(addBox(slideLen, sideH, 0.042, 0, sideH * 0.5, troughW * 0.5 - 0.021, lib.aluSilver, '#cbd5e1', uGrp));
       addBox(slideLen, 0.032, 0.068, 0, sideH + 0.01, -troughW * 0.5 + 0.021, lib.inox, '#f1f5f9', uGrp);
       addBox(slideLen, 0.032, 0.068, 0, sideH + 0.01, troughW * 0.5 - 0.021, lib.inox, '#f1f5f9', uGrp);
       g.add(uGrp);
@@ -1353,7 +1375,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         seg.position.set(Math.cos(ang) * midR, y, Math.sin(ang) * midR);
         seg.rotation.y = -ang;
         addBoxRot(troughRadialW, 0.036, arcLen, 0, 0, 0, lib.inox, '#e2e8f0', seg, slopeAng, 0, 0.08);
-        addBoxRot(0.034, 0.28, arcLen * 1.06, troughRadialW * 0.5 - 0.017, 0.14, 0, lib.aluSilver, '#cbd5e1', seg, slopeAng, 0, 0);
+        markShell(addBoxRot(0.034, 0.28, arcLen * 1.06, troughRadialW * 0.5 - 0.017, 0.14, 0, lib.aluSilver, '#cbd5e1', seg, slopeAng, 0, 0));
         g.add(seg);
       }
 
@@ -1382,8 +1404,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         const isYel = si % 2 === 0;
         const mBody = isYel ? lib.hdpeYellow : lib.hdpeCharcoal;
         const hHex = isYel ? '#eab308' : '#374151';
-        addCyl(topD * 0.86, segH * 0.94, 0, sy, 0, mBody, hHex);
-        addCyl(topD * 0.98, 0.095, 0, sy + segH * 0.36, 0, mBody, hHex);
+        markShell(addCyl(topD * 0.86, segH * 0.94, 0, sy, 0, mBody, hHex));
+        markShell(addCyl(topD * 0.98, 0.095, 0, sy + segH * 0.36, 0, mBody, hHex));
         addCyl(topD * 0.91, 0.032, 0, sy - segH * 0.08, 0, lib.steelDark, '#1f2937');
       }
 
@@ -1433,11 +1455,11 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       ];
 
       for (const sp of pairSpecs) {
-        addBox(ductW, shaftH, ductW, sp.ox, shaftBotY + shaftH * 0.5, 0, sp.bodyMat, sp.bodyHex);
+        markShell(addBox(ductW, shaftH, ductW, sp.ox, shaftBotY + shaftH * 0.5, 0, sp.bodyMat, sp.bodyHex));
         if (!omitUpperIntakes) {
           addBox(ductW + 0.06, 0.055, ductW + 0.06, sp.ox, shaftTopY + 0.02, 0, lib.aluSilver, '#94a3b8');
         }
-        addBox(ductW * 0.78, 0.22, ductW * 0.78, sp.ox, shaftBotY - 0.10, 0, lib.aluSilver, '#cbd5e1');
+        markShell(addBox(ductW * 0.78, 0.22, ductW * 0.78, sp.ox, shaftBotY - 0.10, 0, lib.aluSilver, '#cbd5e1'));
         if (!omitUpperIntakes) {
           for (const iy of intakeYs) {
             const inGrp = new THREE.Group();
@@ -1468,7 +1490,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.32);
       const shaftH = Math.max(0.9, shaftTopY - shaftBotY);
 
-      addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, shaftZ, lib.galvFrame, '#94a3b8');
+      markShell(addBox(ductW, shaftH, ductW, 0, shaftBotY + shaftH * 0.5, shaftZ, lib.galvFrame, '#94a3b8'));
       const bandSteps = Math.max(2, Math.floor(shaftH / 1.4));
       for (let bi = 0; bi <= bandSteps; bi++) {
         const by = shaftBotY + (bi / bandSteps) * shaftH;
@@ -1500,8 +1522,8 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const outGrp = new THREE.Group();
       outGrp.position.set(0, 0, shaftZ);
       outGrp.rotation.y = dischargeRad;
-      addBoxRot(ductW * 0.92, 0.54, ductW * 0.92, 0, shaftBotY - 0.14, 0.16, lib.galvFrame, '#94a3b8', outGrp, -0.40, 0, 0);
-      addBox(ductW * 0.88, 0.24, ductW * 0.88, 0, shaftBotY - 0.36, 0.32, lib.steelDark, '#475569', outGrp);
+      markShell(addBoxRot(ductW * 0.92, 0.54, ductW * 0.92, 0, shaftBotY - 0.14, 0.16, lib.galvFrame, '#94a3b8', outGrp, -0.40, 0, 0));
+      markShell(addBox(ductW * 0.88, 0.24, ductW * 0.88, 0, shaftBotY - 0.36, 0.32, lib.steelDark, '#475569', outGrp));
       if (hasCatchBin) {
         addCatchBin(outGrp, 0, 0.36, 1.08, 0.86, 0.72, lib.hdpeCharcoal, '#374151', false);
       }
@@ -2097,6 +2119,7 @@ export class FactoryScene3D {
     this.chuteSimGroup = new THREE.Group();
     this.chuteSimGroup.name = 'chute_trash_sim_group';
     this._chuteDropPool = [];
+    this._activeChuteDropIds = new Set();
     this.showFloorGrid = false;
     this.ceilingGroup = new THREE.Group();
     this.ceilingGroup.visible = false;
@@ -5044,6 +5067,39 @@ export class FactoryScene3D {
   }
 
   /**
+   * Chuyển đổi tức thì vật liệu vỏ ống xả rác giữa đặc (solid) và kính xuyên vỏ (X-Ray) mà không cần dựng lại cảnh 3D.
+   * Tự động bật X-Ray cho ống nào đang có kiện rác trượt bên trong hoặc đang bật thủ công `part.chuteXray = true`.
+   */
+  _syncChuteShellXrayMaterials() {
+    if (!this.THREE || !this.partGroups?.size) return;
+    const pool = _getArchPool(this.THREE);
+    const lib = _buildArchMaterials(this.THREE, pool, null, false);
+    const xrayMat = lib.chuteXrayShell;
+    for (const [partId, entry] of this.partGroups.entries()) {
+      const part = entry?.part;
+      const grp = entry?.group;
+      if (!part || !grp || !isTrashChutePart(part)) continue;
+      const wantXray = Boolean(part.chuteXray || this._activeChuteDropIds?.has(partId));
+      if (entry._chuteXrayApplied === wantXray) continue;
+      grp.traverse((obj) => {
+        if (!obj?.isMesh || !obj.userData?.isChuteShell) return;
+        if (!obj.userData.solidMat) obj.userData.solidMat = obj.material;
+        if (obj.userData.solidCastShadow === undefined) obj.userData.solidCastShadow = obj.castShadow;
+        if (wantXray) {
+          obj.material = xrayMat;
+          obj.castShadow = false;
+          obj.renderOrder = 1;
+        } else {
+          obj.material = obj.userData.solidMat;
+          obj.castShadow = Boolean(obj.userData.solidCastShadow);
+          obj.renderOrder = 0;
+        }
+      });
+      entry._chuteXrayApplied = wantXray;
+    }
+  }
+
+  /**
    * Đồng bộ vị trí 3D các túi rác / kiện phế liệu đang trượt trong ống trượt rác (tái sử dụng pool _sharedCached, 0 cấp phát GPU/khung).
    */
   syncChuteTrashDrops(drops = []) {
@@ -5052,14 +5108,21 @@ export class FactoryScene3D {
     const pool = _getArchPool(this.THREE);
     const THREE = this.THREE;
     if (!this._chuteDropMats) {
-      const mk = (key, hex, rough = 0.72) => _getArchMat(THREE, pool, key, { color: hex, roughness: rough, metalness: 0.04 });
+      const mk = (key, spec) => _getArchMat(THREE, pool, key, spec);
       this._chuteDropMats = {
-        bagDark: mk('chute_drop_bag_dark', 0x1e293b, 0.56),
-        bagGreen: mk('chute_drop_bag_green', 0x166534, 0.54),
-        carton: mk('chute_drop_carton', 0xc69c6d, 0.78),
-        jamWarn: mk('chute_drop_jam_warn', 0xd97706, 0.52)
+        bagDark: mk('chute_drop_bag_dark_v2', { color: 0x0284c7, roughness: 0.42, metalness: 0.06 }),
+        bagGreen: mk('chute_drop_bag_green_v2', { color: 0x16a34a, roughness: 0.42, metalness: 0.06 }),
+        carton: mk('chute_drop_carton_v2', { color: 0xd99b52, roughness: 0.72, metalness: 0.04 }),
+        jamWarn: mk('chute_drop_jam_warn_v2', { color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.45, roughness: 0.42, metalness: 0.08 })
       };
     }
+
+    const nextActiveIds = new Set();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.partId) nextActiveIds.add(list[i].partId);
+    }
+    this._activeChuteDropIds = nextActiveIds;
+    this._syncChuteShellXrayMaterials();
 
     const maxVis = Math.min(24, list.length);
     while (this._chuteDropPool.length < maxVis) {
@@ -6118,6 +6181,7 @@ export class FactoryScene3D {
           node.userData?.isMountedAcc ||
           node.userData?.convEndHandle ||
           node.userData?.chuteNodeHandle ||
+          node.userData?.isChuteShell ||
           node.userData?.isFloatingLabel
         ) {
           return;
@@ -6735,6 +6799,7 @@ export class FactoryScene3D {
         omitUpperIntakes,
         showChuteNodes,
         chuteNodePickables: this.chuteNodePickables,
+        chuteXray: Boolean(part.chuteXray || this._activeChuteDropIds?.has(part.id)),
         getMat: (c, st, sel, op) => this._getMat(c, st, sel, op)
       });
       g.add(archMesh);

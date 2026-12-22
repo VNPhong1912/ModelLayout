@@ -3755,12 +3755,13 @@ function updateSelToolbar() {
     glueQuickBtn.classList.toggle('hidden', !hasGlueTankAcc);
     glueQuickBtn.classList.toggle('active', Boolean(p.glueTankOn));
   }
+  const isArchChuteBtn = isTrashChutePart(p);
   const accBtn = document.getElementById('btnAccessories');
-  accBtn.classList.toggle('hidden', !(isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc));
-  if (isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc) {
+  accBtn.classList.toggle('hidden', !(isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc || isArchChuteBtn));
+  if (isConv || isOp || hasGlueTankAcc || hasSmtFeederAcc || isArchChuteBtn) {
     const sp = accBtn.querySelector('span');
-    if (sp) sp.textContent = isOp ? t('sel_btn_trays') : t('accessories');
-    accBtn.title = isOp ? t('sel_btn_trays_tip') : t('sel_btn_acc_tip');
+    if (sp) sp.textContent = isOp ? t('sel_btn_trays') : (isArchChuteBtn ? t('chute_btn_config') : t('accessories'));
+    accBtn.title = isOp ? t('sel_btn_trays_tip') : (isArchChuteBtn ? t('chute_btn_config') : t('sel_btn_acc_tip'));
   }
 
   const isStopper = Boolean(eff.traits?.stopper || String(eff.asset_id || '').startsWith('LGC_STOPPER'));
@@ -4020,6 +4021,8 @@ function updateSelToolbar() {
     chuteCtrlRow.className = 'sel-mini-row';
     chuteCtrlRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font-size:11px;';
     chuteCtrlRow.innerHTML = `
+      <button type="button" id="btnChuteDropTest" class="mini-btn" style="padding:2px 8px;font-size:11px;font-weight:700;border-radius:6px;cursor:pointer;background:#0f766e;color:#ffffff;border:1px solid #0d9488;"></button>
+      <button type="button" id="btnChuteXray" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
       <span id="lblChuteTopLv" style="opacity:.78;white-space:nowrap;"></span>
       <select id="selChuteTopLv" style="padding:2px 6px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;"></select>
       <button type="button" id="btnChuteIntakeDir" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
@@ -4029,6 +4032,21 @@ function updateSelToolbar() {
       <button type="button" id="btnChuteDrawPath" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
     `;
     singleBody.appendChild(chuteCtrlRow);
+    chuteCtrlRow.querySelector('#btnChuteDropTest')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      simEngine.triggerChuteTestDrop?.(curSel[0].id);
+    });
+    chuteCtrlRow.querySelector('#btnChuteXray')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
+      store.updatePart(curSel[0].id, { chuteXray: !curSel[0].chuteXray }, true);
+      updateSelToolbar();
+      if (accPanel && !accPanel.classList.contains('hidden')) {
+        const fresh = store.factory.parts.find(x => x.id === curSel[0].id);
+        if (fresh) renderAccPanel(fresh);
+      }
+    });
     chuteCtrlRow.querySelector('#selChuteTopLv')?.addEventListener('change', (ev) => {
       const curSel = store.getSelectedParts();
       if (curSel.length !== 1 || !isTrashChutePart(curSel[0])) return;
@@ -4073,6 +4091,8 @@ function updateSelToolbar() {
   if (chuteCtrlRow) {
     chuteCtrlRow.classList.toggle('hidden', !isArchChute);
     if (isArchChute) {
+      const btnDrop = chuteCtrlRow.querySelector('#btnChuteDropTest');
+      const btnXray = chuteCtrlRow.querySelector('#btnChuteXray');
       const lblTop = chuteCtrlRow.querySelector('#lblChuteTopLv');
       const selTop = chuteCtrlRow.querySelector('#selChuteTopLv');
       const btnIn = chuteCtrlRow.querySelector('#btnChuteIntakeDir');
@@ -4080,6 +4100,12 @@ function updateSelToolbar() {
       const btnCut = chuteCtrlRow.querySelector('#btnChuteCutSlab');
       const btnBin = chuteCtrlRow.querySelector('#btnChuteCatchBin');
       const btnDraw = chuteCtrlRow.querySelector('#btnChuteDrawPath');
+      if (btnDrop) btnDrop.textContent = `▶ ${t('chute_sim_drop')}`;
+      if (btnXray) {
+        const xrayOn = Boolean(p.chuteXray);
+        btnXray.textContent = `👁 ${t('chute_sim_xray')}: ${xrayOn ? 'ON' : 'OFF'}`;
+        btnXray.classList.toggle('active', xrayOn);
+      }
       if (lblTop) lblTop.textContent = t('prop_chute_top_level');
       if (selTop) {
         const sortedLvs = [...(store.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
@@ -4872,7 +4898,7 @@ selToolbar.addEventListener('click', (e) => {
         getEffectiveContract(p0)?.traits?.supports_smt_feeder_acc
       )
     );
-    if (sel.length === 1 && (isConfigurableConveyor(p0) || isOperatorPart(p0) || hasGlueAcc || hasSmtFeederAcc)) {
+    if (sel.length === 1 && (isConfigurableConveyor(p0) || isOperatorPart(p0) || hasGlueAcc || hasSmtFeederAcc || isTrashChutePart(p0))) {
       if (accPanel.classList.contains('hidden')) openAccPanelAt(p0);
       else accPanel.classList.add('hidden');
     }
@@ -12084,7 +12110,17 @@ function renderAccPanel(part) {
         store.updatePart(part.id, { chuteAutoDrop: !autoDropOn }, true);
         renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
       });
-      simDropRow.append(btnTestDrop, btnAutoDrop);
+      const xrayOn = Boolean(part.chuteXray);
+      const btnXrayAcc = document.createElement('button');
+      btnXrayAcc.type = 'button';
+      btnXrayAcc.className = `op-mini-btn${xrayOn ? ' on' : ''}`;
+      btnXrayAcc.textContent = `👁 ${t('chute_sim_xray')}: ${xrayOn ? 'ON' : 'OFF'}`;
+      btnXrayAcc.addEventListener('click', () => {
+        store.updatePart(part.id, { chuteXray: !xrayOn }, true);
+        updateSelToolbar();
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      simDropRow.append(btnTestDrop, btnXrayAcc, btnAutoDrop);
       cfgCard.appendChild(simDropRow);
 
       // 3. Công tắc Trụ đỡ thép + Thùng đón có mái che

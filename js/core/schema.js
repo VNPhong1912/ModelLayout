@@ -211,6 +211,7 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     ...((overrides.dischargeDirDeg !== undefined || tpl.dischargeDirDeg !== undefined) ? { dischargeDirDeg: Number(overrides.dischargeDirDeg ?? tpl.dischargeDirDeg) || 0 } : {}),
     ...((overrides.hasCatchBin !== undefined || tpl.hasCatchBin !== undefined) ? { hasCatchBin: (overrides.hasCatchBin ?? tpl.hasCatchBin) !== false } : {}),
     ...((overrides.chuteAutoDrop !== undefined || tpl.chuteAutoDrop !== undefined) ? { chuteAutoDrop: Boolean(overrides.chuteAutoDrop ?? tpl.chuteAutoDrop) } : {}),
+    ...((overrides.chuteXray !== undefined || tpl.chuteXray !== undefined) ? { chuteXray: Boolean(overrides.chuteXray ?? tpl.chuteXray) } : {}),
     ...((overrides.domain || tpl.domain) ? { domain: overrides.domain || tpl.domain } : {}),
     ...(Boolean(overrides.officeTag ?? tpl.officeTag) ? { officeTag: true } : {}),
     workers: overrides.workers ?? tpl.workers ?? 0,
@@ -354,6 +355,9 @@ export function ensureMultiFloorSchema(project) {
       }
       if (p.chuteAutoDrop !== undefined) {
         p.chuteAutoDrop = Boolean(p.chuteAutoDrop);
+      }
+      if (p.chuteXray !== undefined) {
+        p.chuteXray = Boolean(p.chuteXray);
       }
       if (p.intakeDirDeg !== undefined) {
         p.intakeDirDeg = Number(p.intakeDirDeg) || 0;
