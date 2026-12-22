@@ -91,6 +91,7 @@ import {
   interpolateChutePathZ,
   buildDefaultChutePathMm,
   analyzeChutePath,
+  projectPointOntoWallSegmentMm,
   findArchitecturalMagneticSnap,
   getStairGeometryMetrics,
   pointInSlab2D,
@@ -1219,36 +1220,55 @@ function findBlocker(cand, excludeSet = new Set(), supportPartId = null) {
   return null;
 }
 
-function snapToNearestWall(x, y, partWidthMm, levelId, isOpening = false, maxSnapDist = 1500) {
+function snapToNearestWall(x, y, partWidthMm, levelId, isOpening = false, maxSnapDist = 1500, opts = {}) {
+  const halfLenMm = Math.max(0, Number(opts.halfLenMm) || 0);
+  const stepMm = Number.isFinite(opts.stepMm) ? opts.stepMm : 50;
+  const altFree = Boolean(opts.altFree);
+  const lockedWall = opts.lockedWall || null;
+
+  const evalSeg = (path, segIdx, a, b, limitDist) => {
+    const wallHalf = (path.width || 200) * 0.5;
+    const proj = projectPointOntoWallSegmentMm(x, y, a, b, isOpening ? halfLenMm : 0, stepMm, altFree);
+    if (!proj || proj.distToWall >= limitDist) return null;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    let nx = -dy / len, ny = dx / len;
+    if ((x - proj.x) * nx + (y - proj.y) * ny < 0) { nx = -nx; ny = -ny; }
+    const offset = isOpening ? 0 : (wallHalf + partWidthMm * 0.5 + 10);
+    return {
+      x: Math.round(proj.x + nx * offset),
+      y: Math.round(proj.y + ny * offset),
+      rotDeg: proj.rotDeg,
+      distToWall: proj.distToWall,
+      distFromAMm: proj.distFromAMm,
+      distFromBMm: proj.distFromBMm,
+      segLenMm: proj.segLenMm,
+      wallRef: { pathId: path.id, segIdx, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } }
+    };
+  };
+
+  // Giữ khóa trượt ngang mượt dọc đúng bức tường đang gắn cửa sổ/cửa đi (tránh nhảy sang tường vuông góc ở góc nhìn nghiêng)
+  if (isOpening && lockedWall) {
+    const hostPath = (store.factory.paths || []).find(
+      p => p && p.id === lockedWall.pathId && p.kind === 'wall' && (p.levelId || 'lv-1') === levelId
+    );
+    const pts = hostPath?.points;
+    if (pts && lockedWall.segIdx >= 0 && lockedWall.segIdx < pts.length - 1) {
+      const hitLocked = evalSeg(hostPath, lockedWall.segIdx, pts[lockedWall.segIdx], pts[lockedWall.segIdx + 1], 880);
+      if (hitLocked) return hitLocked;
+    }
+  }
+
   let best = null;
   let bestDist = maxSnapDist;
-
   for (const path of store.factory.paths || []) {
     if (path.kind !== 'wall' || !path.points || path.points.length < 2) continue;
     if ((path.levelId || 'lv-1') !== levelId) continue;
-    const wallHalf = (path.width || 200) * 0.5;
     for (let i = 0; i < path.points.length - 1; i++) {
-      const a = path.points[i], b = path.points[i + 1];
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const len2 = dx * dx + dy * dy;
-      if (len2 < 100) continue;
-      const t = Math.max(0.03, Math.min(0.97, ((x - a.x) * dx + (y - a.y) * dy) / len2));
-      const px = a.x + t * dx;
-      const py = a.y + t * dy;
-      const d = Math.hypot(x - px, y - py);
-      if (d < bestDist) {
-        bestDist = d;
-        const len = Math.sqrt(len2);
-        let nx = -dy / len, ny = dx / len;
-        if ((x - px) * nx + (y - py) * ny < 0) { nx = -nx; ny = -ny; }
-        // Cửa đi / Cửa sổ nằm xuyên tâm bức tường; Tủ điện / Kệ treo áp sát mặt tường
-        const offset = isOpening ? 0 : (wallHalf + partWidthMm * 0.5 + 10);
-        const wallDeg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
-        best = {
-          x: Math.round(px + nx * offset),
-          y: Math.round(py + ny * offset),
-          rotDeg: ((wallDeg % 360) + 360) % 360
-        };
+      const hit = evalSeg(path, i, path.points[i], path.points[i + 1], bestDist);
+      if (hit) {
+        bestDist = hit.distToWall;
+        best = hit;
       }
     }
   }
@@ -1460,16 +1480,32 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
 
   let snapNote = '';
   let activeGuides = [];
+  let wallSlideSnap = null;
   const isDoorOrWin = ['door', 'roller_door', 'window'].includes(spec.shape);
 
-  if (spec.mount === 'wall' || isDoorOrWin) {
-    const wSnap = snapToNearestWall(gp.x, gp.y, spec.w, levelId, isDoorOrWin);
+  if ((spec.mount === 'wall' || isDoorOrWin) && !(isDoorOrWin && altBypassAlign)) {
+    const wSnap = snapToNearestWall(gp.x, gp.y, spec.w, levelId, isDoorOrWin, 1500, {
+      halfLenMm: (spec.l || 1200) * 0.5,
+      stepMm: 50,
+      altFree: altBypassAlign,
+      lockedWall: isDoorOrWin ? st.moveHostWall : null
+    });
     if (wSnap) {
       cand.x = wSnap.x;
       cand.y = wSnap.y;
       cand.rotDeg = wSnap.rotDeg;
-      snapNote = isDoorOrWin ? '🚪 Đã khớp vào tường' : '🧱 Đã áp sát mặt tường';
+      if (isDoorOrWin) {
+        st.moveHostWall = wSnap.wallRef || null;
+        wallSlideSnap = wSnap;
+        snapNote = `${t('win_wall_dist')}: ${fmtM(wSnap.distFromAMm)}m / ${fmtM(wSnap.distFromBMm)}m · ${t('win_slide_hint')}`;
+      } else {
+        snapNote = '🧱 Đã áp sát mặt tường';
+      }
+    } else if (isDoorOrWin) {
+      st.moveHostWall = null;
     }
+  } else if (isDoorOrWin && altBypassAlign) {
+    st.moveHostWall = null;
   } else {
     // 1. Nam châm nối cổng băng tải / máy (KHÔNG hít vào cổng sàn khi đang trượt băng phụ Trên/Dưới!)
     let portSnapped = false;
@@ -1631,10 +1667,35 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
   st.ghost.rotation.y = -degToRad(cand.rotDeg);
   setGhostValid(!blocker);
 
-  showPartCadDimensions(cand, visLevelElev, excludeSet, {
-    color: blocker ? 0xf43f5e : 0x0ea5e9,
-    badgeClass: blocker ? 'danger' : ''
-  });
+  if (wallSlideSnap?.wallRef) {
+    const wr = wallSlideSnap.wallRef;
+    const dimElev = visLevelElev + (cand.z || 0) + (cand.h || 1200) * 0.5;
+    renderCadDimensions({
+      lines: [
+        {
+          ax: wr.a.x, ay: wr.a.y, bx: cand.x, by: cand.y,
+          elevMm: dimElev, offsetMm: 220,
+          color: 0x0ea5e9, text: `${fmtM(wallSlideSnap.distFromAMm)} m`
+        },
+        {
+          ax: cand.x, ay: cand.y, bx: wr.b.x, by: wr.b.y,
+          elevMm: dimElev, offsetMm: 220,
+          color: 0x10b981, text: `${fmtM(wallSlideSnap.distFromBMm)} m`
+        }
+      ],
+      cursorHud: {
+        x: clientX,
+        y: clientY,
+        text: `${t('win_wall_dist')}: ${fmtM(wallSlideSnap.distFromAMm)} m | ${fmtM(wallSlideSnap.distFromBMm)} m`,
+        sub: `${t('dim_l')}: ${fmtM(cand.l)} m`
+      }
+    });
+  } else {
+    showPartCadDimensions(cand, visLevelElev, excludeSet, {
+      color: blocker ? 0xf43f5e : 0x0ea5e9,
+      badgeClass: blocker ? 'danger' : ''
+    });
+  }
 
   if (blocker) {
     hint(`Bị vướng "${blocker.name}" — dời sang chỗ khác`, true);
@@ -1799,6 +1860,7 @@ function stopPlacing() {
   st.candidate = null;
   st.batchPlan = null;
   st.preferredTierIndex = null;
+  st.moveHostWall = null;
   removeGhost();
   clearCadDimensions();
   document.getElementById('batchOpHud')?.classList.add('hidden');
@@ -1830,6 +1892,15 @@ function beginMove(part, startClientX = null, startClientY = null, hitVisualLeve
   st.ghostRot = part.rotDeg || 0;
   st.preferredTierIndex = null;
   st.tpl = part;
+  if (['window', 'door', 'roller_door'].includes(part.shape)) {
+    const initWall = snapToNearestWall(part.x, part.y, part.w, st.moveLevelId, true, 480, {
+      halfLenMm: (part.l || 1200) * 0.5,
+      stepMm: 50
+    });
+    st.moveHostWall = initWall?.wallRef || null;
+  } else {
+    st.moveHostWall = null;
+  }
 
   // Lưu offset vị trí nắm chuột & băng gốc theo đúng mặt phẳng cao độ tầng của vật thể (tránh nhảy tâm hoặc dịch xuyên tầng khi kéo!)
   const isSlimAux = isStraightConveyorPart(part) && (part.deckPos === 'upper' || part.deckPos === 'lower' || part.upperDeck);
@@ -3557,8 +3628,6 @@ function updateSelToolbar() {
   const selKeyChanged = selKey !== lastSelToolbarKey;
   if (selKeyChanged) {
     lastSelToolbarKey = selKey;
-    const selEntry = popups.windows.get('sel');
-    if (selEntry) selEntry.customMoved = false;
   }
 
   const multiBar = document.getElementById('selMultiBar');
@@ -8421,6 +8490,40 @@ window.addEventListener('keydown', (e) => {
 
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); store.undo(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); store.redo(); return; }
+
+  // Trượt ngang tinh chỉnh cửa sổ / cửa đi dọc trục bức tường bằng phím mũi tên ← / →
+  if (
+    workspaceMode === 'furnish' &&
+    st.mode === 'idle' &&
+    !isBuildToolActive() &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+  ) {
+    const selNow = store.getSelectedParts();
+    if (selNow.length === 1 && ['window', 'door', 'roller_door'].includes(selNow[0].shape)) {
+      e.preventDefault();
+      const win = selNow[0];
+      const stepMm = e.shiftKey ? 500 : (e.altKey ? 25 : 100);
+      const dirSign = e.key === 'ArrowRight' ? 1 : -1;
+      const rad = degToRad(win.rotDeg || 0);
+      const candX = Math.round(win.x + Math.cos(rad) * stepMm * dirSign);
+      const candY = Math.round(win.y + Math.sin(rad) * stepMm * dirSign);
+      const lvId = win.levelId || store.activeLevelId || 'lv-1';
+      const wSnap = !e.altKey
+        ? snapToNearestWall(candX, candY, win.w || 220, lvId, true, 480, {
+            halfLenMm: (win.l || 1200) * 0.5,
+            stepMm: 25
+          })
+        : null;
+      const nextX = wSnap ? wSnap.x : candX;
+      const nextY = wSnap ? wSnap.y : candY;
+      const nextRot = wSnap ? wSnap.rotDeg : (win.rotDeg || 0);
+      store.updatePart(win.id, { x: nextX, y: nextY, rotDeg: nextRot }, true);
+      updateSelToolbar();
+      return;
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); copySelected(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'c') {
     if (store.copySelectionToClipboard() > 0) {
@@ -8847,6 +8950,13 @@ document.getElementById('btnToggleHideWalls')?.addEventListener('click', () => {
   syncWallVisibilityUI();
   store.emit('visibility');
   toast(store.hideWalls ? t('toast_walls_hidden') : t('toast_walls_shown'));
+});
+
+let showFloorGrid = false;
+document.getElementById('btnToggleFloorGrid')?.addEventListener('click', (e) => {
+  showFloorGrid = !showFloorGrid;
+  e.currentTarget.classList.toggle('active', showFloorGrid);
+  scene3d.setFloorGridVisible?.(showFloorGrid);
 });
 
 // ==================== CONTROL PANEL TRUNG TÂM (LINE BALANCE · CHUYỀN · OP · MÁY · XE & KHO) ====================
@@ -10333,7 +10443,8 @@ popups.register('acc', accPanel, {
 });
 popups.register('sel', selToolbar, {
   handleSelector: '.sel-head-row',
-  closeOnOutside: false
+  closeOnOutside: false,
+  preserveCustomPos: true
 });
 popups.register('archEdit', document.getElementById('archEditPop'), {
   handleSelector: '.arch-edit-head',
@@ -11914,32 +12025,67 @@ function renderAccPanel(part) {
       styleRow.appendChild(styleSel);
       cfgCard.appendChild(styleRow);
 
-      // 2. Đường kính / tiết diện tiêu chuẩn đặt hàng (mm)
+      // 2. Độ rộng / tiết diện ống trượt linh hoạt (350–1200 mm cho cả C1–C7 & O1–O4)
       const diamRow = document.createElement('div');
       diamRow.className = 'acc-prop-row';
       const diamLbl = document.createElement('label');
-      diamLbl.textContent = t('chute_lbl_diameter');
-      const diamSeg = document.createElement('div');
-      diamSeg.className = 'acc-seg-mini';
-      const diamOpts = [500, 600, 650, 700, 800];
-      let nearestDiam = diamOpts[0];
-      for (const dv of diamOpts) {
-        if (Math.abs(curDiam - dv) < Math.abs(curDiam - nearestDiam)) nearestDiam = dv;
-      }
-      for (const dVal of diamOpts) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = `acc-seg-btn${dVal === nearestDiam ? ' on' : ''}`;
-        b.textContent = `${dVal}`;
-        b.addEventListener('click', () => {
-          store.updatePart(part.id, { chuteDiameterMm: dVal }, true);
-          renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
-        });
-        diamSeg.appendChild(b);
-      }
-      diamRow.appendChild(diamLbl);
-      diamRow.appendChild(diamSeg);
+      diamLbl.textContent = t('chute_lbl_width_mm');
+      const diamWrap = document.createElement('div');
+      diamWrap.className = 'chute-width-ctrl';
+      const diamRng = document.createElement('input');
+      diamRng.type = 'range';
+      diamRng.min = '350';
+      diamRng.max = '1200';
+      diamRng.step = '50';
+      diamRng.value = String(Math.max(350, Math.min(1200, Math.round(curDiam))));
+      const diamNum = document.createElement('input');
+      diamNum.type = 'number';
+      diamNum.min = '350';
+      diamNum.max = '1200';
+      diamNum.step = '50';
+      diamNum.value = diamRng.value;
+      const unitTag = document.createElement('span');
+      unitTag.textContent = 'mm';
+      const applyChuteWidthMm = (rawVal, saveUndo = true) => {
+        const clamped = Math.max(350, Math.min(1200, Math.round(Number(rawVal) || 600)));
+        diamRng.value = String(clamped);
+        diamNum.value = String(clamped);
+        store.updatePart(part.id, { chuteDiameterMm: clamped }, saveUndo);
+      };
+      diamRng.addEventListener('input', () => applyChuteWidthMm(diamRng.value, false));
+      diamRng.addEventListener('change', () => {
+        applyChuteWidthMm(diamRng.value, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      diamNum.addEventListener('change', () => {
+        applyChuteWidthMm(diamNum.value, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      diamWrap.append(diamRng, diamNum, unitTag);
+      diamRow.append(diamLbl, diamWrap);
       cfgCard.appendChild(diamRow);
+
+      // 2b. Mô phỏng thả rác (Thả thử ngay + Tự thả rác khi chạy mô phỏng)
+      const simDropRow = document.createElement('div');
+      simDropRow.className = 'chute-btn-row';
+      const btnTestDrop = document.createElement('button');
+      btnTestDrop.type = 'button';
+      btnTestDrop.className = 'op-mini-btn primary';
+      btnTestDrop.textContent = `▶ ${t('chute_sim_drop')}`;
+      btnTestDrop.addEventListener('click', () => {
+        simEngine.triggerChuteTestDrop?.(part.id);
+      });
+      const autoDropOn = part.chuteAutoDrop !== false;
+      const btnAutoDrop = document.createElement('button');
+      btnAutoDrop.type = 'button';
+      btnAutoDrop.className = `op-mini-btn${autoDropOn ? ' on' : ''}`;
+      btnAutoDrop.textContent = `${t('chute_sim_auto')}: ${autoDropOn ? 'ON' : 'OFF'}`;
+      btnAutoDrop.addEventListener('click', () => {
+        store.updatePart(part.id, { chuteAutoDrop: !autoDropOn }, true);
+        renderAccPanel(store.factory.parts.find(x => x.id === part.id) || part);
+      });
+      simDropRow.append(btnTestDrop, btnAutoDrop);
+      cfgCard.appendChild(simDropRow);
 
       // 3. Công tắc Trụ đỡ thép + Thùng đón có mái che
       const togRow = document.createElement('div');
@@ -15515,6 +15661,7 @@ if (underlayPanelEl) {
   popups.register('underlay', underlayPanelEl, {
     handleSelector: '.ul-head',
     closeOnOutside: false,
+    preserveCustomPos: true,
     onClose: () => closeUnderlayPanel()
   });
 }

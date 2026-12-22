@@ -201,7 +201,7 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     ...((overrides.partitionStyle || tpl.partitionStyle) ? { partitionStyle: overrides.partitionStyle || tpl.partitionStyle } : {}),
     ...((overrides.chuteStyle || tpl.chuteStyle) ? { chuteStyle: overrides.chuteStyle || tpl.chuteStyle } : {}),
     ...((overrides.chuteDiameterMm !== undefined || tpl.chuteDiameterMm !== undefined)
-      ? { chuteDiameterMm: Math.max(350, Math.min(1000, Math.round(Number(overrides.chuteDiameterMm ?? tpl.chuteDiameterMm) || 600))) }
+      ? { chuteDiameterMm: Math.max(350, Math.min(1200, Math.round(Number(overrides.chuteDiameterMm ?? tpl.chuteDiameterMm) || 600))) }
       : {}),
     ...((overrides.autoSupports !== undefined || tpl.autoSupports !== undefined)
       ? { autoSupports: (overrides.autoSupports ?? tpl.autoSupports) !== false }
@@ -210,6 +210,7 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     ...((overrides.intakeDirDeg !== undefined || tpl.intakeDirDeg !== undefined) ? { intakeDirDeg: Number(overrides.intakeDirDeg ?? tpl.intakeDirDeg) || 0 } : {}),
     ...((overrides.dischargeDirDeg !== undefined || tpl.dischargeDirDeg !== undefined) ? { dischargeDirDeg: Number(overrides.dischargeDirDeg ?? tpl.dischargeDirDeg) || 0 } : {}),
     ...((overrides.hasCatchBin !== undefined || tpl.hasCatchBin !== undefined) ? { hasCatchBin: (overrides.hasCatchBin ?? tpl.hasCatchBin) !== false } : {}),
+    ...((overrides.chuteAutoDrop !== undefined || tpl.chuteAutoDrop !== undefined) ? { chuteAutoDrop: Boolean(overrides.chuteAutoDrop ?? tpl.chuteAutoDrop) } : {}),
     ...((overrides.domain || tpl.domain) ? { domain: overrides.domain || tpl.domain } : {}),
     ...(Boolean(overrides.officeTag ?? tpl.officeTag) ? { officeTag: true } : {}),
     workers: overrides.workers ?? tpl.workers ?? 0,
@@ -343,13 +344,16 @@ export function ensureMultiFloorSchema(project) {
         if (cleanStyle) p.chuteStyle = cleanStyle;
       }
       if (p.chuteDiameterMm !== undefined) {
-        p.chuteDiameterMm = Math.max(350, Math.min(1000, Math.round(Number(p.chuteDiameterMm) || 600)));
+        p.chuteDiameterMm = Math.max(350, Math.min(1200, Math.round(Number(p.chuteDiameterMm) || 600)));
       }
       if (p.autoSupports !== undefined) {
         p.autoSupports = p.autoSupports !== false;
       }
       if (p.hasCatchBin !== undefined) {
         p.hasCatchBin = p.hasCatchBin !== false;
+      }
+      if (p.chuteAutoDrop !== undefined) {
+        p.chuteAutoDrop = Boolean(p.chuteAutoDrop);
       }
       if (p.intakeDirDeg !== undefined) {
         p.intakeDirDeg = Number(p.intakeDirDeg) || 0;

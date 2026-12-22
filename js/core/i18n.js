@@ -1109,6 +1109,13 @@ const DICT = {
     ul_move_hint: 'Kéo chuột trái trên mặt sàn để dịch chuyển nền bản vẽ • Chuột phải / Esc để khóa lại',
     ul_no_layer: 'Chưa có nền bản vẽ ở tầng này',
     ul_dwg_no_oda: 'Không thể chuyển .DWG (chưa cài ODA hoặc đang chạy bản Web tĩnh). Chuyển sang tab Ảnh PNG / Ctrl+V để dán trực tiếp ảnh bản vẽ.',
+    // Wave 49: Floor Grid Toggle, Chute Drop Test & Wall-Hosted Window Sliding
+    floor_grid: 'Lưới mặt bằng',
+    chute_sim_drop: 'Thả rác thử',
+    chute_sim_auto: 'Tự thả rác',
+    chute_lbl_width_mm: 'Độ rộng ống',
+    win_wall_dist: 'Mép tường',
+    win_slide_hint: 'Trượt ngang dọc tường · Alt tách tường',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Số chuyền',
     pres_headcount: 'Nhân lực',
@@ -2206,6 +2213,13 @@ const DICT = {
     ul_move_hint: '按住左键拖动以平移底图位置 • 右键 / Esc 完成锁定',
     ul_no_layer: '当前楼层尚无底图',
     ul_dwg_no_oda: '无法转换.DWG（未安装ODA或处于静态网页版）。请切换至图片PNG标签直接粘贴截图。',
+    // Wave 49: Floor Grid Toggle, Chute Drop Test & Wall-Hosted Window Sliding
+    floor_grid: '地面网格',
+    chute_sim_drop: '试投垃圾',
+    chute_sim_auto: '自动投料',
+    chute_lbl_width_mm: '管道宽度',
+    win_wall_dist: '距墙端',
+    win_slide_hint: '沿墙水平滑动 · Alt 脱离墙体',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: '产线数',
     pres_headcount: '人力',
@@ -3303,6 +3317,13 @@ const DICT = {
     ul_move_hint: 'Drag left mouse button to reposition blueprint • Right-click / Esc to lock',
     ul_no_layer: 'No blueprint layer on this floor',
     ul_dwg_no_oda: 'Cannot convert .DWG (ODA Converter unavailable or static host). Use Image PNG / Ctrl+V instead.',
+    // Wave 49: Floor Grid Toggle, Chute Drop Test & Wall-Hosted Window Sliding
+    floor_grid: 'Floor Grid',
+    chute_sim_drop: 'Test Drop',
+    chute_sim_auto: 'Auto Drop',
+    chute_lbl_width_mm: 'Chute Width',
+    win_wall_dist: 'Wall Offset',
+    win_slide_hint: 'Slide along wall · Alt detach',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Lines',
     pres_headcount: 'Headcount',

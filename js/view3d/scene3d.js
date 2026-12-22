@@ -936,7 +936,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       addBox(L + 0.35, 0.06, W + 0.35, 0, 0.03, 0, lib.slabThumb, '#cbd5e1', g, 0, false);
     }
 
-    const diamM = Math.max(0.38, Math.min(0.95, (Number(part.chuteDiameterMm) || (style === 'outdoor_canopy' ? 700 : style === 'outdoor_box' ? 650 : 600)) * MM_TO_M));
+    const diamM = Math.max(0.35, Math.min(1.20, (Number(part.chuteDiameterMm) || (style === 'outdoor_canopy' ? 700 : style === 'outdoor_box' ? 650 : 600)) * MM_TO_M));
     const autoSupp = part.autoSupports !== false;
     const isCustomPolyline =
       (Array.isArray(part.chutePath) && part.chutePath.length >= 2) ||
@@ -1215,14 +1215,15 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const midX = (topX + botX) * 0.5;
       const midY = (topMouthY + botMouthY) * 0.5;
       const tiltZ = Math.atan2(dx, -dy);
-      const tubeD = Math.min(0.58, Math.max(0.42, W * 0.46));
+      const tubeD = part.chuteDiameterMm ? diamM : Math.min(0.58, Math.max(0.42, W * 0.46));
 
       if (!omitUpperIntakes) {
-        addBox(0.86, 0.08, 0.86, topX, totalH + 0.04, 0, lib.steelDark, '#475569');
-        addBox(0.76, 0.42, 0.76, topX, totalH + 0.28, 0, lib.galvFrame, '#94a3b8');
-        addBox(0.92, 0.24, 0.92, topX, totalH + 0.58, 0, lib.inox, '#cbd5e1');
-        addBox(0.78, 0.04, 0.78, topX, totalH + 0.70, 0, lib.gasket, '#1f2937');
-        addUpperGuard(g, topX, totalH, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', true);
+        const hopS = Math.max(0.72, tubeD + 0.28);
+        addBox(hopS + 0.08, 0.08, hopS + 0.08, topX, totalH + 0.04, 0, lib.steelDark, '#475569');
+        addBox(hopS, 0.42, hopS, topX, totalH + 0.28, 0, lib.galvFrame, '#94a3b8');
+        addBox(hopS + 0.14, 0.24, hopS + 0.14, topX, totalH + 0.58, 0, lib.inox, '#cbd5e1');
+        addBox(hopS + 0.02, 0.04, hopS + 0.02, topX, totalH + 0.70, 0, lib.gasket, '#1f2937');
+        addUpperGuard(g, topX, totalH, 0, Math.max(1.18, hopS + 0.34), Math.max(Math.min(W, 1.18), hopS + 0.34), lib.galvFrame, '#94a3b8', true);
       }
 
       const tubeGrp = new THREE.Group();
@@ -1247,7 +1248,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         g.add(binGrp);
       }
     } else if (style === 'vertical_duct') {
-      const ductW = Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
+      const ductW = part.chuteDiameterMm ? diamM : Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
       const shaftBotY = hasCatchBin ? 1.12 : 0.62;
       const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.18);
       const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
@@ -1295,7 +1296,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const midX = (topX + botX) * 0.5;
       const midY = (topY + botY) * 0.5;
       const pitchZ = Math.atan2(dy, dx);
-      const troughW = Math.min(0.86, Math.max(0.56, W * 0.58));
+      const troughW = part.chuteDiameterMm ? diamM : Math.min(0.86, Math.max(0.56, W * 0.58));
       const sideH = 0.26;
 
       if (!omitUpperIntakes) {
@@ -1326,7 +1327,9 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         g.add(cageGrp);
       }
     } else if (style === 'spiral_chute') {
-      const outerR = Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
+      const outerR = part.chuteDiameterMm
+        ? Math.max(0.55, Math.min(1.18, 0.22 + diamM))
+        : Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
       const coreR = 0.12;
       const troughRadialW = outerR - coreR;
       const midR = coreR + troughRadialW * 0.5;
@@ -1372,7 +1375,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       const spanH = Math.max(0.8, totalH - segBotY);
       const segCount = Math.max(3, Math.round(spanH / 0.76));
       const segH = spanH / segCount;
-      const topD = Math.min(0.68, Math.max(0.48, Math.min(L, W) * 0.46));
+      const topD = part.chuteDiameterMm ? diamM : Math.min(0.68, Math.max(0.48, Math.min(L, W) * 0.46));
 
       for (let si = 0; si < segCount; si++) {
         const sy = segBotY + (si + 0.5) * segH;
@@ -1416,8 +1419,10 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
         g.add(binGrp);
       }
     } else if (style === 'dual_sorted') {
-      const sepX = Math.min(0.46, Math.max(0.32, L * 0.24));
-      const ductW = Math.min(0.48, Math.max(0.36, sepX * 1.15));
+      const ductW = part.chuteDiameterMm
+        ? Math.max(0.30, Math.min(0.64, diamM * 0.72))
+        : Math.min(0.48, Math.max(0.36, Math.min(0.46, Math.max(0.32, L * 0.24)) * 1.15));
+      const sepX = Math.max(ductW * 0.62, Math.min(0.66, L * 0.24));
       const shaftBotY = hasCatchBin ? 0.92 : 0.38;
       const shaftTopY = omitUpperIntakes ? totalH : (totalH + 1.12);
       const shaftH = Math.max(0.8, shaftTopY - shaftBotY);
@@ -1456,7 +1461,7 @@ export function buildArchitecturalPartMesh(THREE, part, opts = {}) {
       addBox(sepX * 2 + ductW, 0.06, 0.08, 0, shaftBotY + shaftH * 0.5, 0, lib.steelDark, '#475569');
     } else {
       // C7: Ống xả rác áp mặt ngoài tường (exterior_wall)
-      const ductW = Math.min(0.62, Math.max(0.46, Math.min(L, W) * 0.48));
+      const ductW = part.chuteDiameterMm ? diamM : Math.min(0.62, Math.max(0.46, Math.min(L, W) * 0.48));
       const shaftZ = 0.22;
       const wallPlaneZ = -0.26;
       const shaftBotY = hasCatchBin ? 1.08 : 0.48;
@@ -1589,7 +1594,7 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
   const L = Math.max(0.7, (Number(part?.l) || 1400) * MM_TO_M);
   const W = Math.max(0.7, (Number(part?.w) || 1200) * MM_TO_M);
   const intakeRad = -degToRad(Number(part?.intakeDirDeg) || 0);
-  const diamM = Math.max(0.38, Math.min(0.95, (Number(part?.chuteDiameterMm) || 600) * MM_TO_M));
+  const diamM = Math.max(0.35, Math.min(1.20, (Number(part?.chuteDiameterMm) || 600) * MM_TO_M));
 
   if (Array.isArray(part?.chutePath) && part.chutePath.length >= 2) {
     // Miệng nạp tầng trên đặt đúng điểm đầu tuyến ống vẽ nét (chutePath[0])
@@ -1646,15 +1651,16 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
 
   if (style === 'inclined_tube') {
     const topX = -L * 0.28;
-    addBox(0.86, 0.08, 0.86, topX, 0.04, 0, lib.steelDark, '#475569');
+    const hopS = part?.chuteDiameterMm ? Math.max(0.72, diamM + 0.28) : 0.76;
+    addBox(hopS + 0.08, 0.08, hopS + 0.08, topX, 0.04, 0, lib.steelDark, '#475569');
     if (isTop) {
-      addBox(0.76, 0.42, 0.76, topX, 0.28, 0, lib.galvFrame, '#94a3b8');
-      addBox(0.92, 0.24, 0.92, topX, 0.58, 0, lib.inox, '#cbd5e1');
-      addBox(0.78, 0.04, 0.78, topX, 0.70, 0, lib.gasket, '#1f2937');
+      addBox(hopS, 0.42, hopS, topX, 0.28, 0, lib.galvFrame, '#94a3b8');
+      addBox(hopS + 0.14, 0.24, hopS + 0.14, topX, 0.58, 0, lib.inox, '#cbd5e1');
+      addBox(hopS + 0.02, 0.04, hopS + 0.02, topX, 0.70, 0, lib.gasket, '#1f2937');
     }
-    addUpperGuard(g, topX, 0, 1.18, Math.min(W, 1.18), lib.galvFrame, '#94a3b8', isTop);
+    addUpperGuard(g, topX, 0, Math.max(1.18, hopS + 0.34), Math.max(Math.min(W, 1.18), hopS + 0.34), lib.galvFrame, '#94a3b8', isTop);
   } else if (style === 'vertical_duct') {
-    const ductW = Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
+    const ductW = part?.chuteDiameterMm ? diamM : Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
     const stubH = isTop ? 1.18 : 1.08;
     addBox(ductW, stubH, ductW, 0, stubH * 0.5, 0, lib.inox, '#d9e1e8');
     if (isTop) {
@@ -1670,7 +1676,7 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
     g.add(inGrp);
   } else if (style === 'open_u_trough') {
     const topX = -L * 0.30;
-    const troughW = Math.min(0.86, Math.max(0.56, W * 0.58));
+    const troughW = part?.chuteDiameterMm ? diamM : Math.min(0.86, Math.max(0.56, W * 0.58));
     addBox(0.46, 0.055, troughW + 0.12, topX, 0.028, 0, lib.steelDark, '#475569');
     if (isTop) {
       addBox(0.34, 0.24, 0.042, topX, 0.15, -troughW * 0.5 + 0.021, lib.aluSilver, '#cbd5e1');
@@ -1678,7 +1684,9 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
     }
     addUpperGuard(g, topX - 0.16, 0, 0.96, Math.min(W, troughW + 0.36), lib.yellow, '#eab308', isTop);
   } else if (style === 'spiral_chute') {
-    const outerR = Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
+    const outerR = part?.chuteDiameterMm
+      ? Math.max(0.55, Math.min(1.18, 0.22 + diamM))
+      : Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
     const coreR = 0.12;
     if (isTop) {
       addCyl(coreR * 2, 1.02, 0, 0.51, 0, lib.galvFrame, '#94a3b8');
@@ -2086,6 +2094,10 @@ export class FactoryScene3D {
     this.routeDraftGroup = new THREE.Group();
     this.dynamicRouteGroup = new THREE.Group();
     this.simGroup = new THREE.Group();
+    this.chuteSimGroup = new THREE.Group();
+    this.chuteSimGroup.name = 'chute_trash_sim_group';
+    this._chuteDropPool = [];
+    this.showFloorGrid = false;
     this.ceilingGroup = new THREE.Group();
     this.ceilingGroup.visible = false;
     this.fpsWorkerGroup = new THREE.Group();
@@ -2131,6 +2143,7 @@ export class FactoryScene3D {
     this.scene.add(this.routeDraftGroup);
     this.scene.add(this.dynamicRouteGroup);
     this.scene.add(this.simGroup);
+    this.scene.add(this.chuteSimGroup);
     this.scene.add(this.ceilingGroup);
     this.scene.add(this.fpsWorkerGroup);
 
@@ -4799,7 +4812,7 @@ export class FactoryScene3D {
     const pool = _getArchPool(THREE);
     const lib = _buildArchMaterials(THREE, pool, null, false);
     const baseElevMm = Number(opts.baseElevMm) || 0;
-    const diamM = Math.max(0.38, Math.min(0.95, (Number(opts.diameterMm) || 600) * MM_TO_M));
+    const diamM = Math.max(0.35, Math.min(1.20, (Number(opts.diameterMm) || 600) * MM_TO_M));
     const isBox = opts.style === 'outdoor_box';
     const ptsM = worldPointsMm.map(pt => new THREE.Vector3(
       (Number(pt.x) || 0) * MM_TO_M,
@@ -5016,6 +5029,101 @@ export class FactoryScene3D {
     this.camTargetMm.y = this.controls.target.z / MM_TO_M;
     this.camTargetMm.z = this.controls.target.y / MM_TO_M;
     this._notifyCameraChange?.();
+    this.requestRender();
+  }
+
+  /**
+   * Bật/tắt lưới trục mặt bằng trên không gian 3D (mặc định tắt để tránh rối mắt trên mặt sàn).
+   */
+  setFloorGridVisible(visible = false) {
+    this.showFloorGrid = Boolean(visible);
+    if (this.mode === 'three') {
+      this._syncActiveFloorGuides();
+      this.requestRender();
+    }
+  }
+
+  /**
+   * Đồng bộ vị trí 3D các túi rác / kiện phế liệu đang trượt trong ống trượt rác (tái sử dụng pool _sharedCached, 0 cấp phát GPU/khung).
+   */
+  syncChuteTrashDrops(drops = []) {
+    if (!this.THREE || !this.chuteSimGroup) return;
+    const list = Array.isArray(drops) ? drops : [];
+    const pool = _getArchPool(this.THREE);
+    const THREE = this.THREE;
+    if (!this._chuteDropMats) {
+      const mk = (key, hex, rough = 0.72) => _getArchMat(THREE, pool, key, { color: hex, roughness: rough, metalness: 0.04 });
+      this._chuteDropMats = {
+        bagDark: mk('chute_drop_bag_dark', 0x1e293b, 0.56),
+        bagGreen: mk('chute_drop_bag_green', 0x166534, 0.54),
+        carton: mk('chute_drop_carton', 0xc69c6d, 0.78),
+        jamWarn: mk('chute_drop_jam_warn', 0xd97706, 0.52)
+      };
+    }
+
+    const maxVis = Math.min(24, list.length);
+    while (this._chuteDropPool.length < maxVis) {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(pool.unitBox, this._chuteDropMats.carton);
+      body.castShadow = false;
+      body.receiveShadow = false;
+      body.raycast = () => {};
+      const bag = new THREE.Mesh(pool.unitSphere, this._chuteDropMats.bagDark);
+      bag.castShadow = false;
+      bag.receiveShadow = false;
+      bag.raycast = () => {};
+      const neck = new THREE.Mesh(pool.unitCyl, this._chuteDropMats.bagDark);
+      neck.castShadow = false;
+      neck.receiveShadow = false;
+      neck.raycast = () => {};
+      neck.position.y = 0.52;
+      neck.scale.set(0.32, 0.24, 0.32);
+      g.add(body, bag, neck);
+      g.userData = { body, bag, neck };
+      g.visible = false;
+      this.chuteSimGroup.add(g);
+      this._chuteDropPool.push(g);
+    }
+
+    for (let i = 0; i < this._chuteDropPool.length; i++) {
+      const slot = this._chuteDropPool[i];
+      if (i >= maxVis) {
+        slot.visible = false;
+        continue;
+      }
+      const d = list[i];
+      const lvId = d.levelId || 'lv-1';
+      const stLv = this._spatialLvState?.get(lvId);
+      const lvShown = stLv ? (stLv.curOp > 0.04) : (this.store?.isLevelShown ? this.store.isLevelShown(lvId) : true);
+      if (!lvShown && !d.upperShown) {
+        slot.visible = false;
+        continue;
+      }
+      const expY = stLv ? stLv.curY : ((this.store?.getLevelExplodeOffsetMm?.(lvId) || 0) * MM_TO_M);
+      const sz = Math.max(0.20, Math.min(0.62, Number(d.sizeM) || 0.32));
+      slot.visible = true;
+      slot.position.set((Number(d.x) || 0) * MM_TO_M, (Number(d.z) || 0) * MM_TO_M + expY, (Number(d.y) || 0) * MM_TO_M);
+      slot.rotation.set(Number(d.pitchRad) || 0, Number(d.yawRad) || 0, Number(d.rollRad) || 0);
+
+      const { body, bag, neck } = slot.userData;
+      const isCarton = d.kind === 'carton';
+      body.visible = isCarton;
+      bag.visible = !isCarton;
+      neck.visible = !isCarton;
+      if (isCarton) {
+        body.scale.set(sz * 1.15, sz * 0.74, sz * 0.92);
+        body.material = d.slowJam ? this._chuteDropMats.jamWarn : this._chuteDropMats.carton;
+      } else {
+        const bagMat = d.slowJam
+          ? this._chuteDropMats.jamWarn
+          : (d.kind === 'bag_green' ? this._chuteDropMats.bagGreen : this._chuteDropMats.bagDark);
+        bag.scale.set(sz * 0.96, sz * 1.06, sz * 0.96);
+        bag.material = bagMat;
+        neck.position.y = sz * 0.52;
+        neck.scale.set(sz * 0.32, sz * 0.24, sz * 0.32);
+        neck.material = bagMat;
+      }
+    }
     this.requestRender();
   }
 
@@ -8362,7 +8470,7 @@ export class FactoryScene3D {
       : this.store.getLevelElevationMm(activeLvId);
     const activeRealY = activeRealElevMm * MM_TO_M + 0.008;
 
-    if (this.store.isLayerVisible('0_GRID_AXIS')) {
+    if (this.showFloorGrid && !this._presentationActive && this.store.isLayerVisible('0_GRID_AXIS')) {
       const pts = [];
       const sx = fac.meta.gridStepX * MM_TO_M;
       const sy = fac.meta.gridStepY * MM_TO_M;
@@ -8378,7 +8486,7 @@ export class FactoryScene3D {
         new THREE.LineBasicMaterial({
           color: themePal.gridHex,
           transparent: true,
-          opacity: lightTheme ? 0.50 : 0.62
+          opacity: lightTheme ? 0.28 : 0.34
         })
       );
       this.activeFloorGuideGroup.add(gridLine);

@@ -2364,7 +2364,7 @@ export function getEditableSizeMode(part, contract = null) {
   const aid = String(part.assetId || contract?.asset_id || '');
   const tr = contract?.traits || part.traits || part.contract?.traits || {};
   if (tr.editable_size === 'lw' || tr.editable_size === 'lwh') return tr.editable_size;
-  if (['railing', 'partition', 'partition_door', 'stairs', 'stairs_l', 'stairs_u'].includes(part.shape)) return 'lwh';
+  if (['railing', 'partition', 'partition_door', 'stairs', 'stairs_l', 'stairs_u', 'window', 'door'].includes(part.shape)) return 'lwh';
   if (aid.startsWith('PRD_') || (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))) return 'lwh';
   if (aid === 'CNV_BALL_TRANSFER_01' || aid === 'STR_MAT_SHELF_01' || part.moduleId === 'material_shelf_rack') return 'lw';
   if (

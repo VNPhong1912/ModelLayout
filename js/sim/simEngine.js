@@ -38,7 +38,7 @@ import {
   isSemiAutoGlueDispenserPart,
   isOpPartContract
 } from '../core/assetContract.js';
-import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm } from '../core/snap.js';
+import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, computeChuteSlideTrajectoryMm } from '../core/snap.js';
 import { normalizeAccessories, LINE_JIG_BY_ID } from '../parts/conveyorAccessories.js';
 import { getStudioPbrTextures } from '../view3d/pbrStudioTextures.js';
 import {
@@ -4568,6 +4568,13 @@ export class FactorySimEngine {
     this.vehicleFlow.reset();
     this.crowdFlow.reset();
     this._crowdSig = '';
+    if (this._chuteTestRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._chuteTestRaf);
+      this._chuteTestRaf = null;
+    }
+    this.chuteDrops = [];
+    this._chuteSpawnClock?.clear?.();
+    this.scene3d?.syncChuteTrashDrops?.([]);
     this._clearDeliveredVisuals();
     this._clearMatCache();
     this.scene3d.setDynamicVehicleRoutes?.([]);
@@ -9901,6 +9908,9 @@ export class FactorySimEngine {
     if (this.crowdFlow?.agents?.length) {
       this.crowdFlow.tick(dt, this.simTime, this.operators, this.agvs, skipVisuals);
     }
+    if (!skipVisuals) {
+      this._stepChuteTrashDrops(dt, true);
+    }
 
     // Đồng bộ tọa độ vật lý cho OP đẩy xe & Pallet/thùng được nâng đặt (chạy kể cả khi headless Fast-Forward & đi thang máy xuyên tầng!)
     for (const agv of activeAgvs) {
@@ -10777,8 +10787,168 @@ export class FactorySimEngine {
     return mat;
   }
 
+  _spawnChuteDropForPart(part, levels, kindIdx = 0) {
+    if (!part || !isTrashChutePart(part)) return false;
+    if (!this.chuteDrops) this.chuteDrops = [];
+    if (this.chuteDrops.length >= 24) return false;
+    const traj = computeChuteSlideTrajectoryMm(part, levels || []);
+    if (!traj || traj.length < 2) return false;
+
+    const cumLenM = [0];
+    let totalM = 0;
+    for (let i = 1; i < traj.length; i++) {
+      const a = traj[i - 1], b = traj[i];
+      const segM = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) * 0.001;
+      totalM += Math.max(0.01, segM);
+      cumLenM.push(totalM);
+    }
+    const kinds = ['bag_dark', 'carton', 'bag_green'];
+    const kind = kinds[Math.abs(kindIdx) % kinds.length];
+    const diamMm = Number(part.chuteDiameterMm) || 600;
+    const sizeM = Math.max(0.22, Math.min(0.46, diamMm * 0.00050));
+    const p0 = traj[0];
+    this.chuteDrops.push({
+      partId: part.id,
+      levelId: part.levelId || 'lv-1',
+      targetLevelId: part.targetLevelId || null,
+      traj,
+      cumLenM,
+      totalM,
+      distM: 0,
+      speedMps: 0.65,
+      settleSec: 0,
+      kind,
+      sizeM,
+      x: p0.x,
+      y: p0.y,
+      z: p0.z,
+      yawRad: 0,
+      pitchRad: 0,
+      rollRad: 0,
+      slowJam: false
+    });
+    return true;
+  }
+
+  _stepChuteTrashDrops(dt, autoSpawn = true) {
+    const safeDt = Math.max(0.001, Math.min(0.08, Number(dt) || 0.016));
+    if (!this.chuteDrops) this.chuteDrops = [];
+    if (!this._chuteSpawnClock) this._chuteSpawnClock = new Map();
+    const parts = this.store?.factory?.parts || [];
+    const levels = this.store?.factory?.levels || [];
+
+    if (autoSpawn) {
+      let cIdx = 0;
+      for (const p of parts) {
+        if (!p || !isTrashChutePart(p) || p.chuteAutoDrop === false) continue;
+        cIdx++;
+        const prevT = this._chuteSpawnClock.has(p.id)
+          ? this._chuteSpawnClock.get(p.id)
+          : (1.2 + (cIdx % 3) * 0.9);
+        const nextT = prevT - safeDt;
+        if (nextT <= 0) {
+          this._spawnChuteDropForPart(p, levels, Math.floor((this.simTime || 0) * 3) + cIdx);
+          this._chuteSpawnClock.set(p.id, 3.4);
+        } else {
+          this._chuteSpawnClock.set(p.id, nextT);
+        }
+      }
+    }
+
+    if (!this.chuteDrops.length) return;
+    const keep = [];
+    for (let i = 0; i < this.chuteDrops.length; i++) {
+      const d = this.chuteDrops[i];
+      if (d.distM >= d.totalM) {
+        d.settleSec += safeDt;
+        if (d.settleSec < 1.35) keep.push(d);
+        continue;
+      }
+
+      // Tìm đoạn hiện tại dọc quỹ đạo 3D
+      let segIdx = 0;
+      while (segIdx < d.cumLenM.length - 2 && d.cumLenM[segIdx + 1] < d.distM) {
+        segIdx++;
+      }
+      const pA = d.traj[segIdx];
+      const pB = d.traj[segIdx + 1] || pA;
+      const segStart = d.cumLenM[segIdx];
+      const segLen = Math.max(0.01, (d.cumLenM[segIdx + 1] || d.totalM) - segStart);
+      const slopeDeg = Number.isFinite(pA.slopeDeg) ? pA.slopeDeg : 45;
+      const sinS = Math.sin(Math.max(4, Math.min(90, slopeDeg)) * Math.PI / 180);
+
+      // Gia tốc trọng lực có ma sát trượt; đoạn dốc < 25° trượt chậm rõ rệt để báo trực quan nguy cơ tắc
+      const isLowSlope = slopeDeg < 25;
+      d.slowJam = isLowSlope;
+      if (isLowSlope) {
+        d.speedMps = Math.max(0.32, Math.min(0.62, d.speedMps * 0.90 + 0.08));
+      } else {
+        const accel = 7.4 * sinS;
+        const maxV = slopeDeg >= 75 ? 6.2 : 4.2;
+        d.speedMps = Math.min(maxV, d.speedMps + accel * safeDt);
+      }
+
+      d.distM = Math.min(d.totalM, d.distM + d.speedMps * safeDt);
+      let curIdx = segIdx;
+      while (curIdx < d.cumLenM.length - 2 && d.cumLenM[curIdx + 1] < d.distM) curIdx++;
+      const a = d.traj[curIdx];
+      const b = d.traj[curIdx + 1] || a;
+      const s0 = d.cumLenM[curIdx];
+      const sLen = Math.max(0.01, (d.cumLenM[curIdx + 1] || d.totalM) - s0);
+      const frac = Math.max(0, Math.min(1, (d.distM - s0) / sLen));
+
+      d.x = a.x + (b.x - a.x) * frac;
+      d.y = a.y + (b.y - a.y) * frac;
+      d.z = a.z + (b.z - a.z) * frac;
+      d.yawRad = -Math.atan2(b.y - a.y, b.x - a.x);
+      d.pitchRad = (d.distM * 1.4) % (Math.PI * 2);
+      d.rollRad = (d.distM * 0.7) % (Math.PI * 2);
+      d.upperShown = Boolean(d.targetLevelId && this.store?.isLevelShown?.(d.targetLevelId));
+      keep.push(d);
+    }
+    this.chuteDrops = keep;
+    this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
+  }
+
+  /**
+   * Thả thử ngay 2 kiện rác (túi rác + thùng phế liệu) qua ống trượt rác đã chọn, hoạt động cả khi mô phỏng đang tạm dừng.
+   */
+  triggerChuteTestDrop(partId) {
+    const parts = this.store?.factory?.parts || [];
+    const levels = this.store?.factory?.levels || [];
+    const part = parts.find(p => p && p.id === partId && isTrashChutePart(p));
+    if (!part) return false;
+    const spawned1 = this._spawnChuteDropForPart(part, levels, 0);
+    if (!spawned1) return false;
+    setTimeout(() => {
+      const liveP = (this.store?.factory?.parts || []).find(p => p && p.id === partId);
+      if (liveP) this._spawnChuteDropForPart(liveP, this.store?.factory?.levels || [], 1);
+    }, 420);
+    this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops);
+
+    if (!this.running && typeof requestAnimationFrame === 'function' && !this._chuteTestRaf) {
+      let lastTs = performance.now();
+      const tick = (nowTs) => {
+        this._chuteTestRaf = null;
+        if (this.running || !this.chuteDrops?.length) {
+          if (!this.chuteDrops?.length) this.scene3d?.syncChuteTrashDrops?.([]);
+          return;
+        }
+        const dt = Math.min(0.05, Math.max(0.008, (nowTs - lastTs) * 0.001));
+        lastTs = nowTs;
+        this._stepChuteTrashDrops(dt, false);
+        if (this.chuteDrops.length > 0 && !this.running) {
+          this._chuteTestRaf = requestAnimationFrame(tick);
+        }
+      };
+      this._chuteTestRaf = requestAnimationFrame(tick);
+    }
+    return true;
+  }
+
   _syncVisuals() {
     this.syncLivePosesTo3D();
+    this.scene3d?.syncChuteTrashDrops?.(this.chuteDrops || []);
     const THREE = this.scene3d?.THREE;
     const simGroup = this.scene3d?.simGroup;
     if (!THREE || !simGroup) return;

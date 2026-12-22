@@ -207,6 +207,22 @@ export function computeNonOverlappingPos(
   return best || clamp(anchorX + gap, anchorY - 22);
 }
 
+const CUSTOM_POS_PRESERVE_IDS = new Set([
+  'underlay',
+  'underlayPanel',
+  'routing',
+  'lineRes',
+  'sel'
+]);
+
+const CUSTOM_POS_PRESERVE_DOM_IDS = new Set([
+  'underlayPanel',
+  'routingBoard',
+  'lineResourceBoard',
+  'lineResBoard',
+  'selToolbar'
+]);
+
 export class PopupManager {
   constructor() {
     this.windows = new Map(); // id -> entry
@@ -226,6 +242,64 @@ export class PopupManager {
     return { safeTop: 74, safeLeft: 70, safeRight: 14, safeBottom: 16 };
   }
 
+  _getDragSafeInsets(entry = null) {
+    const isModal = Boolean(entry?.isModalBackdrop);
+    return {
+      safeTop: Number.isFinite(entry?.safeTop) ? entry.safeTop : (isModal ? 16 : 64),
+      safeLeft: Number.isFinite(entry?.safeLeft) ? entry.safeLeft : 12,
+      safeRight: Number.isFinite(entry?.safeRight) ? entry.safeRight : 12,
+      safeBottom: Number.isFinite(entry?.safeBottom) ? entry.safeBottom : 12
+    };
+  }
+
+  _findEntryByEl(el) {
+    if (!el) return null;
+    for (const entry of this.windows.values()) {
+      if (entry.el === el || entry.dragTargetEl === el) return entry;
+    }
+    return null;
+  }
+
+  _shouldPreserveCustomPos(el, opts = {}) {
+    if (opts.force === true || opts.preserveCustomPos === false) return false;
+    const entry = this._findEntryByEl(el);
+    if (!entry || !entry.customMoved) return false;
+    if (opts.preserveCustomPos === true || entry.preserveCustomPos === true) return true;
+    if (CUSTOM_POS_PRESERVE_IDS.has(entry.id)) return true;
+    const domId = entry.el?.id || entry.dragTargetEl?.id || '';
+    return CUSTOM_POS_PRESERVE_DOM_IDS.has(domId);
+  }
+
+  _clampEntryInPlace(entry, opts = {}) {
+    if (!entry) return null;
+    const box = entry.dragTargetEl || entry.el;
+    if (!box) return null;
+    const insets = this._getDragSafeInsets(entry);
+    let l = parseFloat(box.style.left);
+    let t = parseFloat(box.style.top);
+    if (!Number.isFinite(l) || !Number.isFinite(t)) {
+      const sl = parseFloat(box.dataset?.pmSavedLeft);
+      const st = parseFloat(box.dataset?.pmSavedTop);
+      if (Number.isFinite(sl) && Number.isFinite(st)) {
+        l = sl;
+        t = st;
+      } else if (typeof box.getBoundingClientRect === 'function') {
+        const r = box.getBoundingClientRect();
+        if (r && (r.width > 0 || r.height > 0)) {
+          l = r.left;
+          t = r.top;
+        }
+      }
+    }
+    if (!Number.isFinite(l) || !Number.isFinite(t)) return null;
+    box.classList?.add('is-custom-pos');
+    return this._applyAbsPos(box, l, t, {
+      ...insets,
+      fallbackW: opts.fallbackW,
+      fallbackH: opts.fallbackH
+    });
+  }
+
   _measure(el, fallbackW = 340, fallbackH = 260) {
     const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : { width: 0, height: 0 };
     return {
@@ -235,7 +309,11 @@ export class PopupManager {
   }
 
   _applyAbsPos(el, left, top, opts = {}) {
-    const { safeTop, safeLeft, safeRight, safeBottom } = { ...this._getSafeInsets(), ...opts };
+    const defaults = this._getSafeInsets();
+    const safeTop = Number.isFinite(opts.safeTop) ? opts.safeTop : defaults.safeTop;
+    const safeLeft = Number.isFinite(opts.safeLeft) ? opts.safeLeft : defaults.safeLeft;
+    const safeRight = Number.isFinite(opts.safeRight) ? opts.safeRight : defaults.safeRight;
+    const safeBottom = Number.isFinite(opts.safeBottom) ? opts.safeBottom : defaults.safeBottom;
     const hasCachedSize =
       Number.isFinite(opts.cachedW) &&
       opts.cachedW > 0 &&
@@ -265,13 +343,17 @@ export class PopupManager {
     const entry = {
       id,
       el,
-      handleSelector: opts.handleSelector || '.acc-head, .lr-head, .fc-header, .sel-head-row, .gmodal-head, .tray-drag-handle',
+      handleSelector: opts.handleSelector || '.acc-head, .lr-head, .fc-header, .sel-head-row, .gmodal-head, .tray-drag-handle, .ul-head, .arch-edit-head',
       closeOnOutside: opts.closeOnOutside !== false,
       onClose: opts.onClose || (() => el.classList.add('hidden')),
+      onReset: typeof opts.onReset === 'function' ? opts.onReset : null,
       isOpen: opts.isOpen || (() => !el.classList.contains('hidden')),
       ignoreOutsideSelectors: opts.ignoreOutsideSelectors || [],
       safeTop: opts.safeTop,
       safeLeft: opts.safeLeft,
+      safeRight: opts.safeRight,
+      safeBottom: opts.safeBottom,
+      preserveCustomPos: opts.preserveCustomPos === true,
       storageKey: opts.storageKey || '',
       isModalBackdrop: Boolean(opts.isModalBackdrop),
       dragTargetEl: opts.dragTargetEl || el,
@@ -301,10 +383,7 @@ export class PopupManager {
 
     // Kéo di chuyển bằng thanh tiêu đề (delegation nên vẫn chạy tốt sau khi re-render innerHTML!)
     let drag = null;
-    const safeDragInsets = () => ({
-      safeTop: entry.safeTop ?? (entry.isModalBackdrop ? 16 : 74),
-      safeLeft: entry.safeLeft ?? (entry.isModalBackdrop ? 16 : 70)
-    });
+    const safeDragInsets = () => this._getDragSafeInsets(entry);
 
     const endWindowDrag = (e) => {
       if (!drag) return;
@@ -380,6 +459,7 @@ export class PopupManager {
         drag.moved = true;
         entry.customMoved = true;
         dragBox.classList.add('is-dragging', 'is-custom-pos');
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
         if (!drag.captured && drag.pointerId !== undefined && typeof dragBox.setPointerCapture === 'function') {
           drag.captured = true;
           try { dragBox.setPointerCapture(drag.pointerId); } catch (_) {}
@@ -427,6 +507,12 @@ export class PopupManager {
       this.zCounter = ++z;
     }
     entry.dragTargetEl.style.zIndex = String(this.zCounter);
+    if (entry.customMoved && entry.isOpen()) {
+      const box = entry.dragTargetEl;
+      if ((box.style.left && box.style.top) || (box.dataset?.pmSavedLeft && box.dataset?.pmSavedTop)) {
+        this._clampEntryInPlace(entry);
+      }
+    }
   }
 
   resetPosition(id) {
@@ -445,7 +531,17 @@ export class PopupManager {
     if (entry.storageKey) {
       try { localStorage.removeItem(entry.storageKey); } catch (_) {}
     }
-    if (id === 'routing') this.placeCentered(box);
+    if (typeof entry.onReset === 'function') {
+      entry.onReset(entry);
+      return;
+    }
+    if (id === 'routing') {
+      this.placeCentered(box, { force: true, safeTop: 76, safeLeft: 72, fallbackW: 980, fallbackH: 580 });
+    } else if (id === 'lineRes' && entry.isOpen()) {
+      this.placeCentered(box, { force: true, safeTop: 72, safeLeft: 64, safeRight: 64, fallbackW: 840, fallbackH: 650 });
+    } else if ((id === 'sel' || id === 'archEdit' || (id === 'acc' && box.classList.contains('ctx-pos'))) && entry.isOpen()) {
+      this.placeCentered(box, { force: true, fallbackW: 360, fallbackH: 220 });
+    }
   }
 
   getVisibleRects(excludeIds = []) {
@@ -466,18 +562,24 @@ export class PopupManager {
    * Căn giữa cửa sổ an toàn trong vùng làm việc (dưới Đảo kính mờ & bên phải thanh Rail).
    */
   placeCentered(el, opts = {}) {
-    if (!el) return null;
+    const targetEl = typeof el === 'string' ? this.windows.get(el)?.dragTargetEl : el;
+    if (!targetEl) return null;
+    if (this._shouldPreserveCustomPos(targetEl, opts)) {
+      const entry = this._findEntryByEl(targetEl);
+      const clamped = this._clampEntryInPlace(entry, opts);
+      if (clamped) return clamped;
+    }
     const safeTop = opts.safeTop ?? 76;
     const safeLeft = opts.safeLeft ?? 72;
     const safeRight = opts.safeRight ?? 16;
     const safeBottom = opts.safeBottom ?? 18;
-    const { width, height } = this._measure(el, opts.fallbackW || 920, opts.fallbackH || 560);
+    const { width, height } = this._measure(targetEl, opts.fallbackW || 920, opts.fallbackH || 560);
     const vp = this._getViewportSize();
     const availW = Math.max(300, vp.width - safeLeft - safeRight);
     const availH = Math.max(240, vp.height - safeTop - safeBottom);
     const left = safeLeft + Math.max(0, (availW - width) * 0.5);
     const top = safeTop + Math.max(0, (availH - height) * 0.5);
-    return this._applyAbsPos(el, left, top, {
+    return this._applyAbsPos(targetEl, left, top, {
       safeTop,
       safeLeft,
       safeRight,
@@ -489,15 +591,22 @@ export class PopupManager {
 
   /**
    * Đặt popup gần con trỏ chuột (ưu tiên nằm bên cạnh, tự lật khi sát mép & né các popup đang mở).
+   * Tôn trọng vị trí người dùng tự kéo (entry.customMoved) khi preserveCustomPos=true hoặc trên các bảng nổi chính.
    */
   placeNearCursor(el, clientX, clientY, opts = {}) {
-    if (!el) return null;
+    const targetEl = typeof el === 'string' ? this.windows.get(el)?.dragTargetEl : el;
+    if (!targetEl) return null;
+    if (this._shouldPreserveCustomPos(targetEl, opts)) {
+      const entry = this._findEntryByEl(targetEl);
+      const clamped = this._clampEntryInPlace(entry, opts);
+      if (clamped) return clamped;
+    }
     const excludeIds = opts.excludeIds || [];
     const avoidRects = [
       ...(opts.avoidRects || []),
       ...this.getVisibleRects(excludeIds)
     ];
-    const { width, height } = this._measure(el, opts.fallbackW || 340, opts.fallbackH || 240);
+    const { width, height } = this._measure(targetEl, opts.fallbackW || 340, opts.fallbackH || 240);
     const vp = this._getViewportSize();
     const pos = computeNonOverlappingPos(
       clientX,
@@ -514,26 +623,47 @@ export class PopupManager {
         gap: opts.gap ?? 18
       }
     );
-    return this._applyAbsPos(el, pos.left, pos.top, opts);
+    return this._applyAbsPos(targetEl, pos.left, pos.top, opts);
+  }
+
+  positionNear(el, clientX, clientY, opts = {}) {
+    return this.placeNearCursor(el, clientX, clientY, opts);
+  }
+
+  showNear(elOrId, clientX, clientY, opts = {}) {
+    const entry = typeof elOrId === 'string' ? this.windows.get(elOrId) : this._findEntryByEl(elOrId);
+    const targetEl = entry ? entry.dragTargetEl : elOrId;
+    if (!targetEl) return null;
+    targetEl.classList?.remove('hidden');
+    const pos = this.placeNearCursor(targetEl, clientX, clientY, opts);
+    if (entry && !entry.isModalBackdrop) this.bringToFront(entry.id);
+    return pos;
   }
 
   /**
    * Đặt popup ngay cạnh 1 popup khác (VD: mở #accPanel từ nút bên trong #selToolbar mà không bao giờ đè lên nhau,
-   * kể cả trên màn hình hẹp 860px — tự dịch nhẹ popup anh em sang trái để xếp song song 0% đè nhau!).
+   * kể cả trên màn hình hẹp 860px — tự dịch nhẹ popup cùng cặp sang trái để xếp song song 0% đè nhau!).
    */
   placeBesidePanel(el, siblingEl, opts = {}) {
-    if (!el) return null;
+    const targetEl = typeof el === 'string' ? this.windows.get(el)?.dragTargetEl : el;
+    if (!targetEl) return null;
+    if (this._shouldPreserveCustomPos(targetEl, opts)) {
+      const entry = this._findEntryByEl(targetEl);
+      const clamped = this._clampEntryInPlace(entry, opts);
+      if (clamped) return clamped;
+    }
     if (!siblingEl || siblingEl.classList.contains('hidden')) {
-      return this.placeCentered(el, opts);
+      return this.placeCentered(targetEl, opts);
     }
     const sr = siblingEl.getBoundingClientRect();
-    const { width, height } = this._measure(el, opts.fallbackW || 360, opts.fallbackH || 380);
+    const { width, height } = this._measure(targetEl, opts.fallbackW || 360, opts.fallbackH || 380);
+    const vp = this._getViewportSize();
     const safeTop = opts.safeTop ?? 74;
     const safeLeft = opts.safeLeft ?? 70;
     const safeRight = opts.safeRight ?? 14;
     const gap = opts.gap ?? 12;
 
-    const rightSpace = window.innerWidth - (sr.right + gap) - safeRight;
+    const rightSpace = vp.width - (sr.right + gap) - safeRight;
     const leftSpace = sr.left - gap - safeLeft;
     let left;
     let top = sr.top;
@@ -542,16 +672,16 @@ export class PopupManager {
       left = sr.right + gap;
     } else if (leftSpace >= width) {
       left = sr.left - width - gap;
-    } else if (safeLeft + sr.width + gap + width + safeRight <= window.innerWidth) {
+    } else if (safeLeft + sr.width + gap + width + safeRight <= vp.width) {
       // Màn hình cỡ trung (VD: 860px): tự dịch nhẹ siblingEl về mép trái an toàn để 2 popup đứng song song 0px đè nhau!
-      const newSibLeft = Math.max(safeLeft, window.innerWidth - safeRight - width - gap - sr.width);
+      const newSibLeft = Math.max(safeLeft, vp.width - safeRight - width - gap - sr.width);
       siblingEl.style.left = `${Math.round(newSibLeft)}px`;
       siblingEl.style.right = 'auto';
       siblingEl.style.transform = 'none';
       left = Math.round(newSibLeft + sr.width + gap);
     } else {
       // Màn hình siêu nhỏ không đủ chiều ngang cho cả 2 -> ưu tiên đặt gọn phía trên/dưới hoặc ẩn tạm sibling để KHÔNG đè nhau!
-      const belowSpace = window.innerHeight - (sr.bottom + gap) - 16;
+      const belowSpace = vp.height - (sr.bottom + gap) - 16;
       const aboveSpace = sr.top - gap - safeTop;
       if (belowSpace >= height) {
         left = sr.left;
@@ -561,11 +691,11 @@ export class PopupManager {
         top = sr.top - height - gap;
       } else {
         if (opts.hideSiblingIfTight) siblingEl.classList.add('hidden');
-        return this.placeCentered(el, opts);
+        return this.placeCentered(targetEl, opts);
       }
     }
 
-    return this._applyAbsPos(el, left, top, opts);
+    return this._applyAbsPos(targetEl, left, top, opts);
   }
 
   /**
@@ -579,10 +709,15 @@ export class PopupManager {
         const l = parseFloat(box.style.left);
         const t = parseFloat(box.style.top);
         if (Number.isFinite(l) && Number.isFinite(t)) {
-          this._applyAbsPos(box, l, t, {
-            safeTop: entry.safeTop ?? (entry.isModalBackdrop ? 16 : 74),
-            safeLeft: entry.safeLeft ?? (entry.isModalBackdrop ? 16 : 70)
-          });
+          const insets = entry.customMoved
+            ? this._getDragSafeInsets(entry)
+            : {
+                safeTop: Number.isFinite(entry.safeTop) ? entry.safeTop : (entry.isModalBackdrop ? 16 : 74),
+                safeLeft: Number.isFinite(entry.safeLeft) ? entry.safeLeft : (entry.isModalBackdrop ? 16 : 70),
+                safeRight: Number.isFinite(entry.safeRight) ? entry.safeRight : 14,
+                safeBottom: Number.isFinite(entry.safeBottom) ? entry.safeBottom : 16
+              };
+          this._applyAbsPos(box, l, t, insets);
         }
       }
     }
@@ -592,7 +727,14 @@ export class PopupManager {
         const pl = parseFloat(pBox.style.left);
         const pt = parseFloat(pBox.style.top);
         if (Number.isFinite(pl) && Number.isFinite(pt)) {
-          this._applyAbsPos(pBox, pl, pt, { safeTop: 16, safeLeft: 16, fallbackW: 340, fallbackH: 156 });
+          this._applyAbsPos(pBox, pl, pt, {
+            safeTop: 16,
+            safeLeft: 12,
+            safeRight: 12,
+            safeBottom: 12,
+            fallbackW: 340,
+            fallbackH: 156
+          });
         }
       }
     }
@@ -859,7 +1001,14 @@ export class PopupManager {
           const l = parseFloat(box.style.left);
           const t = parseFloat(box.style.top);
           if (Number.isFinite(l) && Number.isFinite(t)) {
-            this._applyAbsPos(box, l, t, { safeTop: 16, safeLeft: 16, fallbackW: 340, fallbackH: 156 });
+            this._applyAbsPos(box, l, t, {
+              safeTop: 16,
+              safeLeft: 12,
+              safeRight: 12,
+              safeBottom: 12,
+              fallbackW: 340,
+              fallbackH: 156
+            });
           }
         }
       };
@@ -876,7 +1025,9 @@ export class PopupManager {
         dragState.moved = true;
         this._applyAbsPos(box, dragState.origLeft + dx, dragState.origTop + dy, {
           safeTop: 16,
-          safeLeft: 16,
+          safeLeft: 12,
+          safeRight: 12,
+          safeBottom: 12,
           fallbackW: 340,
           fallbackH: 156,
           cachedW: dragState.cachedW,

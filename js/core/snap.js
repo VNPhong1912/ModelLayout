@@ -2330,7 +2330,7 @@ export function buildDefaultChutePathMm(part, levels = []) {
  * Phân tích hình học 3D, độ dốc trọng lực, góc bẻ cua và bảng vật tư (BOM) cho đa tuyến ống trượt (đầu vào mm).
  */
 export function analyzeChutePath(pointsMm = [], opts = {}) {
-  const diameterMm = Math.max(350, Math.min(1000, Math.round(Number(opts?.diameterMm) || 600)));
+  const diameterMm = Math.max(350, Math.min(1200, Math.round(Number(opts?.diameterMm) || 600)));
   const style = opts?.chuteStyle || opts?.style || 'outdoor_round';
   const sectionLabel =
     style === 'outdoor_box'
@@ -2497,6 +2497,222 @@ export function analyzeChutePath(pointsMm = [], opts = {}) {
       supportCount,
       maxSupportHeightM
     }
+  };
+}
+
+/**
+ * Tính quỹ đạo trượt trọng lực 3D trong không gian thế giới (đơn vị: mm)
+ * từ miệng nạp cao nhất xuống tâm miệng xả / thùng đón cho toàn bộ 11 kiểu ống trượt rác (C1–C7, O1–O4).
+ * Trả về mảng điểm có thứ tự: `[{ x, y, z, slopeDeg }]` với `z = baseElevMm + localDzMm`.
+ */
+export function computeChuteSlideTrajectoryMm(part, levels = []) {
+  if (!isTrashChutePart(part)) return [];
+
+  const style = part.chuteStyle || 'inclined_tube';
+  const span = resolveTrashChuteSpan(part, levels);
+  const baseElevMm = Number(span.baseElevMm) || 0;
+  const totalH = Math.max(1200, Number(span.totalSpanMm) || 3600);
+  const L = Math.max(700, Number(part.l) || 1400);
+  const W = Math.max(700, Number(part.w) || 1200);
+  const hasCatchBin = part.hasCatchBin !== false;
+  const cx = Number(part.x) || 0;
+  const cy = Number(part.y) || 0;
+  const rad = degToRad(Number(part.rotDeg) || 0);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const localPts = [];
+
+  const hasCustomPath = Array.isArray(part.chutePath) && part.chutePath.length >= 2;
+  if (hasCustomPath || isOutdoorChuteStyle(style)) {
+    // Trường hợp 1: Tuyến đa điểm tùy biến (chutePath) hoặc ống trượt thép ngoài trời (O1–O4)
+    let sourcePts = [];
+    if (hasCustomPath) {
+      sourcePts = part.chutePath
+        .filter(pt => pt && typeof pt === 'object' && !Array.isArray(pt))
+        .map(pt => ({
+          dx: Number(pt.dx ?? pt.x) || 0,
+          dy: Number(pt.dy ?? pt.y) || 0,
+          dz: Math.max(0, Number(pt.dz ?? pt.z) || 0)
+        }));
+    }
+    if (sourcePts.length < 2) {
+      const defPath = buildDefaultChutePathMm(part, levels);
+      const topDz = Number(defPath[0]?.dz) || (totalH + 750);
+      const botDz = Number(defPath[defPath.length - 1]?.dz) || (hasCatchBin ? 1020 : 480);
+      sourcePts = interpolateChutePathZ(defPath, topDz, botDz).map(pt => ({
+        dx: Number(pt.dx ?? pt.x) || 0,
+        dy: Number(pt.dy ?? pt.y) || 0,
+        dz: Math.max(0, Number(pt.dz ?? pt.z) || 0)
+      }));
+    }
+    for (let i = 0; i < sourcePts.length; i++) {
+      localPts.push(sourcePts[i]);
+    }
+    if (hasCatchBin && localPts.length >= 1) {
+      const last = localPts[localPts.length - 1];
+      const dropDz = Math.max(150, last.dz - 350);
+      if (last.dz - dropDz > 10) {
+        localPts.push({ dx: last.dx, dy: last.dy, dz: dropDz });
+      }
+    }
+  } else if (style === 'inclined_tube' || style === 'open_u_trough') {
+    // Trường hợp 2: Ống trượt thép nghiêng (C1) & Máng trượt mở chữ U (C3)
+    const isOpenU = style === 'open_u_trough';
+    const topX = -L * (isOpenU ? 0.30 : 0.28);
+    const botX = L * (isOpenU ? 0.22 : 0.24);
+    const topDz = totalH + (isOpenU ? 120 : 320);
+    const botDz = hasCatchBin ? 960 : 420;
+    localPts.push({ dx: topX, dy: 0, dz: topDz });
+    localPts.push({ dx: botX, dy: 0, dz: botDz });
+    if (hasCatchBin) {
+      localPts.push({ dx: botX + (isOpenU ? 380 : 140), dy: 0, dz: 520 });
+    }
+  } else if (style === 'spiral_chute') {
+    // Trường hợp 3: Máng trượt xoắn ốc (C4) — đúng 24 bước xoắn khớp hình học scene3d.js
+    const baseOuterR = Math.min(860, Math.max(580, Math.min(L, W) * 0.43));
+    const diamMm = part.chuteDiameterMm !== undefined
+      ? Math.max(350, Math.min(1200, Math.round(Number(part.chuteDiameterMm) || 600)))
+      : 600;
+    const diamScale = 0.65 + 0.35 * (diamMm / 600);
+    const outerR = Math.max(460, Math.min(1180, baseOuterR * diamScale));
+    const coreR = 120;
+    const midR = (coreR + outerR) * 0.5;
+    const botDz = hasCatchBin ? 960 : 350;
+    const spiralH = Math.max(800, totalH - botDz);
+    const turns = Math.max(1.15, (spiralH / 3600) * 1.35);
+    const steps = 24;
+    const dTheta = (turns * Math.PI * 2) / steps;
+    const dZ = spiralH / steps;
+    const dischargeRad = degToRad(Number(part.dischargeDirDeg) || 0);
+
+    for (let i = steps; i >= 0; i--) {
+      const ang = dischargeRad + i * dTheta;
+      localPts.push({
+        dx: Math.cos(ang) * midR,
+        dy: Math.sin(ang) * midR,
+        dz: botDz + i * dZ
+      });
+    }
+    if (hasCatchBin) {
+      const binLocalX = midR + 160;
+      const binLocalY = 360;
+      const cd = Math.cos(dischargeRad);
+      const sd = Math.sin(dischargeRad);
+      localPts.push({
+        dx: binLocalX * cd - binLocalY * sd,
+        dy: binLocalX * sd + binLocalY * cd,
+        dz: 520
+      });
+    }
+  } else {
+    // Trường hợp 4: Ống đứng phòng sạch (C2), HDPE xếp lồng (C5), Ống đôi phân loại (C6), Áp ngoài tường (C7)
+    const shaftX = 0;
+    const shaftY = style === 'exterior_wall' ? 220 : 0;
+    const topDz = totalH + 450;
+    const botDz = hasCatchBin ? 1050 : 520;
+    const dRad = degToRad(Number(part.dischargeDirDeg) || 0);
+    const exitRad = style === 'exterior_wall' ? (dRad + Math.PI * 0.5) : dRad;
+    const exitOffsetMm = 340;
+
+    localPts.push({ dx: shaftX, dy: shaftY, dz: topDz });
+    localPts.push({ dx: shaftX, dy: shaftY, dz: botDz });
+    localPts.push({
+      dx: shaftX + Math.cos(exitRad) * exitOffsetMm,
+      dy: shaftY + Math.sin(exitRad) * exitOffsetMm,
+      dz: hasCatchBin ? 520 : 240
+    });
+  }
+
+  const worldRaw = localPts.map(pt => ({
+    x: cx + pt.dx * cos - pt.dy * sin,
+    y: cy + pt.dx * sin + pt.dy * cos,
+    z: baseElevMm + pt.dz
+  }));
+
+  const calcSegSlopeDeg = (a, b) => {
+    const horiz = Math.hypot(b.x - a.x, b.y - a.y);
+    const drop = Math.max(0, a.z - b.z);
+    if (horiz < 1e-3) return drop > 1e-3 ? 90 : 0;
+    const deg = (Math.atan2(drop, horiz) * 180) / Math.PI;
+    return Math.round(Math.max(0, Math.min(90, deg)) * 100) / 100;
+  };
+
+  const n = worldRaw.length;
+  return worldRaw.map((pt, i) => {
+    const slopeDeg = n < 2
+      ? 0
+      : (i < n - 1 ? calcSegSlopeDeg(worldRaw[i], worldRaw[i + 1]) : calcSegSlopeDeg(worldRaw[n - 2], worldRaw[n - 1]));
+    return {
+      x: Math.round(pt.x) || 0,
+      y: Math.round(pt.y) || 0,
+      z: Math.round(pt.z) || 0,
+      slopeDeg
+    };
+  });
+}
+
+/**
+ * Chiếu vuông góc tọa độ 2D `(xMm, yMm)` lên đoạn tường `segA -> segB` (đơn vị: mm),
+ * giữ khoảng lề an toàn `margin = min(halfLenMm, segLen * 0.45)` khi `segLen > 200`,
+ * và bắt bước dọc tường `stepMm` (trừ khi `altFree === true`).
+ */
+export function projectPointOntoWallSegmentMm(xMm, yMm, segA, segB, halfLenMm = 0, stepMm = 50, altFree = false) {
+  if (!segA || !segB) return null;
+  const px = Number(xMm);
+  const py = Number(yMm);
+  const ax = Number(Array.isArray(segA) ? segA[0] : segA.x);
+  const ay = Number(Array.isArray(segA) ? segA[1] : segA.y);
+  const bx = Number(Array.isArray(segB) ? segB[0] : segB.x);
+  const by = Number(Array.isArray(segB) ? segB[1] : segB.y);
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(ax) ||
+    !Number.isFinite(ay) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by)
+  ) {
+    return null;
+  }
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const segLen = Math.hypot(dx, dy);
+  if (!(segLen > 1)) return null;
+
+  const ux = dx / segLen;
+  const uy = dy / segLen;
+  const rawS = (px - ax) * ux + (py - ay) * uy;
+
+  const clampedSegS = Math.max(0, Math.min(segLen, rawS));
+  const distToWall = Math.hypot(px - (ax + ux * clampedSegS), py - (ay + uy * clampedSegS));
+
+  const halfL = Math.max(0, Number(halfLenMm) || 0);
+  const margin = segLen > 200 ? Math.min(halfL, segLen * 0.45) : 0;
+  const minS = margin;
+  const maxS = Math.max(minS, segLen - margin);
+
+  let sAlong = Math.max(minS, Math.min(maxS, rawS));
+  const step = Math.max(0, Number(stepMm) || 0);
+  if (!altFree && step > 0) {
+    sAlong = Math.max(minS, Math.min(maxS, snapToGrid(sAlong, step)));
+  }
+
+  const qx = ax + ux * sAlong;
+  const qy = ay + uy * sAlong;
+  const rawRot = normalizeDeg((Math.atan2(uy, ux) * 180) / Math.PI);
+  const rotDeg = Math.round(rawRot * 1000) / 1000;
+
+  return {
+    x: Math.round(qx) || 0,
+    y: Math.round(qy) || 0,
+    rotDeg,
+    distToWall: Math.round(distToWall * 100) / 100,
+    distFromAMm: Math.round(sAlong) || 0,
+    distFromBMm: Math.max(0, Math.round(segLen - sAlong)) || 0,
+    segLenMm: Math.round(segLen) || 0,
+    t: sAlong / segLen
   };
 }
 
