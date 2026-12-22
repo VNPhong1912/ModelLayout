@@ -16,6 +16,19 @@ import {
   isMultiPurposeOpPart,
   getEffectiveContract
 } from '../core/assetContract.js';
+import {
+  isRailingPart,
+  isPartitionPart,
+  isPartitionDoorPart,
+  isStairPart,
+  getBarrierWallSegmentsWorldM,
+  getSlabPolys,
+  pointInSlab2D,
+  isDoorPassThroughPart,
+  isStaticParkedVehiclePart,
+  subtractDoorOpeningsFromWallSegments,
+  getTrashChuteFloorFootprintBoxesM
+} from '../core/snap.js';
 
 export function isPalletLikePart(part) {
   if (!part) return false;
@@ -1024,7 +1037,11 @@ export class Pathfinder5S {
     for (let i = 0; i < this.levelSlabs.length; i++) {
       const s = this.levelSlabs[i];
       if (px >= s.x0 - 0.02 && px <= s.x1 + 0.02 && pz >= s.z0 - 0.02 && pz <= s.z1 + 0.02) {
-        return true;
+        if (s.hasPolys) {
+          if (pointInSlab2D(px * 1000, pz * 1000, s.slabRef)) return true;
+        } else {
+          return true;
+        }
       }
     }
     for (let i = 0; i < this.connectedElevatorDecks.length; i++) {
@@ -1060,9 +1077,9 @@ export class Pathfinder5S {
 
   _buildGrid(factory) {
     const allParts = factory?.parts || [];
-    const parts = allParts.filter(p => (p.levelId || 'lv-1') === this.levelId);
+    const parts = allParts.filter(p => p && p.id !== '__ghost__' && (p.levelId || 'lv-1') === this.levelId);
     const connectedElevators = allParts.filter(p => {
-      if (!isElevatorPart(p)) return false;
+      if (!p || p.id === '__ghost__' || !isElevatorPart(p)) return false;
       const { servedLevelIds } = resolveElevatorConnectedLevelIds(factory, p);
       return servedLevelIds.includes(this.levelId);
     });
@@ -1070,9 +1087,11 @@ export class Pathfinder5S {
     const markings = (factory?.floorMarkings || []).filter(m => (m.levelId || 'lv-1') === this.levelId);
     const rawSlabs = Array.isArray(factory?.slabs) ? factory.slabs : [];
     this.levelSlabs = rawSlabs
-      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && Number(s.w) > 0 && Number(s.d) > 0)
+      .filter(s => s && (s.levelId || 'lv-1') === this.levelId && (Number(s.z) || 0) <= 350 && Number(s.w) > 0 && Number(s.d) > 0)
       .map(s => ({
         id: s.id,
+        slabRef: s,
+        hasPolys: Array.isArray(s.polys) && s.polys.length > 0 && getSlabPolys(s).length > 0,
         x0: Number(s.x || 0) * 0.001,
         z0: Number(s.y || 0) * 0.001,
         x1: (Number(s.x || 0) + Number(s.w || 0)) * 0.001,
@@ -1095,7 +1114,55 @@ export class Pathfinder5S {
         halfW
       };
     });
-    this.enforceSlabBounds = this.levelId !== 'lv-1' && this.levelSlabs.length > 0;
+    const hasCustomPolyFloor = this.levelSlabs.some(s => s.hasPolys);
+    this.enforceSlabBounds = (this.levelId !== 'lv-1' || hasCustomPolyFloor) && this.levelSlabs.length > 0;
+
+    // Resolve level elevations for multi-floor barriers, wall door cutouts, and waste chutes
+    const elevByLvMm = new Map();
+    const facLevels = Array.isArray(factory?.levels) && factory.levels.length
+      ? factory.levels
+      : [{ id: 'lv-1', elevation: 0 }];
+    for (let li = 0; li < facLevels.length; li++) {
+      const lv = facLevels[li];
+      if (lv && lv.id) {
+        elevByLvMm.set(lv.id, Number(lv.elevation ?? li * 3600) || 0);
+      }
+    }
+    const thisLvElevMm = elevByLvMm.get(this.levelId) ?? 0;
+    const thisLvElevM = thisLvElevMm * 0.001;
+
+    // Pre-collect architectural barriers (railings, partitions, stair handrails) and trash chutes intersecting this level
+    const barrierWallSegs = [];
+    const chuteBoxes = [];
+    for (let i = 0; i < allParts.length; i++) {
+      const p = allParts[i];
+      if (!p || p.id === '__ghost__') continue;
+      const pIsStair = isStairPart(p);
+      const pIsBarrier = !pIsStair && (p.levelId || 'lv-1') === this.levelId && (isRailingPart(p) || isPartitionPart(p));
+      if (pIsStair || pIsBarrier) {
+        const pLvElevMm = elevByLvMm.get(p.levelId || 'lv-1') ?? 0;
+        const bSegs = getBarrierWallSegmentsWorldM(p, pLvElevMm);
+        for (let si = 0; si < bSegs.length; si++) {
+          const seg = bSegs[si];
+          if (!(seg.minY < thisLvElevM + 1.95 && seg.maxY > thisLvElevM + 0.12)) continue;
+          barrierWallSegs.push({
+            ax: seg.x1,
+            az: seg.z1,
+            bx: seg.x2,
+            bz: seg.z2,
+            halfThk: seg.isStairRail ? 0.055 : Math.max(0.05, seg.halfThk || 0.05),
+            partId: seg.partId || null,
+            isStairRail: Boolean(seg.isStairRail)
+          });
+        }
+      }
+      if (p.shape === 'trash_chute') {
+        const boxes = getTrashChuteFloorFootprintBoxesM(p, thisLvElevMm, 2.20, factory?.levels);
+        for (let bi = 0; bi < boxes.length; bi++) {
+          chuteBoxes.push(boxes[bi]);
+        }
+      }
+    }
 
     let minX, minZ, maxX, maxZ;
     if (this.enforceSlabBounds) {
@@ -1126,6 +1193,19 @@ export class Pathfinder5S {
       const px = p.x * 0.001, pz = p.y * 0.001;
       minX = Math.min(minX, px - 4); minZ = Math.min(minZ, pz - 4);
       maxX = Math.max(maxX, px + 4); maxZ = Math.max(maxZ, pz + 4);
+    }
+    for (const seg of barrierWallSegs) {
+      minX = Math.min(minX, seg.ax - 3, seg.bx - 3);
+      minZ = Math.min(minZ, seg.az - 3, seg.bz - 3);
+      maxX = Math.max(maxX, seg.ax + 3, seg.bx + 3);
+      maxZ = Math.max(maxZ, seg.az + 3, seg.bz + 3);
+    }
+    for (const box of chuteBoxes) {
+      const bSpan = Math.hypot(box.hl, box.hw) + 3;
+      minX = Math.min(minX, box.cx - bSpan);
+      minZ = Math.min(minZ, box.cz - bSpan);
+      maxX = Math.max(maxX, box.cx + bSpan);
+      maxZ = Math.max(maxZ, box.cz + bSpan);
     }
     for (const m of markings) {
       minX = Math.min(minX, m.x * 0.001 - 3);
@@ -1187,7 +1267,7 @@ export class Pathfinder5S {
     // Mặt sàn trần chưa kẻ vạch có chi phí cao hơn (1.65) để xe ưu tiên tuyệt đối bám theo các vạch 5S cho phép!
     this.baseCost.fill(1.65);
 
-    // 0. Trên các tầng trên (levelId !== 'lv-1') đã có tấm sàn (slabs): khóa cứng toàn bộ khoảng không ngoài phạm vi tấm sàn!
+    // 0. Trên các tầng có tấm sàn tùy biến hoặc tầng trên (enforceSlabBounds): khóa cứng toàn bộ khoảng không ngoài phạm vi đa giác tấm sàn!
     if (this.enforceSlabBounds) {
       for (let r = 0; r < this.rows; r++) {
         const wz = this.originZ + (r + 0.5) * this.cellM;
@@ -1240,19 +1320,30 @@ export class Pathfinder5S {
       }
     }
 
-    // 2. Tường bao & Lối đi Vạch vàng (aisle_5s / walkway)
+    // 2. Tường bao (đã tách ô cửa thông thủy) & Lối đi Vạch vàng (aisle_5s / walkway)
+    const rawWallSegs = [];
     for (const path of paths) {
       const pts = path.points || [];
       if (pts.length < 2) continue;
       const isAisle = path.kind === 'aisle_5s' || path.kind === 'walkway';
-      const halfW = ((path.width || (isAisle ? 1500 : 220)) * 0.0005) + (isAisle ? 0.05 : 0.30);
+      if (!isAisle) {
+        const halfThk = Math.max(0.11, (path.width || 220) * 0.0005);
+        for (let i = 0; i < pts.length - 1; i++) {
+          rawWallSegs.push({
+            ax: pts[i].x * 0.001,
+            az: pts[i].y * 0.001,
+            bx: pts[i + 1].x * 0.001,
+            bz: pts[i + 1].y * 0.001,
+            halfThk
+          });
+        }
+        continue;
+      }
 
+      const halfW = ((path.width || 1500) * 0.0005) + 0.05;
       for (let i = 0; i < pts.length - 1; i++) {
         const ax = pts[i].x * 0.001, az = pts[i].y * 0.001;
         const bx = pts[i + 1].x * 0.001, bz = pts[i + 1].y * 0.001;
-        if (!isAisle) {
-          this.wallSegments.push({ ax, az, bx, bz, halfThk: Math.max(0.11, (path.width || 220) * 0.0005) });
-        }
         const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - halfW - this.originX) / this.cellM));
         const c1 = Math.min(this.cols - 1, Math.ceil((Math.max(ax, bx) + halfW - this.originX) / this.cellM));
         const r0 = Math.max(0, Math.floor((Math.min(az, bz) - halfW - this.originZ) / this.cellM));
@@ -1265,24 +1356,49 @@ export class Pathfinder5S {
             const seg = distPointToSeg2D(wx, wz, ax, az, bx, bz);
             if (seg.d <= halfW) {
               const idx = r * this.cols + c;
-              if (isAisle) {
-                if (!this.hardKeepOut[idx]) {
-                  // Lối đi vạch vàng là trục đường chính ưu tiên số 1 cho xe chạy!
-                  this.isMainAisle[idx] = 1;
-                  this.baseCost[idx] = 0.24;
-                  if (path.flowDir === 'forward') {
-                    this.aisleDirX[idx] = seg.tx;
-                    this.aisleDirZ[idx] = seg.tz;
-                  }
+              if (!this.hardKeepOut[idx]) {
+                // Lối đi vạch vàng là trục đường chính ưu tiên số 1 cho xe chạy!
+                this.isMainAisle[idx] = 1;
+                this.baseCost[idx] = 0.24;
+                if (path.flowDir === 'forward') {
+                  this.aisleDirX[idx] = seg.tx;
+                  this.aisleDirZ[idx] = seg.tz;
                 }
-              } else {
-                this.blocked[idx] = 1;
-                this.hardKeepOut[idx] = 1;
               }
             }
           }
         }
       }
+    }
+
+    const rasterizeWallSeg = (ws) => {
+      this.wallSegments.push(ws);
+      const halfW = (ws.halfThk || 0.11) + 0.30;
+      const c0 = Math.max(0, Math.floor((Math.min(ws.ax, ws.bx) - halfW - this.originX) / this.cellM));
+      const c1 = Math.min(this.cols - 1, Math.ceil((Math.max(ws.ax, ws.bx) + halfW - this.originX) / this.cellM));
+      const r0 = Math.max(0, Math.floor((Math.min(ws.az, ws.bz) - halfW - this.originZ) / this.cellM));
+      const r1 = Math.min(this.rows - 1, Math.ceil((Math.max(ws.az, ws.bz) + halfW - this.originZ) / this.cellM));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const wx = this.originX + (c + 0.5) * this.cellM;
+          const wz = this.originZ + (r + 0.5) * this.cellM;
+          const seg = distPointToSeg2D(wx, wz, ws.ax, ws.az, ws.bx, ws.bz);
+          if (seg.d <= halfW) {
+            const idx = r * this.cols + c;
+            this.blocked[idx] = 1;
+            this.hardKeepOut[idx] = 1;
+          }
+        }
+      }
+    };
+
+    const carvedWallSegs = subtractDoorOpeningsFromWallSegments(rawWallSegs, parts, this.levelId, thisLvElevMm);
+    for (let i = 0; i < carvedWallSegs.length; i++) {
+      rasterizeWallSeg(carvedWallSegs[i]);
+    }
+    // 2a. Lan can an toàn, vách ngăn văn phòng (railing / partition / partition_door) & tay vịn cầu thang
+    for (let i = 0; i < barrierWallSegs.length; i++) {
+      rasterizeWallSeg(barrierWallSegs[i]);
     }
 
     // 2b. Thang máy tải hàng đa tầng (FAC_FREIGHT_ELEVATOR_01):
@@ -1333,13 +1449,15 @@ export class Pathfinder5S {
     // giúp hai lối đi trên cùng một tấm sàn (ngăn bởi máy/băng tải) vẫn chung ID đảo, còn hai tấm sàn rời tách nhau bởi khoảng không có ID đảo khác nhau (ngắt A* trong O(1))!
     this._buildSlabIslands();
 
-    // 3. Thiết bị cố định trên sàn (Băng tải, Máy, Bàn, Cột, Kệ...)
+    // 3. Thiết bị cố định trên sàn (Băng tải, Máy, Bàn, Cột, Kệ, Cầu thang, Xe đỗ tĩnh...)
     // LƯU Ý QUAN TRỌNG:
     // - Người (OPR_*) là thực thể động có thể chủ động tránh xe trên đường chính -> KHÔNG khóa cứng thành tường tĩnh trong lưới!
     // - Pallet / Thùng chứa (CNT_*) di chuyển vị trí trong mô phỏng -> xử lý bằng vật cản tọa độ sống curWorldPosM để xe KHÔNG BAO GIỜ đi đè lên Pallet cũ tại điểm tập kết!
     for (const p of parts) {
+      if (!p || p.id === '__ghost__') continue;
       if ((p.z || 0) > 450) continue; // Vật treo trên cao hoặc đặt trên mặt bàn không chặn dưới sàn
-      if (isVehicleCapablePart(p)) continue;
+      const isStaticParkedVeh = isStaticParkedVehiclePart(p);
+      if (isVehicleCapablePart(p) && !isStaticParkedVeh) continue;
       if (isElevatorPart(p)) {
         const ex = p.x * 0.001, ez = p.y * 0.001;
         const eRadM = Math.hypot(p.l || 2580, p.w || 2822) * 0.0005 + 0.20;
@@ -1359,8 +1477,24 @@ export class Pathfinder5S {
         continue;
       }
       const aid = String(p.assetId || '');
-      if (aid.startsWith('OPR_') || p.shape === 'operator' || aid === 'LGC_WAYPOINT_PIN_01') continue;
-      const isMovablePod = isPalletLikePart(p) || aid.startsWith('CNT_') || aid === 'STR_AGV_RACK_01' || Boolean(p.flowLabel && (aid.startsWith('STN_') || aid.startsWith('STR_')));
+      if (aid.startsWith('OPR_') || p.shape === 'operator' || p.shape === 'crowd_group' || aid === 'LGC_WAYPOINT_PIN_01') continue;
+      if (
+        isDoorPassThroughPart(p) ||
+        p.shape === 'window' ||
+        isRailingPart(p) ||
+        isPartitionPart(p) ||
+        isPartitionDoorPart(p) ||
+        p.shape === 'trash_chute'
+      ) {
+        continue;
+      }
+      if (Number(p.h || 800) < 140) continue; // Thảm sàn mỏng không chặn bánh xe
+      const isMovablePod = !isStaticParkedVeh && (
+        isPalletLikePart(p) ||
+        aid.startsWith('CNT_') ||
+        aid === 'STR_AGV_RACK_01' ||
+        Boolean(p.flowLabel && (aid.startsWith('STN_') || aid.startsWith('STR_')))
+      );
       if (isMovablePod) continue;
 
       const px = p.x * 0.001, pz = p.y * 0.001;
@@ -1369,7 +1503,16 @@ export class Pathfinder5S {
       const c1 = Math.min(this.cols - 1, Math.ceil((px + radM - this.originX) / this.cellM));
       const r0 = Math.max(0, Math.floor((pz - radM - this.originZ) / this.cellM));
       const r1 = Math.min(this.rows - 1, Math.ceil((pz + radM - this.originZ) / this.cellM));
-      const isHardFixed = p.lineId === 'line-struct' || p.shape === 'column' || p.hasInOutPorts || aid.startsWith('MCH_') || aid.startsWith('CNV_') || aid.startsWith('STN_') || aid.startsWith('STR_');
+      const isHardFixed =
+        isStaticParkedVeh ||
+        isStairPart(p) ||
+        p.lineId === 'line-struct' ||
+        p.shape === 'column' ||
+        p.hasInOutPorts ||
+        aid.startsWith('MCH_') ||
+        aid.startsWith('CNV_') ||
+        aid.startsWith('STN_') ||
+        aid.startsWith('STR_');
       if (isHardFixed) {
         this.solidParts.push(p);
       }
@@ -1383,6 +1526,37 @@ export class Pathfinder5S {
             const idx = r * this.cols + c;
             this.blocked[idx] = 1;
             if (isHardFixed) this.hardKeepOut[idx] = 1;
+          }
+        }
+      }
+    }
+
+    // 3b. Ống trượt rác / Thùng đón tầng thấp (< 2.20m so với mặt sàn tầng hiện tại)
+    for (let bi = 0; bi < chuteBoxes.length; bi++) {
+      const box = chuteBoxes[bi];
+      const chuteDesc = {
+        id: box.id,
+        partId: box.partId,
+        x: box.cx * 1000,
+        y: box.cz * 1000,
+        l: box.hl * 2000,
+        w: box.hw * 2000,
+        rotDeg: (Math.atan2(box.uz, box.ux) * 180) / Math.PI
+      };
+      this.solidParts.push(chuteDesc);
+      const radM = Math.hypot(box.hl, box.hw) + 0.45;
+      const c0 = Math.max(0, Math.floor((box.cx - radM - this.originX) / this.cellM));
+      const c1 = Math.min(this.cols - 1, Math.ceil((box.cx + radM - this.originX) / this.cellM));
+      const r0 = Math.max(0, Math.floor((box.cz - radM - this.originZ) / this.cellM));
+      const r1 = Math.min(this.rows - 1, Math.ceil((box.cz + radM - this.originZ) / this.cellM));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const wx = this.originX + (c + 0.5) * this.cellM;
+          const wz = this.originZ + (r + 0.5) * this.cellM;
+          if (pointInRotatedPart(wx, wz, chuteDesc, 0.38)) {
+            const idx = r * this.cols + c;
+            this.blocked[idx] = 1;
+            this.hardKeepOut[idx] = 1;
           }
         }
       }
@@ -1518,9 +1692,9 @@ export class Pathfinder5S {
           if (!bucket) continue;
           for (let i = 0; i < bucket.length; i++) {
             const sp = bucket[i];
-            if (excludePartId && sp.id === excludePartId) continue;
+            if (excludePartId && (sp.id === excludePartId || sp.partId === excludePartId)) continue;
             if (pointInRotatedPart(wxM, wzM, sp, marginM)) {
-              return { blocked: true, reason: 'obstacle', partId: sp.id };
+              return { blocked: true, reason: 'obstacle', partId: sp.partId || sp.id };
             }
           }
         }

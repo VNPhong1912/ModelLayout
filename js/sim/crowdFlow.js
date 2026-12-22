@@ -25,7 +25,11 @@ import {
   getBarrierWallSegmentsWorldM,
   getSlabPolys,
   pointInSlab2D,
-  slabPolysOverlapOrTouch
+  slabPolysOverlapOrTouch,
+  isDoorPassThroughPart,
+  isStaticParkedVehiclePart,
+  subtractDoorOpeningsFromWallSegments,
+  getTrashChuteFloorFootprintBoxesM
 } from '../core/snap.js';
 
 const HUMAN_RADIUS_M = 0.23;
@@ -1480,12 +1484,8 @@ function pushCircleOutOfSegment2D(px, pz, radiusM, seg) {
 function makePartOBB(part, extraMarginM = 0) {
   const cx = (part.x || 0) * 0.001;
   const cz = (part.y || 0) * 0.001;
-  const th = -((part.rotDeg || 0) * Math.PI) / 180;
-  const c = Math.cos(th);
-  const s = Math.sin(th);
-  // In Three.js: worldX = cx + lx*cos(ry) + lz*sin(ry), worldZ = cz - lx*sin(ry) + lz*cos(ry) where ry = -rotDeg
-  // Wait: since ry = -degToRad(rotDeg), cos(ry) = cos(r), sin(ry) = -sin(r):
-  // worldX = cx + lx*cos(r) - lz*sin(r); worldZ = cz + lx*sin(r) + lz*cos(r)!
+  // Since Three.js ry = -degToRad(rotDeg), cos(ry) = cos(r), sin(ry) = -sin(r):
+  // worldX = cx + lx*cos(r) - lz*sin(r); worldZ = cz + lx*sin(r) + lz*cos(r)
   const r = ((part.rotDeg || 0) * Math.PI) / 180;
   const ux = Math.cos(r);
   const uz = Math.sin(r);
@@ -1493,6 +1493,7 @@ function makePartOBB(part, extraMarginM = 0) {
   const vz = Math.cos(r);
   return {
     id: part.id,
+    partId: part.id,
     cx,
     cz,
     ux,
@@ -1504,28 +1505,39 @@ function makePartOBB(part, extraMarginM = 0) {
   };
 }
 
+function isObbExcluded(obb, excludePartIds) {
+  if (!excludePartIds || !obb || !(excludePartIds instanceof Set) || excludePartIds.size === 0) {
+    return false;
+  }
+  return Boolean((obb.id && excludePartIds.has(obb.id)) || (obb.partId && excludePartIds.has(obb.partId)));
+}
+
 export function isPartSolidForPedestrian(part) {
-  if (!part || part.id === '__ghost__' || part.lineId === 'line-struct') return false;
+  if (!part || part.id === '__ghost__') return false;
   const aid = String(part.assetId || '');
   if (isCrowdGroupPart(part) || isWaypointPinPart(part)) return false;
-  // Working OPs and Vehicles are handled as dynamic obstacles with exact live coordinates!
-  if (isOpPartContract(part) || isVehicleCapablePart(part) || part.groupId === 7 || part.groupId === 2) return false;
-  // Guardrails and office partitions (incl. partition_door) are enforced via exact wallSegments!
+  // Working station OPs are handled as dynamic actors with exact live coordinates
+  if (isOpPartContract(part) || part.groupId === 7) return false;
+  // Active moving vehicles are dynamic obstacles; static parked vehicles (line-struct / vehMode === 'idle') are solid
+  if (isVehicleCapablePart(part) || part.groupId === 2) {
+    if (!isStaticParkedVehiclePart(part)) return false;
+    return Number(part.z || 0) < 500;
+  }
+  // Guardrails and office partitions (incl. partition_door) are enforced via exact wallSegments
   if (isRailingPart(part) || isPartitionPart(part)) return false;
-  // Pass-through conveyor gate, staircases, and cleanroom/high-speed doors allow humans to walk through
+  // Pass-through doors/gates, staircases, windows, and trash chutes (handled via floor-clipped OBBs)
   if (
-    aid === 'CNV_GATE_PASS_01' ||
-    aid === 'FAC_CLEANROOM_DOOR_01' ||
-    aid === 'FAC_HIGH_SPEED_DOOR_01' ||
+    isDoorPassThroughPart(part) ||
     isStairPart(part) ||
-    part.shape === 'door' ||
-    part.shape === 'roller_door' ||
-    part.shape === 'window'
+    part.shape === 'window' ||
+    part.shape === 'trash_chute'
   ) {
     return false;
   }
   // Tabletop props / monitors / elevated structures placed at z >= 500mm do not create extra floor obstacle boxes
   if (Number(part.z || 0) >= 500) return false;
+  // Thin floor mats / plates (< 140mm) are walkable underfoot
+  if (Number(part.h || 800) < 140) return false;
   // Small products / PCBs / jigs carried on conveyors are not floor obstacles
   if (aid.startsWith('PRD_') || (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))) {
     return false;
@@ -1563,6 +1575,14 @@ const OCTANT_DIRS = [
 function computeLevelSlabChecksum(factory, levelId) {
   const slabs = factory?.slabs;
   let h = 17;
+  const levels = factory?.levels;
+  if (Array.isArray(levels) && levels.length) {
+    for (let i = 0; i < levels.length; i++) {
+      const lv = levels[i];
+      if (!lv) continue;
+      h = (((h * 31) + Math.round(Number(lv.elevation ?? i * 3600) || 0)) | 0);
+    }
+  }
   if (Array.isArray(slabs) && slabs.length) {
     for (let i = 0; i < slabs.length; i++) {
       const s = slabs[i];
@@ -1605,18 +1625,24 @@ function computeLevelSlabChecksum(factory, levelId) {
   if (Array.isArray(parts) && parts.length) {
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
-      if (!p) continue;
+      if (!p || p.id === '__ghost__') continue;
+      const sameLv = (p.levelId || 'lv-1') === levelId;
       const isStair = isStairPart(p);
-      const isBarrier = !isStair && (p.levelId || 'lv-1') === levelId && (isRailingPart(p) || isPartitionPart(p));
-      if (!isStair && !isBarrier) continue;
-      const shapeCode =
-        p.shape === 'stairs_u' ? 3
-        : p.shape === 'stairs_l' ? 2
-        : p.shape === 'stairs' ? 1
-        : p.shape === 'railing' ? 4
-        : p.shape === 'partition_door' ? 6
-        : 5;
-      h = (((h * 31) + shapeCode) | 0);
+      const isChute = p.shape === 'trash_chute';
+      const isBarrier = sameLv && (isRailingPart(p) || isPartitionPart(p));
+      const isDoor = sameLv && isDoorPassThroughPart(p);
+      const isSolid = sameLv && !isStair && !isChute && !isBarrier && !isDoor && isPartSolidForPedestrian(p);
+      if (!isStair && !isChute && !isBarrier && !isDoor && !isSolid) continue;
+      const kindCode = isStair
+        ? (p.shape === 'stairs_u' ? 3 : p.shape === 'stairs_l' ? 2 : 1)
+        : isBarrier
+          ? (p.shape === 'railing' ? 4 : p.shape === 'partition_door' ? 6 : 5)
+          : isDoor
+            ? 7
+            : isChute
+              ? 8
+              : (isStaticParkedVehiclePart(p) ? 10 : 9);
+      h = (((h * 31) + kindCode) | 0);
       h = (((h * 31) + Math.round(p.x || 0)) | 0);
       h = (((h * 31) + Math.round(p.y || 0)) | 0);
       h = (((h * 31) + Math.round(p.z || 0)) | 0);
@@ -1624,6 +1650,56 @@ function computeLevelSlabChecksum(factory, levelId) {
       h = (((h * 31) + Math.round(p.w || 0)) | 0);
       h = (((h * 31) + Math.round(p.h || 0)) | 0);
       h = (((h * 31) + Math.round(p.rotDeg || 0)) | 0);
+      if (isChute) {
+        const chuteKey = `${String(p.chuteStyle || 'inclined_tube')}|${String(p.targetLevelId || '')}|${String(p.levelId || 'lv-1')}`;
+        for (let si = 0; si < chuteKey.length; si++) h = (((h * 31) + chuteKey.charCodeAt(si)) | 0);
+        h = (((h * 31) + (p.hasCatchBin === false ? 0 : 1)) | 0);
+        h = (((h * 31) + Math.round(Number(p.chuteDiameterMm) || 600)) | 0);
+        h = (((h * 31) + Math.round(Number(p.dischargeDirDeg) || 0)) | 0);
+        const cp = Array.isArray(p.chutePath) ? p.chutePath : null;
+        if (cp) {
+          h = (((h * 31) + cp.length) | 0);
+          for (let ci = 0; ci < cp.length; ci++) {
+            const pt = cp[ci];
+            if (!pt) continue;
+            h = (((h * 31) + Math.round(Number(pt.dx ?? pt.x) || 0)) | 0);
+            h = (((h * 31) + Math.round(Number(pt.dy ?? pt.y) || 0)) | 0);
+            h = (((h * 31) + Math.round(Number(pt.dz ?? pt.z) || 0)) | 0);
+          }
+        }
+      }
+    }
+  }
+  const paths = factory?.paths;
+  if (Array.isArray(paths) && paths.length) {
+    for (let i = 0; i < paths.length; i++) {
+      const path = paths[i];
+      if (!path || (path.levelId || 'lv-1') !== levelId) continue;
+      const isAisle = path.kind === 'aisle_5s' || path.kind === 'walkway';
+      h = (((h * 31) + (isAisle ? 1 : 2)) | 0);
+      h = (((h * 31) + Math.round(Number(path.width) || (isAisle ? 1500 : 220))) | 0);
+      const pts = path.points;
+      if (Array.isArray(pts)) {
+        h = (((h * 31) + pts.length) | 0);
+        for (let pi = 0; pi < pts.length; pi++) {
+          const pt = pts[pi];
+          if (!pt) continue;
+          h = (((h * 31) + Math.round(Number(pt.x) || 0)) | 0);
+          h = (((h * 31) + Math.round(Number(pt.y) || 0)) | 0);
+        }
+      }
+    }
+  }
+  const markings = factory?.floorMarkings;
+  if (Array.isArray(markings) && markings.length) {
+    for (let i = 0; i < markings.length; i++) {
+      const m = markings[i];
+      if (!m || (m.levelId || 'lv-1') !== levelId) continue;
+      if (m.markingType !== 'red_white_keepclear' && m.markingType !== 'red_white_keep_clear' && m.markingType !== 'yellow_black_hazard') continue;
+      h = (((h * 31) + Math.round(m.x || 0)) | 0);
+      h = (((h * 31) + Math.round(m.y || 0)) | 0);
+      h = (((h * 31) + Math.round(m.w || 0)) | 0);
+      h = (((h * 31) + Math.round(m.d || 0)) | 0);
     }
   }
   return h;
@@ -1836,22 +1912,7 @@ class PedestrianWorld {
       }
     }
 
-    for (const path of paths) {
-      if (path.kind === 'aisle_5s' || path.kind === 'walkway') continue;
-      const pts = path.points || [];
-      const halfThk = Math.max(0.11, (path.width || 220) * 0.0005);
-      for (let i = 0; i < pts.length - 1; i++) {
-        const ax = pts[i].x * 0.001, az = pts[i].y * 0.001;
-        const bx = pts[i + 1].x * 0.001, bz = pts[i + 1].y * 0.001;
-        minX = Math.min(minX, ax - 3, bx - 3);
-        minZ = Math.min(minZ, az - 3, bz - 3);
-        maxX = Math.max(maxX, ax + 3, bx + 3);
-        maxZ = Math.max(maxZ, az + 3, bz + 3);
-        this.wallSegments.push({ ax, az, bx, bz, halfThk });
-      }
-    }
-
-    // Inject architectural guardrails, office partitions (leaving partition_door 0.94m doorway open), and stair side handrails
+    // Resolve level elevations upfront so wall door cutouts, trash chutes, and barriers share exact world heights
     const elevByLvMm = new Map();
     const facLevels = Array.isArray(factory?.levels) && factory.levels.length
       ? factory.levels
@@ -1865,8 +1926,44 @@ class PedestrianWorld {
     const thisLvElevMm = elevByLvMm.get(this.levelId) ?? 0;
     const thisLvElevM = thisLvElevMm * 0.001;
 
+    const rawWallSegs = [];
+    for (const path of paths) {
+      if (path.kind === 'aisle_5s' || path.kind === 'walkway') continue;
+      const pts = path.points || [];
+      const halfThk = Math.max(0.11, (path.width || 220) * 0.0005);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const ax = pts[i].x * 0.001, az = pts[i].y * 0.001;
+        const bx = pts[i + 1].x * 0.001, bz = pts[i + 1].y * 0.001;
+        minX = Math.min(minX, ax - 3, bx - 3);
+        minZ = Math.min(minZ, az - 3, bz - 3);
+        maxX = Math.max(maxX, ax + 3, bx + 3);
+        maxZ = Math.max(maxZ, az + 3, bz + 3);
+        rawWallSegs.push({ ax, az, bx, bz, halfThk });
+      }
+    }
+    const carvedWallSegs = subtractDoorOpeningsFromWallSegments(rawWallSegs, parts, this.levelId, thisLvElevMm);
+    for (let i = 0; i < carvedWallSegs.length; i++) {
+      this.wallSegments.push(carvedWallSegs[i]);
+    }
+
+    // Inject multi-floor waste chutes (only sections/bins intersecting [thisLvElevM + 0.05, thisLvElevM + 1.90])
     for (const p of factory?.parts || []) {
-      if (!p || p.id === '__ghost__' || p.lineId === 'line-struct') continue;
+      if (!p || p.id === '__ghost__' || p.shape !== 'trash_chute') continue;
+      const chuteBoxes = getTrashChuteFloorFootprintBoxesM(p, thisLvElevMm, 1.90, factory?.levels);
+      for (let bi = 0; bi < chuteBoxes.length; bi++) {
+        const box = chuteBoxes[bi];
+        const bSpan = Math.hypot(box.hl, box.hw) + 3;
+        minX = Math.min(minX, box.cx - bSpan);
+        minZ = Math.min(minZ, box.cz - bSpan);
+        maxX = Math.max(maxX, box.cx + bSpan);
+        maxZ = Math.max(maxZ, box.cz + bSpan);
+        this.staticObbs.push(box);
+      }
+    }
+
+    // Inject architectural guardrails, office partitions (leaving partition_door 0.94m doorway open), and stair side handrails
+    for (const p of factory?.parts || []) {
+      if (!p || p.id === '__ghost__') continue;
       const pIsStair = isStairPart(p);
       const pIsBarrier = !pIsStair && (p.levelId || 'lv-1') === this.levelId && (isRailingPart(p) || isPartitionPart(p));
       if (!pIsStair && !pIsBarrier) continue;
@@ -2042,6 +2139,64 @@ class PedestrianWorld {
       }
     }
 
+    // Carve clean A* doorway portals for pass-through wall doors (door, roller_door, FAC_HIGHSPEED_DOOR_01, FAC_CLEANROOM_DOOR_01)
+    for (const p of parts) {
+      if (!p || p.id === '__ghost__') continue;
+      if (!isDoorPassThroughPart(p) || String(p.assetId || '') === 'CNV_GATE_PASS_01') continue;
+      if ((Number(p.z) || 0) >= 500) continue;
+      const aid = String(p.assetId || '');
+      const isHighSpeed = aid === 'FAC_HIGHSPEED_DOOR_01' || aid === 'FAC_HIGH_SPEED_DOOR_01';
+      const defL = isHighSpeed
+        ? 3180
+        : (p.shape === 'roller_door' ? 3000 : (aid === 'FAC_CLEANROOM_DOOR_01' ? 1200 : 950));
+      const defW = isHighSpeed ? 465 : 240;
+      const lM = Math.max(0.2, (Number(p.l) || defL) * 0.001);
+      const wM = Math.max(0.1, (Number(p.w) || defW) * 0.001);
+      const r = ((Number(p.rotDeg) || 0) * Math.PI) / 180;
+      const cosR = Math.cos(r);
+      const sinR = Math.sin(r);
+      const useLocalX = lM >= wM;
+      const spanM = useLocalX ? lM : wM;
+      const thkM = useLocalX ? wM : lM;
+      const openHalfM = Math.max(0.42, spanM * 0.5 - 0.05);
+      const tx = useLocalX ? cosR : -sinR;
+      const tz = useLocalX ? sinR : cosR;
+      const nx = -tz;
+      const nz = tx;
+      const cxM = (Number(p.x) || 0) * 0.001;
+      const czM = (Number(p.y) || 0) * 0.001;
+
+      const normalSpan = Math.max(0.48, thkM * 0.5 + 0.34);
+      const nStepM = Math.min(0.16, this.cellM * 0.45);
+      const nSteps = Math.max(2, Math.ceil(normalSpan / nStepM));
+      const tClearHalf = Math.max(0, openHalfM - HUMAN_RADIUS_M - 0.12);
+      const tOffsets = [0];
+      if (tClearHalf >= 0.22) {
+        const tSteps = Math.max(1, Math.floor(tClearHalf / 0.24));
+        for (let ti = 1; ti <= tSteps; ti++) {
+          const off = (ti / tSteps) * tClearHalf;
+          tOffsets.push(-off, off);
+        }
+      }
+      for (let ti = 0; ti < tOffsets.length; ti++) {
+        const tOff = tOffsets[ti];
+        for (let ni = -nSteps; ni <= nSteps; ni++) {
+          const nOff = (ni / nSteps) * normalSpan;
+          const wx = cxM + tx * tOff + nx * nOff;
+          const wz = czM + tz * tOff + nz * nOff;
+          const col = Math.floor((wx - this.originX) / this.cellM);
+          const row = Math.floor((wz - this.originZ) / this.cellM);
+          if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) continue;
+          const cellX = this.originX + (col + 0.5) * this.cellM;
+          const cellZ = this.originZ + (row + 0.5) * this.cellM;
+          if (this.enforceSlabBounds && !this.isOnWalkableSlab(cellX, cellZ, HUMAN_RADIUS_M)) continue;
+          if (this.staticObbs.some(obb => circleOverlapsOBB2D(cellX, cellZ, HUMAN_RADIUS_M, obb))) continue;
+          if (this.wallSegments.some(ws => pushCircleOutOfSegment2D(wx, wz, HUMAN_RADIUS_M, ws))) continue;
+          this.blocked[row * this.cols + col] = 0;
+        }
+      }
+    }
+
     // Build 4m x 4m static OBB & wall spatial buckets (padded by 1.05m so any query radius <= 1.0m inspects 1 cell in exact insertion order)
     this._obbBuckets.clear();
     this._wallBuckets.clear();
@@ -2079,7 +2234,7 @@ class PedestrianWorld {
     }
   }
 
-  isPointClear(wx, wz, radiusM = HUMAN_RADIUS_M, extraObbs = null, stationOps = null) {
+  isPointClear(wx, wz, radiusM = HUMAN_RADIUS_M, extraObbs = null, stationOps = null, excludePartIds = null) {
     if (this.enforceSlabBounds && !this.isOnWalkableSlab(wx, wz, Math.max(0.05, radiusM))) {
       return false;
     }
@@ -2091,10 +2246,12 @@ class PedestrianWorld {
     }
     const obbs = useBucket ? (this._obbBuckets.get(cellKey) || []) : this.staticObbs;
     for (let i = 0; i < obbs.length; i++) {
+      if (isObbExcluded(obbs[i], excludePartIds)) continue;
       if (circleOverlapsOBB2D(wx, wz, radiusM, obbs[i])) return false;
     }
     if (extraObbs) {
       for (const vObb of extraObbs) {
+        if (isObbExcluded(vObb, excludePartIds)) continue;
         if (circleOverlapsOBB2D(wx, wz, radiusM, vObb)) return false;
       }
     }
@@ -2106,7 +2263,7 @@ class PedestrianWorld {
     return true;
   }
 
-  pushOutPoint(wx, wz, radiusM = HUMAN_RADIUS_M, vehicleObbs = null) {
+  pushOutPoint(wx, wz, radiusM = HUMAN_RADIUS_M, vehicleObbs = null, excludePartIds = null) {
     let x = wx;
     let z = wz;
     const useBucket = radiusM <= 1.0;
@@ -2118,6 +2275,7 @@ class PedestrianWorld {
       }
       if (vehicleObbs) {
         for (const vObb of vehicleObbs) {
+          if (isObbExcluded(vObb, excludePartIds)) continue;
           const fixed = pushCircleOutOfOBB2D(x, z, radiusM + 0.04, vObb);
           if (fixed) { x = fixed.x; z = fixed.z; }
         }
@@ -2125,6 +2283,7 @@ class PedestrianWorld {
       const obbKey = useBucket ? (((Math.floor(x * 0.25) + 32768) << 16) | ((Math.floor(z * 0.25) + 32768) & 0xFFFF)) : 0;
       const obbs = useBucket ? (this._obbBuckets.get(obbKey) || []) : this.staticObbs;
       for (let i = 0; i < obbs.length; i++) {
+        if (isObbExcluded(obbs[i], excludePartIds)) continue;
         const fixed = pushCircleOutOfOBB2D(x, z, radiusM, obbs[i]);
         if (fixed) { x = fixed.x; z = fixed.z; }
       }
@@ -2143,7 +2302,7 @@ class PedestrianWorld {
     return { x, z };
   }
 
-  hasLineOfSight(ax, az, bx, bz, radiusM = HUMAN_RADIUS_M + 0.06, extraObbs = null) {
+  hasLineOfSight(ax, az, bx, bz, radiusM = HUMAN_RADIUS_M + 0.06, extraObbs = null, excludePartIds = null) {
     const dist = Math.hypot(bx - ax, bz - az);
     if (dist < 0.04) return true;
     const steps = Math.max(2, Math.ceil(dist / 0.14));
@@ -2151,7 +2310,7 @@ class PedestrianWorld {
       const t = i / steps;
       const px = ax + (bx - ax) * t;
       const pz = az + (bz - az) * t;
-      if (!this.isPointClear(px, pz, radiusM, extraObbs, null)) return false;
+      if (!this.isPointClear(px, pz, radiusM, extraObbs, null, excludePartIds)) return false;
     }
     return true;
   }
@@ -2169,9 +2328,10 @@ class PedestrianWorld {
     };
   }
 
-  _nearestWalkableCell(c0, r0, tempBlocked = null, maxRing = 14) {
+  _nearestWalkableCell(c0, r0, tempBlocked = null, maxRing = 14, tempUnblocked = null) {
+    const isBlk = (idx) => Boolean((this.blocked[idx] && !(tempUnblocked && tempUnblocked[idx])) || (tempBlocked && tempBlocked[idx]));
     const idx0 = r0 * this.cols + c0;
-    if (!this.blocked[idx0] && !(tempBlocked && tempBlocked[idx0])) return { c: c0, r: r0 };
+    if (!isBlk(idx0)) return { c: c0, r: r0 };
     let best = null;
     let bestD2 = Infinity;
     for (let ring = 1; ring <= maxRing; ring++) {
@@ -2182,7 +2342,7 @@ class PedestrianWorld {
           const nr = r0 + dr;
           if (nc < 0 || nc >= this.cols || nr < 0 || nr >= this.rows) continue;
           const ni = nr * this.cols + nc;
-          if (this.blocked[ni] || (tempBlocked && tempBlocked[ni])) continue;
+          if (isBlk(ni)) continue;
           const d2 = dc * dc + dr * dr;
           if (d2 < bestD2) {
             bestD2 = d2;
@@ -2195,8 +2355,8 @@ class PedestrianWorld {
     return { c: c0, r: r0 };
   }
 
-  findPath(startXZ, goalXZ, dynamicObbs = null) {
-    if (this.hasLineOfSight(startXZ.x, startXZ.z, goalXZ.x, goalXZ.z, HUMAN_RADIUS_M + 0.08, dynamicObbs)) {
+  findPath(startXZ, goalXZ, dynamicObbs = null, excludePartIds = null) {
+    if (this.hasLineOfSight(startXZ.x, startXZ.z, goalXZ.x, goalXZ.z, HUMAN_RADIUS_M + 0.08, dynamicObbs, excludePartIds)) {
       return [
         { x: startXZ.x, z: startXZ.z },
         { x: goalXZ.x, z: goalXZ.z }
@@ -2207,6 +2367,7 @@ class PedestrianWorld {
     if (dynamicObbs && dynamicObbs.length) {
       tempBlocked = new Uint8Array(this.cols * this.rows);
       for (const vObb of dynamicObbs) {
+        if (isObbExcluded(vObb, excludePartIds)) continue;
         const bound = Math.hypot(vObb.hl, vObb.hw) + HUMAN_RADIUS_M + 0.1;
         const c0 = Math.max(0, Math.floor((vObb.cx - bound - this.originX) / this.cellM));
         const c1 = Math.min(this.cols - 1, Math.ceil((vObb.cx + bound - this.originX) / this.cellM));
@@ -2224,10 +2385,41 @@ class PedestrianWorld {
       }
     }
 
+    let tempUnblocked = null;
+    if (excludePartIds instanceof Set && excludePartIds.size > 0) {
+      const navRad = HUMAN_RADIUS_M + 0.07;
+      for (let i = 0; i < this.staticObbs.length; i++) {
+        const obb = this.staticObbs[i];
+        if (!isObbExcluded(obb, excludePartIds)) continue;
+        if (!tempUnblocked) tempUnblocked = new Uint8Array(this.cols * this.rows);
+        const bound = Math.hypot(obb.hl, obb.hw) + navRad + this.cellM;
+        const c0 = Math.max(0, Math.floor((obb.cx - bound - this.originX) / this.cellM));
+        const c1 = Math.min(this.cols - 1, Math.ceil((obb.cx + bound - this.originX) / this.cellM));
+        const r0 = Math.max(0, Math.floor((obb.cz - bound - this.originZ) / this.cellM));
+        const r1 = Math.min(this.rows - 1, Math.ceil((obb.cz + bound - this.originZ) / this.cellM));
+        for (let r = r0; r <= r1; r++) {
+          for (let c = c0; c <= c1; c++) {
+            const idx = r * this.cols + c;
+            if (!this.blocked[idx]) continue;
+            const wx = this.originX + (c + 0.5) * this.cellM;
+            const wz = this.originZ + (r + 0.5) * this.cellM;
+            if (this.isPointClear(wx, wz, navRad, dynamicObbs, null, excludePartIds)) {
+              tempUnblocked[idx] = 1;
+            }
+          }
+        }
+      }
+    }
+
+    const isCellBlocked = (idx) => Boolean(
+      (this.blocked[idx] && !(tempUnblocked && tempUnblocked[idx])) ||
+      (tempBlocked && tempBlocked[idx])
+    );
+
     const scRaw = this._worldToCell(startXZ.x, startXZ.z);
     const gcRaw = this._worldToCell(goalXZ.x, goalXZ.z);
-    const sc = this._nearestWalkableCell(scRaw.c, scRaw.r, tempBlocked);
-    const gc = this._nearestWalkableCell(gcRaw.c, gcRaw.r, tempBlocked);
+    const sc = this._nearestWalkableCell(scRaw.c, scRaw.r, tempBlocked, 14, tempUnblocked);
+    const gc = this._nearestWalkableCell(gcRaw.c, gcRaw.r, tempBlocked, 14, tempUnblocked);
 
     const cols = this.cols;
     const rows = this.rows;
@@ -2236,7 +2428,7 @@ class PedestrianWorld {
     const goalIdx = gc.r * cols + gc.c;
 
     if (startIdx === goalIdx) {
-      const gPt = this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs)
+      const gPt = this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs, null, excludePartIds)
         ? { x: goalXZ.x, z: goalXZ.z }
         : this._cellToWorld(gc.c, gc.r);
       return [{ x: startXZ.x, z: startXZ.z }, gPt];
@@ -2315,12 +2507,12 @@ class PedestrianWorld {
         const nr = cr + dr;
         if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
         const ni = nr * cols + nc;
-        if (closed[ni] || this.blocked[ni] || (tempBlocked && tempBlocked[ni])) continue;
+        if (closed[ni] || isCellBlocked(ni)) continue;
         // Prevent diagonal corner cutting adjacent to blocked cells
         if (dc !== 0 && dr !== 0) {
           const adj1 = cr * cols + nc;
           const adj2 = nr * cols + cc;
-          if (this.blocked[adj1] || this.blocked[adj2] || (tempBlocked && (tempBlocked[adj1] || tempBlocked[adj2]))) {
+          if (isCellBlocked(adj1) || isCellBlocked(adj2)) {
             continue;
           }
         }
@@ -2338,13 +2530,13 @@ class PedestrianWorld {
     if (!found) {
       // If dynamic vehicle blocked the corridor temporarily, retry ignoring dynamic vehicles (pedestrian will yield smoothly in place)
       if (dynamicObbs && dynamicObbs.length) {
-        return this.findPath(startXZ, goalXZ, null);
+        return this.findPath(startXZ, goalXZ, null, excludePartIds);
       }
       // Route only up to the nearest reachable cell within the connected walkable floor component (never cut across walls or empty air outside upper-floor slabs!)
       let bestReachIdx = startIdx;
       let bestReachD2 = Infinity;
       for (let idx = 0; idx < nCells; idx++) {
-        if (!closed[idx] || this.blocked[idx]) continue;
+        if (!closed[idx] || isCellBlocked(idx)) continue;
         const r = Math.floor(idx / cols);
         const c = idx - r * cols;
         const wx = this.originX + (c + 0.5) * this.cellM;
@@ -2371,7 +2563,7 @@ class PedestrianWorld {
     }
     rawPts.reverse();
     rawPts[0] = { x: startXZ.x, z: startXZ.z };
-    if (found && this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs)) {
+    if (found && this.isPointClear(goalXZ.x, goalXZ.z, HUMAN_RADIUS_M, dynamicObbs, null, excludePartIds)) {
       rawPts[rawPts.length - 1] = { x: goalXZ.x, z: goalXZ.z };
     }
 
@@ -2381,7 +2573,7 @@ class PedestrianWorld {
     while (anchor < rawPts.length - 1) {
       let furthest = anchor + 1;
       for (let probe = rawPts.length - 1; probe > anchor + 1; probe--) {
-        if (this.hasLineOfSight(rawPts[anchor].x, rawPts[anchor].z, rawPts[probe].x, rawPts[probe].z, HUMAN_RADIUS_M + 0.08, dynamicObbs)) {
+        if (this.hasLineOfSight(rawPts[anchor].x, rawPts[anchor].z, rawPts[probe].x, rawPts[probe].z, HUMAN_RADIUS_M + 0.08, dynamicObbs, excludePartIds)) {
           furthest = probe;
           break;
         }
@@ -2504,12 +2696,20 @@ export class CrowdFlowEngine {
   }
 
   _getWorld(levelId = 'lv-1') {
+    if (this._inTickWorldCache) {
+      const hit = this._inTickWorldCache.get(levelId);
+      if (hit) return hit;
+    }
     const cached = this.worldByLevel.get(levelId);
     const curSlabSum = computeLevelSlabChecksum(this.store.factory, levelId);
     if (!cached || cached.slabChecksum !== curSlabSum) {
       this.worldByLevel.set(levelId, new PedestrianWorld(this.store.factory, levelId, 0.34));
     }
-    return this.worldByLevel.get(levelId);
+    const world = this.worldByLevel.get(levelId);
+    if (this._inTickWorldCache) {
+      this._inTickWorldCache.set(levelId, world);
+    }
+    return world;
   }
 
   build(activeLinesSet = null) {
@@ -2541,7 +2741,7 @@ export class CrowdFlowEngine {
       .map(p => ({ id: p.id, levelId: p.levelId || 'lv-1', x: (p.x || 0) * 0.001, z: (p.y || 0) * 0.001 }));
 
     const vehObbsByLv = new Map();
-    for (const vp of allParts.filter(p => isVehicleCapablePart(p))) {
+    for (const vp of allParts.filter(p => isVehicleCapablePart(p) && !isStaticParkedVehiclePart(p))) {
       const lv = vp.levelId || 'lv-1';
       if (!vehObbsByLv.has(lv)) vehObbsByLv.set(lv, []);
       vehObbsByLv.get(lv).push(makePartOBB(vp, 0.05));
@@ -3044,9 +3244,14 @@ export class CrowdFlowEngine {
     const nSub = Math.max(1, Math.min(8, Math.ceil(dt / 0.04)));
     const subDt = dt / nSub;
 
-    for (let step = 0; step < nSub; step++) {
-      const tNow = simTime - dt + (step + 1) * subDt;
-      this._stepSubtick(subDt, tNow, opsByLv, vehByLv);
+    this._inTickWorldCache = new Map();
+    try {
+      for (let step = 0; step < nSub; step++) {
+        const tNow = simTime - dt + (step + 1) * subDt;
+        this._stepSubtick(subDt, tNow, opsByLv, vehByLv);
+      }
+    } finally {
+      this._inTickWorldCache = null;
     }
 
     // Recompute live group & pin telemetry

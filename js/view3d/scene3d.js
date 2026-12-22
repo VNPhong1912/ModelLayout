@@ -16,7 +16,11 @@ import {
   isOutdoorChuteStyle,
   analyzeChutePath,
   getStairGeometryMetrics,
-  getBarrierWallSegmentsWorldM
+  getBarrierWallSegmentsWorldM,
+  isDoorPassThroughPart,
+  isStaticParkedVehiclePart,
+  subtractDoorOpeningsFromWallSegments,
+  getTrashChuteFloorFootprintBoxesM
 } from '../core/snap.js';
 import {
   resolveOpRoutingRule,
@@ -28,6 +32,7 @@ import {
   isElevatorPart,
   isMultiPurposeOpPart,
   isChairPart,
+  isVehicleCapablePart,
   buildLineZonesIndex,
   getRoutingForLine
 } from '../core/assetContract.js';
@@ -8328,11 +8333,66 @@ export class FactoryScene3D {
     const activeLvId = this.store.activeLevelId || 'lv-1';
     const isLvShown = (lvId) => (typeof this.store.isLevelShown === 'function' ? this.store.isLevelShown(lvId) : lvId === activeLvId);
     const getLvElevMm = (lvId) => (typeof this.store.getLevelElevationMm === 'function' ? (this.store.getLevelElevationMm(lvId) || 0) : 0);
+    const allParts = this.store.factory?.parts || [];
+    const levelsArr = this.store.factory?.levels || [];
     const boxes = [];
     const wallSegs = [];
-    for (const p of this.store.factory.parts || []) {
-      if (!p || p.id === '__ghost__' || p.lineId === 'line-struct') continue;
+
+    const pushRotatedBox = (cx, cz, ux, uz, vx, vz, hl, hw, minY, maxY, partId = null, isDynamicContainer = false) => {
+      const ex = Math.abs(ux) * hl + Math.abs(vx) * hw;
+      const ez = Math.abs(uz) * hl + Math.abs(vz) * hw;
+      boxes.push({
+        cx,
+        cz,
+        ux,
+        uz,
+        vx,
+        vz,
+        hl,
+        hw,
+        minX: cx - ex,
+        maxX: cx + ex,
+        minZ: cz - ez,
+        maxZ: cz + ez,
+        minY,
+        maxY,
+        partId,
+        isDynamicContainer
+      });
+    };
+
+    const shownLevelIds = new Set([activeLvId]);
+    for (const lv of levelsArr) {
+      if (lv?.id && isLvShown(lv.id)) shownLevelIds.add(lv.id);
+    }
+
+    for (const p of allParts) {
+      if (!p || p.id === '__ghost__') continue;
       const pLvId = p.levelId || 'lv-1';
+      if (isTrashChutePart(p)) {
+        // Ống xả rác đa tầng: chỉ đóng hộp cho thùng hứng & đoạn ống thấp (< 1.90m) trên mỗi tầng đang hiển thị
+        for (const sLvId of shownLevelIds) {
+          const sElevMm = getLvElevMm(sLvId);
+          const chuteBoxes = getTrashChuteFloorFootprintBoxesM(p, sElevMm, 1.90, levelsArr);
+          for (const cb of chuteBoxes) {
+            pushRotatedBox(
+              cb.cx,
+              cb.cz,
+              cb.ux,
+              cb.uz,
+              cb.vx,
+              cb.vz,
+              cb.hl + padM,
+              cb.hw + padM,
+              cb.minY,
+              cb.maxY,
+              p.id,
+              false
+            );
+          }
+        }
+        continue;
+      }
       if (!isLvShown(pLvId) && pLvId !== activeLvId) continue;
       const lvElevMm = getLvElevMm(pLvId);
       if (isStairPart(p) || isRailingPart(p) || isPartitionPart(p)) {
@@ -8352,33 +8412,56 @@ export class FactoryScene3D {
         }
         continue;
       }
+      // Bỏ qua cửa đi xuyên qua, cửa sổ gắn tường, ghim định vị, đoàn người và xe chạy động (xử lý bằng tọa độ sống)
+      const aid = String(p.assetId || '');
+      if (
+        isDoorPassThroughPart(p) ||
+        p.shape === 'window' ||
+        isCrowdGroupPart(p) ||
+        isWaypointPinPart(p) ||
+        aid.startsWith('PRD_') ||
+        (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))
+      ) {
+        continue;
+      }
+      if (isVehicleCapablePart(p) && !isStaticParkedVehiclePart(p)) {
+        continue;
+      }
       const baseZ = Number(p.z || 0);
       const hMm = Number(p.h || 800);
       if (baseZ >= 1900 || hMm < 140) continue; // Bỏ qua vật treo cao trên đầu hoặc thảm sát sàn
-      const hl = (Number(p.l || 800) * 0.5) * MM_TO_M;
-      const hw = (Number(p.w || 600) * 0.5) * MM_TO_M;
-      const th = degToRad(p.rotDeg || 0);
-      const c = Math.abs(Math.cos(th));
-      const s = Math.abs(Math.sin(th));
-      const ex = hl * c + hw * s + padM;
-      const ez = hl * s + hw * c + padM;
-      const cx = p.x * MM_TO_M;
-      const cz = p.y * MM_TO_M;
+      const hl = Math.max(0.05, (Number(p.l || 800) * 0.5) * MM_TO_M) + padM;
+      const hw = Math.max(0.05, (Number(p.w || 600) * 0.5) * MM_TO_M) + padM;
+      const r = degToRad(p.rotDeg || 0);
+      const ux = Math.cos(r);
+      const uz = Math.sin(r);
+      const vx = -Math.sin(r);
+      const vz = Math.cos(r);
+      const cx = (Number(p.x) || 0) * MM_TO_M;
+      const cz = (Number(p.y) || 0) * MM_TO_M;
       const minY = (lvElevMm + baseZ) * MM_TO_M;
       const maxY = minY + hMm * MM_TO_M;
-      boxes.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY, maxY });
+      const isDynCnt = isPalletLikePart(p) || aid.startsWith('CNT_') || aid === 'STR_AGV_RACK_01' || Boolean(p.flowLabel && (aid.startsWith('STN_') || aid.startsWith('STR_')));
+      pushRotatedBox(cx, cz, ux, uz, vx, vz, hl, hw, minY, maxY, p.id, isDynCnt);
     }
+
+    const rawWallsByLv = new Map();
     for (const path of this.store.factory.paths || []) {
       if (!path || path.kind !== 'wall') continue;
       const wLvId = path.levelId || 'lv-1';
       if (!isLvShown(wLvId) && wLvId !== activeLvId) continue;
       const lvElevM = getLvElevMm(wLvId) * MM_TO_M;
-      const lvObj = (this.store.factory.levels || []).find(l => l && l.id === wLvId);
+      const lvObj = levelsArr.find(l => l && l.id === wLvId);
       const lvHM = Math.max(2.4, Number(lvObj?.height || 3600) * MM_TO_M);
       const pts = path.points || [];
       const halfThick = Math.max(0.08, (Number(path.width || 160) * 0.5) * MM_TO_M) + padM;
+      let arr = rawWallsByLv.get(wLvId);
+      if (!arr) {
+        arr = [];
+        rawWallsByLv.set(wLvId, arr);
+      }
       for (let i = 0; i < pts.length - 1; i++) {
-        wallSegs.push({
+        arr.push({
           x1: pts[i].x * MM_TO_M,
           z1: pts[i].y * MM_TO_M,
           x2: pts[i + 1].x * MM_TO_M,
@@ -8390,7 +8473,11 @@ export class FactoryScene3D {
         });
       }
     }
-    return { boxes, wallSegs };
+    for (const [wLvId, rawSegs] of rawWallsByLv.entries()) {
+      const carved = subtractDoorOpeningsFromWallSegments(rawSegs, allParts, wLvId, getLvElevMm(wLvId));
+      for (const s of carved) wallSegs.push(s);
+    }
+    return { boxes, wallSegs, padM };
   }
 
   _ensureFpsWorkerRig() {

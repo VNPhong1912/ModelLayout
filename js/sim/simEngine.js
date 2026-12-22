@@ -795,6 +795,10 @@ export class FactorySimEngine {
   rebuildNetwork() {
     this._networkBuildId = (this._networkBuildId || 0) + 1;
     this._smartDropPlanCache = new Map();
+    this.crowdFlow?.worldByLevel?.clear?.();
+    this._opStaticExcludeBase = null;
+    this._opWorldTickCache = null;
+    this._opChairsByLv = null;
     const prevNodes = new Map();
     for (const [id, n] of this.nodes.entries()) prevNodes.set(id, n);
     const prevContainers = new Map();
@@ -3297,17 +3301,37 @@ export class FactorySimEngine {
       }
     }
 
-    // Bảo đảm vị trí gốc (homePos / curPos) của toàn bộ OP nằm ngoài thành băng tải ở trạng thái nghỉ ban đầu
+    // Bộ loại trừ nền chỉ gồm các băng tải/máy inline thực sự nằm trong blockingCells và bàn thao tác (giữ nguyên máy offline trong pWorld) + chỉ mục ghế ESD theo tầng
+    const staticBaseExcl = new Set();
+    for (const [nid, nd] of this.nodes.entries()) {
+      if (this._isBlockingGroundFlowNode(nd, nd.part?.levelId || 'lv-1')) {
+        staticBaseExcl.add(nid);
+      }
+    }
+    for (const wid of this.workbenches.keys()) staticBaseExcl.add(wid);
+    this._opStaticExcludeBase = staticBaseExcl;
+    const chairsByLv = new Map();
+    for (const p of this.store?.factory?.parts || []) {
+      if (!p || !isChairPart(p)) continue;
+      const cLv = p.levelId || 'lv-1';
+      let arr = chairsByLv.get(cLv);
+      if (!arr) { arr = []; chairsByLv.set(cLv, arr); }
+      arr.push({ id: p.id, x: (p.x || 0) * 0.001, z: (p.y || 0) * 0.001 });
+    }
+    this._opChairsByLv = chairsByLv;
+    this._opWorldTickCache = new Map();
+
+    // Bảo đảm vị trí gốc (homePos / curPos) của toàn bộ OP nằm ngoài vật cản ở trạng thái nghỉ ban đầu
     for (const op of this.operators) {
       const lvId = op.part?.levelId || 'lv-1';
-      const pushedHome = this._pushOutAndSlideOpFromObstacles(op.homePos.x, op.homePos.z, op.homePos.x, op.homePos.z, null, null, lvId);
+      const pushedHome = this._pushOutAndSlideOpFromObstacles(op.homePos.x, op.homePos.z, op.homePos.x, op.homePos.z, null, null, lvId, 0, op);
       op.homePos.x = pushedHome.x;
       op.homePos.z = pushedHome.z;
       if (this.simTime <= 0) {
         op.curPos.x = pushedHome.x;
         op.curPos.z = pushedHome.z;
       } else {
-        const pushedCur = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.curPos.x, op.curPos.z, null, null, lvId);
+        const pushedCur = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.curPos.x, op.curPos.z, null, null, lvId, 0, op);
         op.curPos.x = pushedCur.x;
         op.curPos.z = pushedCur.z;
       }
@@ -6524,7 +6548,195 @@ export class FactorySimEngine {
     return true;
   }
 
-  _isOpClearOfGroundFlowAndBenches(wx, wz, lvId) {
+  _getOpPedestrianWorld(lvId = 'lv-1') {
+    const key = lvId || 'lv-1';
+    if (this._opWorldTickCache && this._opWorldTickCache.has(key)) {
+      return this._opWorldTickCache.get(key);
+    }
+    const w = this.crowdFlow?._getWorld?.(key) || null;
+    if (this._opWorldTickCache) {
+      this._opWorldTickCache.set(key, w);
+    }
+    return w;
+  }
+
+  _getOpWorldExcludeSet(op = null, includeStaticConveyorsAndBenches = true) {
+    let s = this._opWorldExcludeScratch;
+    if (!s) {
+      s = new Set();
+      this._opWorldExcludeScratch = s;
+    } else {
+      s.clear();
+    }
+    if (includeStaticConveyorsAndBenches && this._opStaticExcludeBase) {
+      for (const id of this._opStaticExcludeBase) s.add(id);
+    }
+    // Chỉ bỏ qua các vật chứa động có thể bê/di chuyển trong sim (`CNT_*`, `STR_AGV_RACK_01`, thùng đã dời/đang bê — khớp `vehicleFlow.js`);
+    // giữ nguyên 100% vật cản tĩnh: mọi Kệ Pallet (`STR_PALLET_RACK_01`, kể cả do người dùng đặt mới không gắn `line-struct`), Giá kệ, Tủ, Tường, Lan can, Vách ngăn, Cột, Máy & Xe đỗ tĩnh!
+    if (this.containers && this.containers.size > 0) {
+      for (const [cid, cnt] of this.containers.entries()) {
+        const p = cnt?.part;
+        if (!p) continue;
+        const aid = String(p.assetId || '');
+        const isMovablePod =
+          isPalletLikePart(p) ||
+          aid.startsWith('CNT_') ||
+          aid === 'STR_AGV_RACK_01' ||
+          Boolean(cnt.movedAway || cnt.carriedByAgvId || cnt.carriedByOpId) ||
+          Boolean(p.flowLabel && (aid.startsWith('STN_') || aid.startsWith('STR_')));
+        if (isMovablePod) {
+          s.add(cid);
+        }
+      }
+    }
+    if (op) {
+      if (op.part?.seatPartId) s.add(op.part.seatPartId);
+      if (op.seatPartId) s.add(op.seatPartId);
+      if (op.heldCartonId) s.add(op.heldCartonId);
+      if (op.heldPalletId) s.add(op.heldPalletId);
+      if (op.targetPalletId) s.add(op.targetPalletId);
+      if (op.targetCartonId) s.add(op.targetCartonId);
+      if ((op.role === 'test' || op.hasOfflineMachines || op.activeTestStationId) && this.testStations && this.testStations.size > 0) {
+        const opLvId = op.part?.levelId || 'lv-1';
+        for (const ts of this.testStations.values()) {
+          if (!ts?.part || (ts.part.levelId || 'lv-1') !== opLvId) continue;
+          if (op.simLineKey && ts.simLineKey && ts.simLineKey !== op.simLineKey) continue;
+          // Chỉ miễn trừ máy Test / Offline mà chính OP vận hành đó có điểm đứng thiết kế `homePos` hoặc đích đứng `walkGoal` áp sát trực tiếp thân máy (tránh kẹt khe hẹp với băng tải)
+          const cx = ts.centerWorld?.x ?? ((ts.part.x || 0) * 0.001);
+          const cz = ts.centerWorld?.z ?? ((ts.part.y || 0) * 0.001);
+          const rot = degToRad(ts.part.rotDeg || 0);
+          const cosR = Math.cos(rot), sinR = Math.sin(rot);
+          const hl = Math.max(0.32, (ts.part.l || 900) * 0.0005) + 0.34;
+          const hw = Math.max(0.28, (ts.part.w || 800) * 0.0005) + 0.34;
+          const ptOverlapsTs = (pt) => {
+            if (!pt) return false;
+            const dx = pt.x - cx, dz = pt.z - cz;
+            const lx = dx * cosR + dz * sinR;
+            const lz = -dx * sinR + dz * cosR;
+            return Math.abs(lx) < hl && Math.abs(lz) < hw;
+          };
+          if (
+            ptOverlapsTs(op.homePos) ||
+            ptOverlapsTs(op.curPos) ||
+            (op.activeTestStationId === ts.part.id && ptOverlapsTs(op.walkGoal))
+          ) {
+            s.add(ts.part.id);
+          }
+        }
+      }
+      // Nếu OP đang có ghế ESD tại vị trí ngồi ban đầu, không đẩy OP bật khỏi ghế của chính vị trí đó
+      if (op.seatedByDefault && op.homePos && this._opChairsByLv) {
+        const lvChairs = this._opChairsByLv.get(op.part?.levelId || 'lv-1');
+        if (lvChairs) {
+          for (let i = 0; i < lvChairs.length; i++) {
+            const ch = lvChairs[i];
+            if (Math.hypot(ch.x - op.homePos.x, ch.z - op.homePos.z) <= 0.65) {
+              s.add(ch.id);
+            }
+          }
+        }
+      }
+    }
+    return s;
+  }
+
+  _computeOpWalkWaypoints(op, goalX, goalZ, lvId) {
+    const pWorld = this._getOpPedestrianWorld(lvId || 'lv-1');
+    if (!pWorld || !op?.curPos) return null;
+    const dist = Math.hypot(goalX - op.curPos.x, goalZ - op.curPos.z);
+    if (dist < 0.65) return null;
+    // Chỉ kích hoạt tìm đường A* khi vật cản ngoài (kệ pallet, tường, lan can, vách ngăn, máy, xe đỗ) chắn đường thẳng
+    const exclTrigger = this._getOpWorldExcludeSet(op, true);
+    if (pWorld.hasLineOfSight(op.curPos.x, op.curPos.z, goalX, goalZ, 0.23, null, exclTrigger)) {
+      return null;
+    }
+    // Khi thực sự tìm đường vòng A*, giữ nguyên băng tải & bàn thao tác là vật rắn để điểm trung gian KHÔNG BAO GIỜ rơi vào giữa lòng băng tải!
+    const exclPath = this._getOpWorldExcludeSet(op, false);
+    const pts = pWorld.findPath(
+      { x: op.curPos.x, z: op.curPos.z },
+      { x: goalX, z: goalZ },
+      null,
+      exclPath
+    );
+    if (Array.isArray(pts) && pts.length > 2) {
+      return pts;
+    }
+    return null;
+  }
+
+  _stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt) {
+    const lvId = op.currentLevelId || op.part?.levelId || 'lv-1';
+    const prevX = op.curPos.x;
+    const prevZ = op.curPos.z;
+    op.walkTimeSec += dt;
+    const step = walkSpeed * dt;
+    const distToHome = Math.hypot(op.homePos.x - op.curPos.x, op.homePos.z - op.curPos.z);
+    if (distToHome <= step + 0.03) {
+      op.curPos.x = op.homePos.x;
+      op.curPos.z = op.homePos.z;
+      op.homeWaypoints = null;
+      op.homeWpIdx = 0;
+      op.homeWpStall = 0;
+      op.state = 'IDLE';
+      op.faceTarget = defaultFacingPt;
+      return;
+    }
+    if (!op.homeWaypoints && distToHome > 0.55) {
+      op.homeWaypoints = this._computeOpWalkWaypoints(op, op.homePos.x, op.homePos.z, lvId) || [];
+      op.homeWpIdx = 1;
+      op.homeWpStall = 0;
+    }
+    let steerX = op.homePos.x;
+    let steerZ = op.homePos.z;
+    if (Array.isArray(op.homeWaypoints) && op.homeWaypoints.length > 2) {
+      while (op.homeWpIdx < op.homeWaypoints.length - 1) {
+        const wp = op.homeWaypoints[op.homeWpIdx];
+        if (Math.hypot(wp.x - op.curPos.x, wp.z - op.curPos.z) <= Math.max(0.26, step + 0.08)) {
+          op.homeWpIdx += 1;
+          op.homeWpStall = 0;
+        } else {
+          break;
+        }
+      }
+      const curWp = op.homeWaypoints[op.homeWpIdx];
+      if (curWp && op.homeWpIdx < op.homeWaypoints.length - 1) {
+        steerX = curWp.x;
+        steerZ = curWp.z;
+      }
+    }
+    const dx = steerX - op.curPos.x;
+    const dz = steerZ - op.curPos.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 1e-4) {
+      op.curPos.x += (dx / d) * Math.min(d, step);
+      op.curPos.z += (dz / d) * Math.min(d, step);
+      op.faceTarget = { x: steerX, y: op.homePos.y, z: steerZ };
+    }
+    if (op.simLineKey && this.lineIndex) {
+      const clamped = this.lineIndex.clampWorldPosToLine(op.curPos, op.simLineKey, lvId, 0.12);
+      op.curPos.x = clamped.x;
+      op.curPos.z = clamped.z;
+    }
+    const safePos = this._pushOutAndSlideOpFromObstacles(
+      op.curPos.x, op.curPos.z, prevX, prevZ, steerX, steerZ, lvId, step, op
+    );
+    op.curPos.x = safePos.x;
+    op.curPos.z = safePos.z;
+    if (Array.isArray(op.homeWaypoints) && op.homeWpIdx < op.homeWaypoints.length - 1) {
+      const movedM = Math.hypot(op.curPos.x - prevX, op.curPos.z - prevZ);
+      if (movedM < Math.min(0.015, step * 0.25)) {
+        op.homeWpStall = (op.homeWpStall || 0) + 1;
+        if (op.homeWpStall >= 3) {
+          op.homeWpIdx += 1;
+          op.homeWpStall = 0;
+        }
+      } else {
+        op.homeWpStall = 0;
+      }
+    }
+  }
+
+  _isOpClearOfGroundFlowAndBenches(wx, wz, lvId, opRef = null) {
     const humanPad = 0.27;
     const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
     const nearBlocking = lvGrid
@@ -6571,11 +6783,12 @@ export class FactorySimEngine {
         const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
         const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
         const rot = degToRad(wb.part.rotDeg || 0);
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
         const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
         const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
         const dx = wx - cx, dz = wz - cz;
-        const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
-        const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+        const lx = dx * cosR + dz * sinR;
+        const lz = -dx * sinR + dz * cosR;
         if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
       }
     } else {
@@ -6584,13 +6797,20 @@ export class FactorySimEngine {
         const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
         const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
         const rot = degToRad(wb.part.rotDeg || 0);
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
         const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
         const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
         const dx = wx - cx, dz = wz - cz;
-        const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
-        const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+        const lx = dx * cosR + dz * sinR;
+        const lz = -dx * sinR + dz * cosR;
         if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
       }
+    }
+
+    const pWorld = this._getOpPedestrianWorld(lvId || 'lv-1');
+    if (pWorld) {
+      const excl = this._getOpWorldExcludeSet(opRef, true);
+      if (!pWorld.isPointClear(wx, wz, 0.23, null, null, excl)) return false;
     }
     return true;
   }
@@ -6649,13 +6869,14 @@ export class FactorySimEngine {
   }
 
   /**
-   * Đẩy chống xuyên & trượt men dọc thành băng tải / bàn thao tác / máy inline cho công nhân OP
+   * Đẩy chống xuyên & trượt men dọc băng tải, bàn thao tác, kệ pallet, tường, lan can, vách ngăn, cột, máy rời và xe đỗ tĩnh
    */
-  _pushOutAndSlideOpFromObstacles(px, pz, prevX, prevZ, goalX, goalZ, lvId, stepBudget = 0) {
+  _pushOutAndSlideOpFromObstacles(px, pz, prevX, prevZ, goalX, goalZ, lvId, stepBudget = 0, opRef = null) {
     let x = px;
     let z = pz;
     const humanPad = 0.27;
-    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const effLvId = lvId || 'lv-1';
+    const lvGrid = this._spatialByLevel.get(effLvId);
     const qPad = 1.05 + Math.max(0, Number(stepBudget) || 0);
     const qMinX = Math.min(px, prevX ?? px) - qPad;
     const qMaxX = Math.max(px, prevX ?? px) + qPad;
@@ -6668,7 +6889,7 @@ export class FactorySimEngine {
       ? this._querySpatialCells(lvGrid.benchCells, qMinX, qMaxX, qMinZ, qMaxZ)
       : null;
 
-    for (let pass = 0; pass < 2; pass++) {
+    const pushOutConveyors = (allowTangential) => {
       if (nearBlocking) {
         for (let ni = 0; ni < nearBlocking.length; ni++) {
           const nd = nearBlocking[ni];
@@ -6703,7 +6924,7 @@ export class FactorySimEngine {
               z = cz + nz * (clearR + 0.01);
 
               // Nếu đang đi bộ mà đích nằm bên kia/dọc băng tải -> trượt tiếp tuyến men dọc thành băng tải & bo tròn qua đầu mút gần đích hơn
-              if (pass === 0 && stepBudget > 1e-4 && goalX !== null && goalZ !== null) {
+              if (allowTangential && stepBudget > 1e-4 && goalX !== null && goalZ !== null) {
                 const acrossDot = (goalX - cx) * nx + (goalZ - cz) * nz;
                 if (acrossDot < -0.02) {
                   const R = clearR + 0.003;
@@ -6742,7 +6963,7 @@ export class FactorySimEngine {
         }
       } else {
         for (const nd of this.nodes.values()) {
-          if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+          if (!this._isBlockingGroundFlowNode(nd, effLvId)) continue;
           const clearR = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
           const pts = nd.worldPts || [];
           for (let i = 0; i < pts.length - 1; i++) {
@@ -6776,11 +6997,15 @@ export class FactorySimEngine {
           }
         }
       }
+    };
+
+    for (let pass = 0; pass < 2; pass++) {
+      pushOutConveyors(pass === 0);
 
       const iterBenches = nearBenches || Array.from(this.workbenches.values());
       for (let bi = 0; bi < iterBenches.length; bi++) {
         const wb = iterBenches[bi];
-        if (!nearBenches && (wb.part.levelId || 'lv-1') !== lvId) continue;
+        if (!nearBenches && (wb.part.levelId || 'lv-1') !== effLvId) continue;
         const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + 0.22;
         const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + 0.22;
         const rot = degToRad(wb.part.rotDeg || 0);
@@ -6788,25 +7013,33 @@ export class FactorySimEngine {
         const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
         const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
         const dx = x - cx, dz = z - cz;
-        const lx = dx * cosR - dz * sinR;
-        const lz = dx * sinR + dz * cosR;
+        const lx = dx * cosR + dz * sinR;
+        const lz = -dx * sinR + dz * cosR;
         if (Math.abs(lx) < hl && Math.abs(lz) < hw) {
           const penX = hl - Math.abs(lx);
           const penZ = hw - Math.abs(lz);
           let nlx = lx, nlz = lz;
           if (penX < penZ) nlx = (lx >= 0 ? 1 : -1) * (hl + 0.01);
           else nlz = (lz >= 0 ? 1 : -1) * (hw + 0.01);
-          x = cx + nlx * cosR + nlz * sinR;
-          z = cz - nlx * sinR + nlz * cosR;
+          x = cx + nlx * cosR - nlz * sinR;
+          z = cz + nlx * sinR + nlz * cosR;
         }
       }
     }
 
-    if (lvId !== 'lv-1' && this.crowdFlow?._getWorld) {
-      const pWorld = this.crowdFlow._getWorld(lvId);
-      if (pWorld?.enforceSlabBounds && pWorld._clampToLevelSlabs) {
-        const cl = pWorld._clampToLevelSlabs(x, z);
-        if (cl) { x = cl.x; z = cl.z; }
+    // Chống xuyên toàn diện trên MỌI tầng (kể cả tầng 1): kệ pallet, tường (đã đục cửa), lan can, vách ngăn, cột, máy rời, máy test, xe đỗ tĩnh, ống rác thấp & biên sàn đa giác
+    const pWorld = this._getOpPedestrianWorld(effLvId);
+    if (pWorld) {
+      const excl = this._getOpWorldExcludeSet(opRef, true);
+      const beforeX = x;
+      const beforeZ = z;
+      const clean = pWorld.pushOutPoint(x, z, 0.23, null, excl);
+      if (clean) {
+        x = clean.x;
+        z = clean.z;
+        if (Math.abs(x - beforeX) > 1e-4 || Math.abs(z - beforeZ) > 1e-4) {
+          pushOutConveyors(false);
+        }
       }
     }
 
@@ -6835,7 +7068,7 @@ export class FactorySimEngine {
     const dx = targetWorld.x - op.curPos.x;
     const dz = targetWorld.z - op.curPos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist <= reachM && standoffM > 0 && this._isOpClearOfGroundFlowAndBenches(op.curPos.x, op.curPos.z, lvId)) {
+    if (dist <= reachM && standoffM > 0 && this._isOpClearOfGroundFlowAndBenches(op.curPos.x, op.curPos.z, lvId, op)) {
       op.faceTarget = faceTarget || targetWorld;
       op.state = nextState;
       op.timer = nextTimer;
@@ -6851,13 +7084,13 @@ export class FactorySimEngine {
           z: targetWorld.z - (dz / dist) * standoffM
         }
       : { x: targetWorld.x, y: op.homePos.y, z: targetWorld.z });
-    const safeGoal0 = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0);
+    const safeGoal0 = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0, op);
     stand.x = safeGoal0.x;
     stand.z = safeGoal0.z;
     if (op.simLineKey && this.lineIndex) {
       stand = this.lineIndex.clampWorldPosToLine(stand, op.simLineKey, lvId, 0.14);
-      // Đẩy ngược khỏi thành băng tải sau khi kẹp vạch vàng để vạch hẹp không bao giờ ép chân OP ngập vào băng tải
-      const safeAfterClamp = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0);
+      // Đẩy ngược khỏi vật cản sau khi kẹp vạch vàng để vạch hẹp không bao giờ ép chân OP ngập vào máy/băng tải
+      const safeAfterClamp = this._pushOutAndSlideOpFromObstacles(stand.x, stand.z, op.curPos.x, op.curPos.z, null, null, lvId, 0, op);
       stand.x = safeAfterClamp.x;
       stand.z = safeAfterClamp.z;
       // Nếu sau khi kẹp trong vạch chuyền mà vẫn không thể với tới đích (ngoài tầm tay) -> hủy, KHÔNG ĐƯỢC NÉM XA!
@@ -6874,16 +7107,22 @@ export class FactorySimEngine {
       return false;
     }
     op.walkGoal = stand;
+    op.walkWaypoints = this._computeOpWalkWaypoints(op, stand.x, stand.z, lvId);
+    op.walkWpIdx = 1;
+    op.homeWaypoints = null;
     op.walkNextState = nextState;
     op.walkNextTimer = nextTimer;
     op.walkFaceTarget = faceTarget || targetWorld;
-    op.faceTarget = stand;
+    op.faceTarget = (Array.isArray(op.walkWaypoints) && op.walkWaypoints[1])
+      ? { x: op.walkWaypoints[1].x, y: stand.y, z: op.walkWaypoints[1].z }
+      : stand;
     op.state = 'WALKING';
     return true;
   }
 
   _stepWalkingOp(op, dt, walkSpeed) {
     if (!op.walkGoal) {
+      op.walkWaypoints = null;
       op.state = 'IDLE';
       return;
     }
@@ -6891,20 +7130,46 @@ export class FactorySimEngine {
     const prevX = op.curPos.x;
     const prevZ = op.curPos.z;
     op.walkTimeSec += dt;
-    const dx = op.walkGoal.x - op.curPos.x;
-    const dz = op.walkGoal.z - op.curPos.z;
-    const dist = Math.hypot(dx, dz);
     const step = walkSpeed * dt;
-    if (dist <= step + 0.03) {
+    const distToGoal = Math.hypot(op.walkGoal.x - op.curPos.x, op.walkGoal.z - op.curPos.z);
+
+    let steerX = op.walkGoal.x;
+    let steerZ = op.walkGoal.z;
+    if (Array.isArray(op.walkWaypoints) && op.walkWaypoints.length > 2) {
+      while (op.walkWpIdx < op.walkWaypoints.length - 1) {
+        const wp = op.walkWaypoints[op.walkWpIdx];
+        if (Math.hypot(wp.x - op.curPos.x, wp.z - op.curPos.z) <= Math.max(0.26, step + 0.08)) {
+          op.walkWpIdx += 1;
+          op.walkWpStall = 0;
+        } else {
+          break;
+        }
+      }
+      const curWp = op.walkWaypoints[op.walkWpIdx];
+      if (curWp && op.walkWpIdx < op.walkWaypoints.length - 1) {
+        steerX = curWp.x;
+        steerZ = curWp.z;
+      }
+    }
+
+    if (distToGoal <= step + 0.03) {
       op.curPos.x = op.walkGoal.x;
       op.curPos.z = op.walkGoal.z;
+      op.walkWaypoints = null;
+      op.walkWpIdx = 0;
+      op.walkWpStall = 0;
       op.faceTarget = op.walkFaceTarget || op.faceTarget;
       op.state = op.walkNextState || 'IDLE';
       op.timer = op.walkNextTimer || 0;
     } else {
-      op.curPos.x += (dx / dist) * step;
-      op.curPos.z += (dz / dist) * step;
-      op.faceTarget = op.walkGoal;
+      const dx = steerX - op.curPos.x;
+      const dz = steerZ - op.curPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 1e-4) {
+        op.curPos.x += (dx / dist) * Math.min(dist, step);
+        op.curPos.z += (dz / dist) * Math.min(dist, step);
+      }
+      op.faceTarget = { x: steerX, y: op.walkGoal.y, z: steerZ };
     }
     if (op.simLineKey && this.lineIndex) {
       const clamped = this.lineIndex.clampWorldPosToLine(op.curPos, op.simLineKey, lvId, 0.12);
@@ -6912,10 +7177,22 @@ export class FactorySimEngine {
       op.curPos.z = clamped.z;
     }
     const safePos = this._pushOutAndSlideOpFromObstacles(
-      op.curPos.x, op.curPos.z, prevX, prevZ, op.walkGoal.x, op.walkGoal.z, lvId, step
+      op.curPos.x, op.curPos.z, prevX, prevZ, steerX, steerZ, lvId, step, op
     );
     op.curPos.x = safePos.x;
     op.curPos.z = safePos.z;
+    if (Array.isArray(op.walkWaypoints) && op.walkWpIdx < op.walkWaypoints.length - 1) {
+      const movedM = Math.hypot(op.curPos.x - prevX, op.curPos.z - prevZ);
+      if (movedM < Math.min(0.015, step * 0.25)) {
+        op.walkWpStall = (op.walkWpStall || 0) + 1;
+        if (op.walkWpStall >= 3) {
+          op.walkWpIdx += 1;
+          op.walkWpStall = 0;
+        }
+      } else {
+        op.walkWpStall = 0;
+      }
+    }
     const handPos = this._opHandWorld(op);
     const isWalkingToPick = [
       'STN_PICK', 'OUT_PICK', 'TEST_BELT_PICK', 'IN_PICK_PROD', 'IN_PICK_JIG', 'WORKING_ON_BELT'
@@ -7285,6 +7562,8 @@ export class FactorySimEngine {
 
   _stepOperators(dt) {
     if (!this.operators.length) return;
+    if (!this._opWorldTickCache) this._opWorldTickCache = new Map();
+    else this._opWorldTickCache.clear();
     const idx = this._createStepItemsIndex();
     this._stepItemsIdx = idx;
 
@@ -7518,20 +7797,7 @@ export class FactorySimEngine {
 
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
           if (op.state === 'WALK_HOME') {
-            op.walkTimeSec += dt;
-            const dx = op.homePos.x - op.curPos.x;
-            const dz = op.homePos.z - op.curPos.z;
-            const d = Math.hypot(dx, dz);
-            const step = walkSpeed * dt;
-            if (d <= step + 0.03) {
-              op.curPos = { ...op.homePos };
-              op.state = 'IDLE';
-              op.faceTarget = defaultFacingPt;
-            } else {
-              op.curPos.x += (dx / d) * step;
-              op.curPos.z += (dz / d) * step;
-              op.faceTarget = op.homePos;
-            }
+            this._stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt);
           }
 
           // ƯU TIÊN 1: Kiểm tra Vị trí chỉ định Pallet của OP Output có đang trống (do xe vừa kéo Pallet đầy đi) hay không -> bê Pallet rỗng dự phòng vào lắp chỗ ngay!
@@ -7957,20 +8223,7 @@ export class FactorySimEngine {
 
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
           if (op.state === 'WALK_HOME') {
-            op.walkTimeSec += dt;
-            const dx = op.homePos.x - op.curPos.x;
-            const dz = op.homePos.z - op.curPos.z;
-            const d = Math.hypot(dx, dz);
-            const step = walkSpeed * dt;
-            if (d <= step + 0.03) {
-              op.curPos = { ...op.homePos };
-              op.state = 'IDLE';
-              op.faceTarget = defaultFacingPt;
-            } else {
-              op.curPos.x += (dx / d) * step;
-              op.curPos.z += (dz / d) * step;
-              op.faceTarget = op.homePos;
-            }
+            this._stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt);
           }
           // BỎ CẤP TỰ ĐỘNG: OP Input bắt buộc phải có khay/thùng đầu vào còn phôi (capacity > 0 & storedCount > 0)!
           if (!activeInCnt || activeInCnt.capacity <= 0 || activeInCnt.storedCount <= 0) {
@@ -8310,20 +8563,7 @@ export class FactorySimEngine {
 
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
           if (op.state === 'WALK_HOME') {
-            op.walkTimeSec += dt;
-            const dx = op.homePos.x - op.curPos.x;
-            const dz = op.homePos.z - op.curPos.z;
-            const d = Math.hypot(dx, dz);
-            const step = walkSpeed * dt;
-            if (d <= step + 0.03) {
-              op.curPos = { ...op.homePos };
-              op.state = 'IDLE';
-              op.faceTarget = defaultFacingPt;
-            } else {
-              op.curPos.x += (dx / d) * step;
-              op.curPos.z += (dz / d) * step;
-              op.faceTarget = op.homePos;
-            }
+            this._stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt);
           }
 
           // Priority 1: Unload ANY finished matching offline machine (DONE_WAIT_UNLOAD) in the SAME line scope!
@@ -8689,20 +8929,7 @@ export class FactorySimEngine {
           (op.rule?.matched && this._matchesRuleInput(op.rule, 'NG'));
         if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
           if (op.state === 'WALK_HOME') {
-            op.walkTimeSec += dt;
-            const dx = op.homePos.x - op.curPos.x;
-            const dz = op.homePos.z - op.curPos.z;
-            const d = Math.hypot(dx, dz);
-            const step = walkSpeed * dt;
-            if (d <= step + 0.03) {
-              op.curPos = { ...op.homePos };
-              op.state = 'IDLE';
-              op.faceTarget = defaultFacingPt;
-            } else {
-              op.curPos.x += (dx / d) * step;
-              op.curPos.z += (dz / d) * step;
-              op.faceTarget = op.homePos;
-            }
+            this._stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt);
           }
           if (hasAnyOutSlot && !activeOutCnt) {
             op._blockedWaitingOutput = true;
@@ -8904,20 +9131,7 @@ export class FactorySimEngine {
 
       if (op.state === 'IDLE' || op.state === 'WALK_HOME') {
         if (op.state === 'WALK_HOME') {
-          op.walkTimeSec += dt;
-          const dx = op.homePos.x - op.curPos.x;
-          const dz = op.homePos.z - op.curPos.z;
-          const d = Math.hypot(dx, dz);
-          const step = walkSpeed * dt;
-          if (d <= step + 0.03) {
-            op.curPos = { ...op.homePos };
-            op.state = 'IDLE';
-            op.faceTarget = defaultFacingPt;
-          } else {
-            op.curPos.x += (dx / d) * step;
-            op.curPos.z += (dz / d) * step;
-            op.faceTarget = op.homePos;
-          }
+          this._stepOpWalkHome(op, dt, walkSpeed, defaultFacingPt);
         }
 
         const findBeltStationCand = () => {
@@ -9512,13 +9726,55 @@ export class FactorySimEngine {
       }
     }
     this._applyOperatorVehicleSidestep(dt);
-    // Chốt bảo vệ cuối mỗi bước: mọi OP (kể cả khi đang WALK_HOME hoặc né xe) không bao giờ nằm ngập trong thân băng tải
+    // Tách nhẹ cặp OP đi bộ/đứng quá sát nhau trên cùng tầng để 2 OP không lồng xuyên qua nhau
+    const nOps = this.operators.length;
+    if (nOps >= 2) {
+      const minOpDist = 0.44;
+      const minOpDist2 = minOpDist * minOpDist;
+      for (let i = 0; i < nOps; i++) {
+        const A = this.operators[i];
+        if (!A?.curPos || A._isPushingVehicle || A.isSeatedNow) continue;
+        const lvA = A.currentLevelId || A.part?.levelId || 'lv-1';
+        const aMoving = A.state === 'WALKING' || A.state === 'WALK_HOME';
+        for (let j = i + 1; j < nOps; j++) {
+          const B = this.operators[j];
+          if (!B?.curPos || B._isPushingVehicle || B.isSeatedNow) continue;
+          const lvB = B.currentLevelId || B.part?.levelId || 'lv-1';
+          if (lvA !== lvB) continue;
+          const bMoving = B.state === 'WALKING' || B.state === 'WALK_HOME';
+          if (!aMoving && !bMoving) continue;
+          const dx = B.curPos.x - A.curPos.x;
+          const dz = B.curPos.z - A.curPos.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= minOpDist2) continue;
+          const d = Math.sqrt(d2);
+          let nx = 1;
+          let nz = 0;
+          if (d > 1e-4) {
+            nx = dx / d;
+            nz = dz / d;
+          } else {
+            const ang = (i * 1.9 + j * 3.1);
+            nx = Math.cos(ang);
+            nz = Math.sin(ang);
+          }
+          const pen = Math.min(0.10, minOpDist - d);
+          const wA = aMoving && !bMoving ? 0.88 : (!aMoving && bMoving ? 0.12 : 0.5);
+          const wB = 1.0 - wA;
+          A.curPos.x -= nx * pen * wA;
+          A.curPos.z -= nz * pen * wA;
+          B.curPos.x += nx * pen * wB;
+          B.curPos.z += nz * pen * wB;
+        }
+      }
+    }
+    // Chốt bảo vệ cuối mỗi bước: mọi OP (kể cả khi đang WALK_HOME, né xe hoặc tách cặp OP) không bao giờ nằm ngập trong vật cản
     for (let oi = 0; oi < this.operators.length; oi++) {
       const op = this.operators[oi];
       if (!op?.curPos || op._isPushingVehicle) continue;
       if (op._lastSafeX === op.curPos.x && op._lastSafeZ === op.curPos.z) continue;
       const lvId = op.currentLevelId || op.part?.levelId || 'lv-1';
-      const safe = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.homePos.x, op.homePos.z, null, null, lvId, 0);
+      const safe = this._pushOutAndSlideOpFromObstacles(op.curPos.x, op.curPos.z, op.homePos.x, op.homePos.z, null, null, lvId, 0, op);
       op.curPos.x = safe.x;
       op.curPos.z = safe.z;
       op._lastSafeX = safe.x;
@@ -9530,9 +9786,10 @@ export class FactorySimEngine {
     }
   }
 
-  _isOpSidestepPointClear(wx, wz, lvId) {
+  _isOpSidestepPointClear(wx, wz, lvId, opRef = null) {
     const humanPad = 0.28;
-    const lvGrid = this._spatialByLevel.get(lvId || 'lv-1');
+    const effLvId = lvId || 'lv-1';
+    const lvGrid = this._spatialByLevel.get(effLvId);
     const nearBlocking = lvGrid
       ? this._querySpatialCells(lvGrid.blockingCells, wx - 0.90, wx + 0.90, wz - 0.90, wz + 0.90)
       : null;
@@ -9553,7 +9810,7 @@ export class FactorySimEngine {
       }
     } else {
       for (const nd of this.nodes.values()) {
-        if (!this._isBlockingGroundFlowNode(nd, lvId)) continue;
+        if (!this._isBlockingGroundFlowNode(nd, effLvId)) continue;
         const hw = Math.max(0.24, (nd.part.w || 600) * 0.0005) + humanPad;
         const pts = nd.worldPts || [];
         for (let i = 0; i < pts.length - 1; i++) {
@@ -9573,15 +9830,16 @@ export class FactorySimEngine {
     const iterBenches = nearBenches || Array.from(this.workbenches.values());
     for (let bi = 0; bi < iterBenches.length; bi++) {
       const wb = iterBenches[bi];
-      if (!nearBenches && (wb.part.levelId || 'lv-1') !== lvId) continue;
+      if (!nearBenches && (wb.part.levelId || 'lv-1') !== effLvId) continue;
       const hl = Math.max(0.30, (wb.part.l || 1200) * 0.0005) + humanPad;
       const hw = Math.max(0.25, (wb.part.w || 700) * 0.0005) + humanPad;
       const rot = degToRad(wb.part.rotDeg || 0);
+      const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const cx = wb.centerWorld?.x ?? (wb.part.x * 0.001);
       const cz = wb.centerWorld?.z ?? (wb.part.y * 0.001);
       const dx = wx - cx, dz = wz - cz;
-      const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
-      const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+      const lx = dx * cosR + dz * sinR;
+      const lz = -dx * sinR + dz * cosR;
       if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
     }
     const nearTs = lvGrid?.testStationCells
@@ -9590,16 +9848,22 @@ export class FactorySimEngine {
     const iterTs = nearTs || Array.from(this.testStations.values());
     for (let ti = 0; ti < iterTs.length; ti++) {
       const ts = iterTs[ti];
-      if (!nearTs && (ts.part.levelId || 'lv-1') !== lvId) continue;
+      if (!nearTs && (ts.part.levelId || 'lv-1') !== effLvId) continue;
       const hl = Math.max(0.32, (ts.part.l || 900) * 0.0005) + humanPad;
       const hw = Math.max(0.28, (ts.part.w || 800) * 0.0005) + humanPad;
       const rot = degToRad(ts.part.rotDeg || 0);
+      const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const cx = ts.centerWorld?.x ?? (ts.part.x * 0.001);
       const cz = ts.centerWorld?.z ?? (ts.part.y * 0.001);
       const dx = wx - cx, dz = wz - cz;
-      const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
-      const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+      const lx = dx * cosR + dz * sinR;
+      const lz = -dx * sinR + dz * cosR;
       if (Math.abs(lx) < hl && Math.abs(lz) < hw) return false;
+    }
+    const pWorld = this._getOpPedestrianWorld(effLvId);
+    if (pWorld) {
+      const excl = this._getOpWorldExcludeSet(opRef, true);
+      if (!pWorld.isPointClear(wx, wz, 0.25, null, null, excl)) return false;
     }
     return true;
   }
@@ -9632,7 +9896,7 @@ export class FactorySimEngine {
         opsByLv = new Map();
         for (let oi = 0; oi < this.operators.length; oi++) {
           const op = this.operators[oi];
-          if (!op?.curPos || op.isSeated || op._isPushingVehicle) continue;
+          if (!op?.curPos || op.isSeatedNow || op._isPushingVehicle) continue;
           const olv = op.currentLevelId || op.part?.levelId || 'lv-1';
           let arr = opsByLv.get(olv);
           if (!arr) { arr = []; opsByLv.set(olv, arr); }
@@ -9679,8 +9943,8 @@ export class FactorySimEngine {
         if (Math.abs(latProj) >= clearLatM) continue;
 
         const probeD = 0.62;
-        const clearPlus = this._isOpSidestepPointClear(op.curPos.x + nx * probeD, op.curPos.z + nz * probeD, agvLv);
-        const clearMinus = this._isOpSidestepPointClear(op.curPos.x - nx * probeD, op.curPos.z - nz * probeD, agvLv);
+        const clearPlus = this._isOpSidestepPointClear(op.curPos.x + nx * probeD, op.curPos.z + nz * probeD, agvLv, op);
+        const clearMinus = this._isOpSidestepPointClear(op.curPos.x - nx * probeD, op.curPos.z - nz * probeD, agvLv, op);
         let side = latProj >= 0 ? 1 : -1;
         if (Math.abs(latProj) < 0.08) {
           const homeLat = (op.homePos.x - vPos.x) * nx + (op.homePos.z - vPos.z) * nz;
@@ -9693,7 +9957,7 @@ export class FactorySimEngine {
         const step = Math.min(1.85 * dt, needed);
         let nextX = op.curPos.x + nx * side * step;
         let nextZ = op.curPos.z + nz * side * step;
-        if (!this._isOpSidestepPointClear(nextX, nextZ, agvLv)) continue;
+        if (!this._isOpSidestepPointClear(nextX, nextZ, agvLv, op)) continue;
         if (op.simLineKey && this.lineIndex) {
           const clamped = this.lineIndex.clampWorldPosToLine({ x: nextX, y: op.curPos.y, z: nextZ }, op.simLineKey, agvLv, 0.06);
           nextX = clamped.x;
@@ -9704,6 +9968,9 @@ export class FactorySimEngine {
         op._yieldHoldTimer = 0.72;
         if (op.state === 'WALK_HOME') {
           op.state = 'IDLE';
+          op.homeWaypoints = null;
+          op.homeWpIdx = 0;
+          op.homeWpStall = 0;
           op.faceTarget = { x: vPos.x, y: op.curPos.y + 0.9, z: vPos.z };
         }
       }
@@ -9928,7 +10195,7 @@ export class FactorySimEngine {
         const inElevator = typeof agv.flowState === 'string' && (agv.flowState === 'ELEV_BOARD' || agv.flowState === 'ELEV_RIDE' || agv.flowState === 'ELEV_ALIGHT');
         const safeP = inElevator
           ? { x: rawPx, z: rawPz }
-          : this._pushOutAndSlideOpFromObstacles(rawPx, rawPz, pushOp.curPos.x, pushOp.curPos.z, null, null, pLv, 0);
+          : this._pushOutAndSlideOpFromObstacles(rawPx, rawPz, pushOp.curPos.x, pushOp.curPos.z, null, null, pLv, 0, pushOp);
         pushOp.curPos.x = safeP.x;
         pushOp.curPos.y = agv.curPosM.y;
         pushOp.curPos.z = safeP.z;

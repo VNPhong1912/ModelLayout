@@ -13891,18 +13891,85 @@ function lerpPt(a, b, t) {
   return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
 }
 
-// ---- Va chạm vật lý cho chế độ Đi bộ (chống xuyên tường, lan can, vách ngăn, băng tải, máy, bàn) ----
+// ---- Va chạm vật lý cho chế độ Đi bộ (hộp OBB xoay chính xác, tường đã đục lỗ cửa, lan can, vách ngăn, kệ pallet, xe & pallet động) ----
 function isWalkPointBlocked(wxM, wzM, colliders, curElevM = null) {
   if (!colliders) return false;
   const checkY = Number.isFinite(curElevM);
   const bodyMinY = checkY ? curElevM + 0.12 : -Infinity;
   const bodyMaxY = checkY ? curElevM + 1.65 : Infinity;
+  const activeSim = typeof simEngine !== 'undefined' ? simEngine : null;
+  const liveContainers = activeSim?.containers || null;
+  const walkPadM = Number.isFinite(colliders.padM) ? colliders.padM : 0.28;
+
   for (const box of colliders.boxes || []) {
     if (checkY && Number.isFinite(box.minY) && Number.isFinite(box.maxY)) {
       if (box.maxY <= bodyMinY || box.minY >= bodyMaxY) continue;
     }
-    if (wxM >= box.minX && wxM <= box.maxX && wzM >= box.minZ && wzM <= box.maxZ) return true;
+    if (wxM < box.minX || wxM > box.maxX || wzM < box.minZ || wzM > box.maxZ) continue;
+    if (box.isDynamicContainer && box.partId && liveContainers) {
+      const liveCnt = liveContainers.get(box.partId);
+      if (liveCnt && (liveCnt.carriedByAgvId || liveCnt.movedAway || liveCnt.carriedByOpId)) {
+        continue;
+      }
+    }
+    if (box.ux !== undefined) {
+      const dx = wxM - box.cx;
+      const dz = wzM - box.cz;
+      const lx = dx * box.ux + dz * box.uz;
+      const lz = dx * box.vx + dz * box.vz;
+      if (Math.abs(lx) <= box.hl && Math.abs(lz) <= box.hw) return true;
+    } else {
+      return true;
+    }
   }
+
+  // Va chạm trực tiếp với Pallet / Thùng đã di dời sang tọa độ mới trong lúc mô phỏng
+  if (liveContainers && liveContainers.size > 0) {
+    for (const c of liveContainers.values()) {
+      if (!c || !c.movedAway || c.carriedByAgvId || c.carriedByOpId || !c.curWorldPosM) continue;
+      const cMinY = Number(c.curWorldPosM.y) || 0;
+      const cMaxY = cMinY + Math.max(0.15, (Number(c.part?.h) || 500) * MM);
+      if (checkY && (cMaxY <= bodyMinY || cMinY >= bodyMaxY)) continue;
+      const hl = Math.max(0.15, (Number(c.part?.l) || 1000) * 0.5 * MM) + walkPadM;
+      const hw = Math.max(0.15, (Number(c.part?.w) || 800) * 0.5 * MM) + walkPadM;
+      const dx = wxM - c.curWorldPosM.x;
+      const dz = wzM - c.curWorldPosM.z;
+      const r = -(Number(c.curRotY) || 0);
+      const cosR = Math.cos(r);
+      const sinR = Math.sin(r);
+      const lx = dx * cosR + dz * sinR;
+      const lz = -dx * sinR + dz * cosR;
+      if (Math.abs(lx) <= hl && Math.abs(lz) <= hw) return true;
+    }
+  }
+
+  // Va chạm trực tiếp với Xe nâng / AGV đang vận hành theo tọa độ sống
+  const liveAgvs = activeSim?.agvs;
+  if (Array.isArray(liveAgvs) && liveAgvs.length > 0) {
+    for (let i = 0; i < liveAgvs.length; i++) {
+      const v = liveAgvs[i];
+      const vPos = v?.curPosM || v?.curPos;
+      if (!vPos) continue;
+      const vMinY = Number(vPos.y) || 0;
+      const vMaxY = vMinY + Math.max(0.45, (Number(v.part?.h) || 1800) * MM);
+      if (checkY && (vMaxY <= bodyMinY || vMinY >= bodyMaxY)) continue;
+      const rawL = Math.max(Number(v.part?.l) || 1400, Number(v.part?.w) || 900) * 0.5 * MM;
+      const rawW = Math.min(Number(v.part?.l) || 1400, Number(v.part?.w) || 900) * 0.5 * MM;
+      const hl = Math.max(0.36, rawL) + walkPadM;
+      const hw = Math.max(0.30, rawW) + walkPadM;
+      const yaw = Number(v.yawRad ?? v.curRotY ?? 0);
+      const ux = Math.sin(yaw);
+      const uz = Math.cos(yaw);
+      const vx = Math.cos(yaw);
+      const vz = -Math.sin(yaw);
+      const dx = wxM - vPos.x;
+      const dz = wzM - vPos.z;
+      const lx = dx * ux + dz * uz;
+      const lz = dx * vx + dz * vz;
+      if (Math.abs(lx) <= hl && Math.abs(lz) <= hw) return true;
+    }
+  }
+
   for (const seg of colliders.wallSegs || []) {
     if (checkY && Number.isFinite(seg.minY) && Number.isFinite(seg.maxY)) {
       if (seg.maxY <= bodyMinY || seg.minY >= bodyMaxY) continue;

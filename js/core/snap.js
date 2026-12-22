@@ -4185,3 +4185,483 @@ export function cleanAndMergeWallPathMm(newPoints = [], existingWallPaths = [], 
     keptSegCount
   };
 }
+
+// ==========================================================================
+// Wave 52 — Unified Physical-Obstacle Helpers (Doors, Parked Vehicles, Chutes)
+// ==========================================================================
+
+/**
+ * Kiểm tra đối tượng có phải cửa / cổng cho phép đi xuyên qua hay không.
+ * Loại trừ `partition_door` (xử lý riêng bởi `getBarrierWallSegmentsWorldM`) và `window`.
+ */
+export function isDoorPassThroughPart(part) {
+  if (!part) return false;
+  const aid = String(part.assetId || '');
+  if (part.shape === 'door' || part.shape === 'roller_door') return true;
+  if (
+    aid === 'FAC_HIGHSPEED_DOOR_01' ||
+    aid === 'FAC_HIGH_SPEED_DOOR_01' ||
+    aid === 'FAC_CLEANROOM_DOOR_01' ||
+    aid === 'CNV_GATE_PASS_01'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Nhận diện xe đỗ tĩnh trên mặt bằng (không được điều phối chạy động bởi `simEngine.agvs`),
+ * gồm xe thuộc lớp kết cấu tĩnh (`line-struct`) hoặc ở chế độ đứng yên (`vehMode === 'idle'`).
+ */
+export function isStaticParkedVehiclePart(part) {
+  if (!part) return false;
+  const aid = String(part.assetId || '');
+  if (aid.includes('ELEVATOR') || part.shape === 'elevator') return false;
+  if (
+    aid.startsWith('OPR_') ||
+    part.shape === 'operator' ||
+    part.shape === 'crowd_group' ||
+    part.shape === 'multi_op_vehicle'
+  ) {
+    return false;
+  }
+  const isVeh = Boolean(
+    aid.startsWith('VEH_') ||
+    part.shape === 'agv' ||
+    part.shape === 'forklift' ||
+    part.shape === 'pallet_jack' ||
+    part.shape === 'hand_dolly' ||
+    part.vehMode != null ||
+    part.traits?.locomotion != null ||
+    part.contract?.traits?.locomotion != null
+  );
+  return isVeh && (part.lineId === 'line-struct' || part.vehMode === 'idle');
+}
+
+function _getDoorOpeningSpecM(part) {
+  const aid = String(part.assetId || '');
+  const isHighSpeed = aid === 'FAC_HIGHSPEED_DOOR_01' || aid === 'FAC_HIGH_SPEED_DOOR_01';
+  const defL = isHighSpeed
+    ? 3180
+    : (part.shape === 'roller_door' ? 3000 : (aid === 'FAC_CLEANROOM_DOOR_01' ? 1200 : 950));
+  const defW = isHighSpeed ? 465 : 240;
+  const lM = Math.max(0.2, (Number(part.l) || defL) * 0.001);
+  const wM = Math.max(0.1, (Number(part.w) || defW) * 0.001);
+  const rad = degToRad(Number(part.rotDeg) || 0);
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+  const useLocalX = lM >= wM;
+  const spanM = useLocalX ? lM : wM;
+  const thkM = useLocalX ? wM : lM;
+  const openAxisX = useLocalX ? cosR : -sinR;
+  const openAxisZ = useLocalX ? sinR : cosR;
+  const openHalfM = Math.max(0.42, spanM * 0.5 - 0.05);
+  const hM = Math.max(1.8, (Number(part.h) || (isHighSpeed ? 3400 : 2150)) * 0.001);
+  return {
+    cx: (Number(part.x) || 0) * 0.001,
+    cz: (Number(part.y) || 0) * 0.001,
+    openAxisX,
+    openAxisZ,
+    openHalfM,
+    thkHalfM: thkM * 0.5,
+    hM
+  };
+}
+
+/**
+ * Tách bỏ các khoảng thông thủy cửa đi / cửa cuốn khỏi danh sách đoạn tường thế giới (đơn vị: mét).
+ * Hỗ trợ đồng thời hai định dạng đoạn `{ ax, az, bx, bz, ... }` và `{ x1, z1, x2, z2, ... }`,
+ * bảo toàn toàn bộ metadata và không cắt các đoạn tay vịn cầu thang / lan can / vách ngăn.
+ */
+export function subtractDoorOpeningsFromWallSegments(wallSegments, parts, levelId, lvElevMm = 0) {
+  if (!Array.isArray(wallSegments) || wallSegments.length === 0) return [];
+  const targetLv = levelId || 'lv-1';
+  const baseElevMm = Number(lvElevMm) || 0;
+  const doors = [];
+
+  for (const p of parts || []) {
+    if (!p || p.id === '__ghost__') continue;
+    if ((p.levelId || 'lv-1') !== targetLv) continue;
+    if (!isDoorPassThroughPart(p)) continue;
+    if (String(p.assetId || '') === 'CNV_GATE_PASS_01') continue;
+    if ((Number(p.z) || 0) >= 500) continue;
+    const spec = _getDoorOpeningSpecM(p);
+    const minY = (baseElevMm + (Number(p.z) || 0)) * 0.001;
+    doors.push({
+      ...spec,
+      minY,
+      maxY: minY + spec.hM
+    });
+  }
+
+  if (doors.length === 0) {
+    return wallSegments.slice();
+  }
+
+  const out = [];
+  for (let si = 0; si < wallSegments.length; si++) {
+    const seg = wallSegments[si];
+    if (!seg) continue;
+    if (seg.isStairRail === true || Boolean(seg.partId)) {
+      out.push(seg);
+      continue;
+    }
+
+    const useAX = seg.ax !== undefined;
+    const ax = Number(useAX ? seg.ax : seg.x1);
+    const az = Number(useAX ? seg.az : seg.z1);
+    const bx = Number(useAX ? seg.bx : seg.x2);
+    const bz = Number(useAX ? seg.bz : seg.z2);
+    if (!Number.isFinite(ax) || !Number.isFinite(az) || !Number.isFinite(bx) || !Number.isFinite(bz)) {
+      out.push(seg);
+      continue;
+    }
+
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len <= 0.05) {
+      out.push(seg);
+      continue;
+    }
+
+    const ux = dx / len;
+    const uz = dz / len;
+    const maxPerp = Math.max(0.55, (Number(seg.halfThk ?? seg.r) || 0.15) + 0.35);
+    const hasVertBounds =
+      seg.minY !== undefined &&
+      seg.maxY !== undefined &&
+      Number.isFinite(Number(seg.minY)) &&
+      Number.isFinite(Number(seg.maxY));
+    const segMinY = hasVertBounds ? Number(seg.minY) : -Infinity;
+    const segMaxY = hasVertBounds ? Number(seg.maxY) : Infinity;
+
+    const cuts = [];
+    for (let di = 0; di < doors.length; di++) {
+      const d = doors[di];
+      if (hasVertBounds && (segMaxY <= d.minY + 0.05 || segMinY >= d.maxY - 0.05)) continue;
+      const relX = d.cx - ax;
+      const relZ = d.cz - az;
+      const projS = relX * ux + relZ * uz;
+      const perpDist = Math.abs(relX * (-uz) + relZ * ux);
+      if (perpDist > maxPerp) continue;
+
+      const align = Math.abs(d.openAxisX * ux + d.openAxisZ * uz);
+      if (align < 0.5 && perpDist > 0.12) continue;
+
+      const t0 = Math.max(0, (projS - d.openHalfM) / len);
+      const t1 = Math.min(1, (projS + d.openHalfM) / len);
+      if (t1 - t0 > 1e-4) {
+        cuts.push([t0, t1]);
+      }
+    }
+
+    if (cuts.length === 0) {
+      out.push(seg);
+      continue;
+    }
+
+    cuts.sort((a, b) => a[0] - b[0]);
+    const merged = [[cuts[0][0], cuts[0][1]]];
+    for (let ci = 1; ci < cuts.length; ci++) {
+      const prev = merged[merged.length - 1];
+      const cur = cuts[ci];
+      if (cur[0] <= prev[1] + 1e-6) {
+        if (cur[1] > prev[1]) prev[1] = cur[1];
+      } else {
+        merged.push([cur[0], cur[1]]);
+      }
+    }
+
+    const emitSub = (sT, eT) => {
+      if ((eT - sT) * len < 0.05) return;
+      const nax = ax + dx * sT;
+      const naz = az + dz * sT;
+      const nbx = ax + dx * eT;
+      const nbz = az + dz * eT;
+      if (useAX) {
+        out.push({ ...seg, ax: nax, az: naz, bx: nbx, bz: nbz });
+      } else {
+        out.push({ ...seg, x1: nax, z1: naz, x2: nbx, z2: nbz });
+      }
+    };
+
+    let cursor = 0;
+    for (let mi = 0; mi < merged.length; mi++) {
+      emitSub(cursor, merged[mi][0]);
+      if (merged[mi][1] > cursor) cursor = merged[mi][1];
+    }
+    emitSub(cursor, 1);
+  }
+
+  return out;
+}
+
+/**
+ * Trích xuất các hộp OBB va chạm ở cao độ sàn (đơn vị: mét) cho ống trượt rác (`trash_chute`)
+ * trên toàn bộ 11 kiểu dáng (C1–C7, O1–O4) và đa tuyến tùy biến `chutePath`.
+ * Chỉ phát sinh vật cản với các đoạn ống / phễu / thùng đón giao khoảng `[lvElevM + 0.05, lvElevM + clearanceHeightM]`.
+ */
+export function getTrashChuteFloorFootprintBoxesM(part, lvElevMm = 0, clearanceHeightM = 1.90, levels = null) {
+  if (!part || !isTrashChutePart(part)) return [];
+  const lvElevM = (Number(lvElevMm) || 0) * 0.001;
+  const clearH = Math.max(0.2, Number(clearanceHeightM) || 1.90);
+  const yLow = lvElevM + 0.05;
+  const yHigh = lvElevM + clearH;
+
+  const levelsArr = Array.isArray(levels) ? levels : [];
+  const span = resolveTrashChuteSpan(part, levelsArr);
+  const baseElevM = (Number(span.baseElevMm) || 0) * 0.001;
+  const totalH = Math.max(1.2, (Number(span.totalSpanMm) || Number(part.h) || 3600) * 0.001);
+  const style = part.chuteStyle || 'inclined_tube';
+  const L = Math.max(0.7, (Number(part.l) || 1400) * 0.001);
+  const W = Math.max(0.7, (Number(part.w) || 1200) * 0.001);
+  const hasCatchBin = part.hasCatchBin !== false;
+  const defaultDiamMm = style === 'outdoor_canopy' ? 700 : (style === 'outdoor_box' ? 650 : 600);
+  const diamM = Math.max(0.35, Math.min(1.20, (Number(part.chuteDiameterMm) || defaultDiamMm) * 0.001));
+  const dischargePlanRad = degToRad(Number(part.dischargeDirDeg) || 0);
+  const partRotRad = degToRad(Number(part.rotDeg) || 0);
+  const partCos = Math.cos(partRotRad);
+  const partSin = Math.sin(partRotRad);
+  const partId = part.id || 'chute';
+
+  const localToWorldM = (lxM, lzM) => {
+    const wMm = partLocalToWorld2D(part, lxM * 1000, lzM * 1000);
+    return { x: wMm.x * 0.001, z: wMm.y * 0.001 };
+  };
+
+  const boxes = [];
+
+  const pushClippedSegmentBox = (id, aLocalM, bLocalM, halfW, halfThickY = halfW) => {
+    const ay = baseElevM + aLocalM.y;
+    const by = baseElevM + bLocalM.y;
+    const rY = Math.max(0.05, Number(halfThickY) || halfW);
+    const segMinY = Math.min(ay, by) - rY;
+    const segMaxY = Math.max(ay, by) + rY;
+    if (!(segMinY < yHigh && segMaxY > yLow)) return;
+
+    const yMinAllowed = yLow - rY;
+    const yMaxAllowed = yHigh + rY;
+    let t0 = 0;
+    let t1 = 1;
+    const dy = by - ay;
+    if (Math.abs(dy) > 1e-5) {
+      const ta = (yMinAllowed - ay) / dy;
+      const tb = (yMaxAllowed - ay) / dy;
+      t0 = Math.max(0, Math.min(ta, tb));
+      t1 = Math.min(1, Math.max(ta, tb));
+      if (t1 < t0) return;
+    }
+
+    const q0Lx = aLocalM.x + (bLocalM.x - aLocalM.x) * t0;
+    const q0Lz = aLocalM.z + (bLocalM.z - aLocalM.z) * t0;
+    const q0Y = ay + dy * t0;
+    const q1Lx = aLocalM.x + (bLocalM.x - aLocalM.x) * t1;
+    const q1Lz = aLocalM.z + (bLocalM.z - aLocalM.z) * t1;
+    const q1Y = ay + dy * t1;
+
+    const w0 = localToWorldM(q0Lx, q0Lz);
+    const w1 = localToWorldM(q1Lx, q1Lz);
+    const hdx = w1.x - w0.x;
+    const hdz = w1.z - w0.z;
+    const hlen = Math.hypot(hdx, hdz);
+    const rW = Math.max(0.16, Number(halfW) || 0.30);
+
+    let ux = partCos;
+    let uz = partSin;
+    let hl = rW;
+    let hw = rW;
+    if (hlen > 1e-4) {
+      ux = hdx / hlen;
+      uz = hdz / hlen;
+      hl = hlen * 0.5 + rW;
+      hw = rW;
+    }
+    const minY = Math.min(q0Y, q1Y) - rY;
+    const maxY = Math.max(q0Y, q1Y) + rY;
+    if (!(minY < yHigh && maxY > yLow)) return;
+
+    boxes.push({
+      id,
+      partId,
+      cx: (w0.x + w1.x) * 0.5,
+      cz: (w0.z + w1.z) * 0.5,
+      ux,
+      uz,
+      vx: -uz,
+      vz: ux,
+      hl,
+      hw,
+      minY,
+      maxY
+    });
+  };
+
+  const pushLocalBinBox = (id, anchorLxM, anchorLzM, offX, offZ, localYawRad, binL, binW, binH, minYOffM = 0) => {
+    const minY = baseElevM + minYOffM;
+    const maxY = minY + Math.max(0.35, binH);
+    if (!(minY < yHigh && maxY > yLow)) return;
+    const cL = Math.cos(localYawRad);
+    const sL = Math.sin(localYawRad);
+    const lxM = anchorLxM + offX * cL - offZ * sL;
+    const lzM = anchorLzM + offX * sL + offZ * cL;
+    const wPos = localToWorldM(lxM, lzM);
+    const totalRad = partRotRad + localYawRad;
+    const ux = Math.cos(totalRad);
+    const uz = Math.sin(totalRad);
+    boxes.push({
+      id,
+      partId,
+      cx: wPos.x,
+      cz: wPos.z,
+      ux,
+      uz,
+      vx: -uz,
+      vz: ux,
+      hl: Math.max(0.20, binL * 0.5),
+      hw: Math.max(0.20, binW * 0.5),
+      minY,
+      maxY
+    });
+  };
+
+  const hasCustomPath = Array.isArray(part.chutePath) && part.chutePath.length >= 2;
+  if (hasCustomPath) {
+    const ptsM = part.chutePath
+      .filter(pt => pt && typeof pt === 'object' && !Array.isArray(pt))
+      .map(pt => ({
+        x: (Number(pt.dx ?? pt.x) || 0) * 0.001,
+        z: (Number(pt.dy ?? pt.y) || 0) * 0.001,
+        y: Math.max(0.28, (Number(pt.dz ?? pt.z) || 0) * 0.001)
+      }));
+    if (ptsM.length >= 2) {
+      const halfTube = diamM * 0.5;
+      for (let i = 0; i < ptsM.length - 1; i++) {
+        pushClippedSegmentBox(`chute:${partId}:seg${i}`, ptsM[i], ptsM[i + 1], halfTube, halfTube);
+      }
+      if (hasCatchBin) {
+        const pLast = ptsM[ptsM.length - 1];
+        const pPrev = ptsM[ptsM.length - 2];
+        const endPlanRad = Math.hypot(pLast.x - pPrev.x, pLast.z - pPrev.z) > 1e-4
+          ? Math.atan2(pLast.z - pPrev.z, pLast.x - pPrev.x)
+          : 0;
+        const withCanopy = style !== 'outdoor_box';
+        const binL = withCanopy ? 1.98 : 1.46;
+        const binW = withCanopy ? 1.56 : 1.06;
+        const binH = withCanopy ? 1.78 : 0.98;
+        pushLocalBinBox(`chute:${partId}:bin`, pLast.x, pLast.z, 0.12, 0, endPlanRad + dischargePlanRad, binL, binW, binH);
+      }
+      return boxes;
+    }
+  }
+
+  if (style === 'outdoor_round') {
+    const topX = -L * 0.38;
+    const botX = L * 0.24;
+    const topY = totalH + 0.62;
+    const botY = hasCatchBin ? 1.18 : 0.56;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: 0, y: topY }, { x: botX, z: 0, y: botY }, diamM * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX, 0, 0.10, 0, dischargePlanRad, 1.98, 1.56, 1.78);
+    }
+  } else if (style === 'outdoor_box') {
+    const topX = -L * 0.36;
+    const botX = L * 0.26;
+    const topY = totalH + 0.56;
+    const botY = hasCatchBin ? 1.12 : 0.54;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: 0, y: topY }, { x: botX, z: 0, y: botY }, diamM * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX, 0, 0.14, 0, dischargePlanRad, 1.46, 1.06, 0.98);
+    }
+  } else if (style === 'outdoor_canopy') {
+    const topX = -L * 0.38;
+    const botX = L * 0.26;
+    const topY = totalH + 0.44;
+    const botY = hasCatchBin ? 1.04 : 0.46;
+    const tw = Math.max(0.55, diamM);
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: 0, y: topY }, { x: botX, z: 0, y: botY }, tw * 0.5, tw * 0.45);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX, 0, 0.24, 0, dischargePlanRad, 1.36, 1.00, 0.95);
+    }
+  } else if (style === 'outdoor_facade') {
+    const pipeZ = 0.24;
+    const topX = -L * 0.36;
+    const botX = L * 0.30;
+    const topY = totalH + 0.68;
+    const botY = hasCatchBin ? 1.16 : 0.54;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: pipeZ, y: topY }, { x: botX, z: pipeZ, y: botY }, diamM * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX, pipeZ, 0.08, 0.12, dischargePlanRad, 1.98, 1.56, 1.78);
+    }
+  } else if (style === 'inclined_tube') {
+    const topX = -L * 0.28;
+    const botX = L * 0.24;
+    const topY = totalH - 0.10;
+    const botY = hasCatchBin ? 0.96 : 0.42;
+    const tubeD = part.chuteDiameterMm ? diamM : Math.min(0.58, Math.max(0.42, W * 0.46));
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: 0, y: topY }, { x: botX, z: 0, y: botY }, tubeD * 0.5);
+    const hopS = Math.max(0.72, tubeD + 0.28);
+    pushLocalBinBox(`chute:${partId}:intake`, topX, 0, 0, 0, 0, hopS + 0.14, hopS + 0.14, 0.85, totalH);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX + 0.14, 0, 0, 0, dischargePlanRad, 0.96, 0.76, 0.86);
+    }
+  } else if (style === 'open_u_trough') {
+    const topX = -L * 0.30;
+    const botX = L * 0.22;
+    const topY = totalH + 0.04;
+    const botY = hasCatchBin ? 1.02 : 0.40;
+    const troughW = part.chuteDiameterMm ? diamM : Math.min(0.86, Math.max(0.56, W * 0.58));
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: topX, z: 0, y: topY }, { x: botX, z: 0, y: botY }, troughW * 0.5, 0.26);
+    pushLocalBinBox(`chute:${partId}:intake`, topX - 0.16, 0, 0, 0, 0, 0.96, Math.min(W, troughW + 0.36), 0.96, totalH);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, botX + 0.42, 0, 0, 0, dischargePlanRad, 1.02, 0.88, 0.98);
+    }
+  } else if (style === 'vertical_duct') {
+    const ductW = part.chuteDiameterMm ? diamM : Math.min(0.66, Math.max(0.44, Math.min(L, W) * 0.52));
+    const shaftBotY = hasCatchBin ? 1.12 : 0.62;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: 0, z: 0, y: totalH + 1.18 }, { x: 0, z: 0, y: shaftBotY }, ductW * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, 0, 0, 0.36, 0, dischargePlanRad, 0.82, 0.74, 0.78);
+    }
+  } else if (style === 'spiral_chute') {
+    const outerR = part.chuteDiameterMm
+      ? Math.max(0.55, Math.min(1.18, 0.22 + diamM))
+      : Math.min(0.86, Math.max(0.58, Math.min(L, W) * 0.43));
+    const midR = (0.12 + outerR) * 0.5;
+    const botY = hasCatchBin ? 0.96 : 0.35;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: 0, z: 0, y: totalH + 0.96 }, { x: 0, z: 0, y: botY }, outerR, 0.15);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, 0, 0, midR + 0.16, 0.36, dischargePlanRad, 0.86, 0.72, 0.86);
+    }
+  } else if (style === 'modular_hdpe') {
+    const topD = part.chuteDiameterMm ? diamM : Math.min(0.68, Math.max(0.48, Math.min(L, W) * 0.46));
+    const segBotY = hasCatchBin ? 0.92 : 0.32;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: 0, z: 0, y: totalH + 1.00 }, { x: 0, z: 0, y: segBotY }, topD * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, 0, 0, 0, 0, dischargePlanRad, 1.12, 0.84, 0.90);
+    }
+  } else if (style === 'dual_sorted') {
+    const ductW = part.chuteDiameterMm
+      ? Math.max(0.30, Math.min(0.64, diamM * 0.72))
+      : Math.min(0.48, Math.max(0.36, Math.min(0.46, Math.max(0.32, L * 0.24)) * 1.15));
+    const sepX = Math.max(ductW * 0.62, Math.min(0.66, L * 0.24));
+    const shaftBotY = hasCatchBin ? 0.92 : 0.38;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: -sepX, z: 0, y: totalH + 1.12 }, { x: -sepX, z: 0, y: shaftBotY }, ductW * 0.5);
+    pushClippedSegmentBox(`chute:${partId}:seg1`, { x: sepX, z: 0, y: totalH + 1.12 }, { x: sepX, z: 0, y: shaftBotY }, ductW * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin0`, -sepX, 0, 0, 0, dischargePlanRad, 0.68, 0.66, 0.82);
+      pushLocalBinBox(`chute:${partId}:bin1`, sepX, 0, 0, 0, dischargePlanRad, 0.68, 0.66, 0.82);
+    }
+  } else {
+    // exterior_wall (C7) & fallback
+    const ductW = part.chuteDiameterMm ? diamM : Math.min(0.62, Math.max(0.46, Math.min(L, W) * 0.48));
+    const shaftZ = 0.22;
+    const shaftBotY = hasCatchBin ? 1.08 : 0.48;
+    pushClippedSegmentBox(`chute:${partId}:seg0`, { x: 0, z: shaftZ, y: totalH + 1.32 }, { x: 0, z: shaftZ, y: shaftBotY }, ductW * 0.5);
+    if (hasCatchBin) {
+      pushLocalBinBox(`chute:${partId}:bin`, 0, shaftZ, 0, 0.36, dischargePlanRad, 1.08, 0.86, 0.90);
+    }
+  }
+
+  return boxes;
+}
