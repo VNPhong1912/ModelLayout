@@ -9370,6 +9370,26 @@ html, body {
   font-weight: 800;
   line-height: 1;
 }
+.lv-roof-btn.on {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.62);
+  color: #38bdf8;
+}
+[data-theme="cream"] .lv-roof-btn.on {
+  background: rgba(2, 132, 199, 0.14);
+  border-color: rgba(2, 132, 199, 0.55);
+  color: #0369a1;
+}
+#btnToggleEditSlabRoof.on {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #38bdf8;
+}
+[data-theme="cream"] #btnToggleEditSlabRoof.on {
+  background: rgba(2, 132, 199, 0.14);
+  border-color: rgba(2, 132, 199, 0.52);
+  color: #0369a1;
+}
 .cr-head {
   display: flex;
   align-items: center;
@@ -9790,6 +9810,7 @@ body.share-view-locked #btnAddLevel,
 body.share-view-locked #wsTargetLevelBar,
 body.share-view-locked .lv-edit-btn,
 body.share-view-locked .lv-up-ws-btn,
+body.share-view-locked .lv-roof-btn,
 body.share-view-locked #btnShareTabPublish,
 body.share-view-locked #btnShareExportFcad,
 body.share-view-locked #btnShareImportFcad {

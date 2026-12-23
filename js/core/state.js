@@ -32,6 +32,7 @@ import {
   isTrashChutePart,
   getStairGeometryMetrics,
   getSlabPolys,
+  pointInSlab2D,
   booleanOpSlabPolys,
   slabPolysOverlapOrTouch,
   transformSlabPolys
@@ -779,14 +780,43 @@ export class FactoryStore {
   }
 
   /**
+   * Bậc tầng kiến trúc thực của 1 tầng (1, 2, 3...) — tách biệt với thứ tự mảng cao độ để hỗ trợ tầng lệch cốt giữa các xưởng
+   */
+  getLevelStoryIndex(levelId, _visited = null) {
+    const lv = this.getLevelById(levelId);
+    if (!lv) return 1;
+    const rawStory = Number(lv.storyIndex);
+    if (Number.isFinite(rawStory) && rawStory >= 1) {
+      return Math.round(rawStory);
+    }
+    if (lv.parentLevelId && lv.parentLevelId !== lv.id) {
+      const seen = _visited || new Set();
+      if (!seen.has(lv.id)) {
+        seen.add(lv.id);
+        const parentLv = (this.factory.levels || []).find(l => l && l.id === lv.parentLevelId);
+        if (parentLv) {
+          return this.getLevelStoryIndex(parentLv.id, seen) + 1;
+        }
+      }
+    }
+    const baseLevels = [...(this.factory.levels || [])]
+      .filter(l => l && !l.parentLevelId)
+      .sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const idx = baseLevels.findIndex(l => l.id === lv.id);
+    if (idx >= 0) return idx + 1;
+    const allSorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    return Math.max(1, allSorted.findIndex(l => l.id === lv.id) + 1);
+  }
+
+  /**
    * Khoảng bù trượt tách dọc 3D hiện tại của tầng (mm), nội suy mượt theo explodeProgress (0..1)
    */
   getLevelExplodeOffsetMm(levelId) {
-    const idx = this.factory.levels.findIndex(l => l.id === levelId);
-    if (idx <= 0) return 0;
+    const storyIdx = this.getLevelStoryIndex(levelId);
+    if (storyIdx <= 1) return 0;
     const prog = Math.max(0, Math.min(1, Number(this.explodeProgress || 0)));
     if (prog <= 1e-4) return 0;
-    return Math.round(idx * 4800 * prog);
+    return Math.round((storyIdx - 1) * 4800 * prog);
   }
 
   /**
@@ -1005,14 +1035,198 @@ export class FactoryStore {
   }
 
   /**
-   * Đồng bộ cao độ các tầng phía trên khi chiều cao tường chịu lực của tầng dưới thay đổi
+   * Tính chiều cao đỉnh tường thực tế của riêng 1 xưởng (mm):
+   * - Ưu tiên tường thuộc duy nhất xưởng đó (không bị tường chung cao hơn của xưởng kề bên kéo lệch lên, cũng không bị vách thấp bên trong kéo sập).
+   * - Nếu xưởng chỉ tiếp giáp toàn tường chung, lấy chiều cao nhỏ nhất của các tường biên chung đó.
+   * - Nếu xưởng chưa vẽ tường, fallback về chiều cao mặc định của tầng chứa xưởng.
    */
-  syncUpperLevelsToWallHeight(levelId) {
+  computeWorkshopWallTopStepMm(workshopId, fallbackLevelId = null) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return this.computeLevelWallTopStepMm(fallbackLevelId || this.activeLevelId || 'lv-1');
+    const lvId = ws.levelId || 'lv-1';
+    const lv = this.getLevelById(lvId);
+    const wallsOnLv = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === lvId);
+    if (!wallsOnLv.length) {
+      return Math.max(2400, Math.round(Number(lv?.height || 3600)));
+    }
+    const wsOnLv = this.getWorkshops(lvId);
+    if (wsOnLv.length <= 1) {
+      const maxWallH = Math.max(...wallsOnLv.map(w => Number(w.height || 3600)));
+      return Math.max(2400, Math.round(maxWallH));
+    }
+
+    const exclusiveHeights = [];
+    const sharedHeights = [];
+    for (const w of wallsOnLv) {
+      const owners = this.resolveWorkshopIdsForPath(w);
+      if (!owners.includes(ws.id)) continue;
+      const wh = Math.max(500, Math.round(Number(w.height || 3600)));
+      if (owners.length === 1) exclusiveHeights.push(wh);
+      else sharedHeights.push(wh);
+    }
+
+    if (exclusiveHeights.length > 0) {
+      return Math.max(2400, Math.round(Math.max(...exclusiveHeights)));
+    }
+    if (sharedHeights.length > 0) {
+      return Math.max(2400, Math.round(Math.min(...sharedHeights)));
+    }
+    return Math.max(2400, Math.round(Number(lv?.height || 3600)));
+  }
+
+  _getDirectChildLevels(parentLevelId) {
+    const levels = this.factory.levels || [];
+    const sorted = [...levels].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const pIdx = sorted.findIndex(l => l && l.id === parentLevelId);
+    const parentLv = pIdx >= 0 ? sorted[pIdx] : null;
+    const explicit = levels.filter(l => l && l.id !== parentLevelId && l.parentLevelId === parentLevelId);
+    // Chỉ kế thừa tầng cũ chưa có parentLevelId khi chính parentLv cũng là tầng truyền thống và tầng kế tiếp đúng bậc storyIndex + 1
+    if (parentLv && !parentLv.parentLevelId && !parentLv.parentWorkshopId) {
+      const parentStoryIdx = this.getLevelStoryIndex(parentLv.id);
+      const legacyNext = sorted.slice(pIdx + 1).find(
+        l => l && !l.parentLevelId && !l.parentWorkshopId && this.getLevelStoryIndex(l.id) === parentStoryIdx + 1
+      );
+      if (legacyNext && !explicit.some(x => x.id === legacyNext.id)) {
+        explicit.push(legacyNext);
+      }
+    }
+    return explicit;
+  }
+
+  _cascadeSplitLevelElevation(parentLevelId, deltaMm, _visited = null) {
+    if (!deltaMm) return;
+    const seen = _visited || new Set([parentLevelId]);
+    const children = this._getDirectChildLevels(parentLevelId);
+    for (const child of children) {
+      if (!child || seen.has(child.id)) continue;
+      seen.add(child.id);
+      child.elevation = Math.max(0, Math.round((Number(child.elevation) || 0) + deltaMm));
+      this._cascadeSplitLevelElevation(child.id, deltaMm, seen);
+    }
+  }
+
+  _levelHasFootprintOverlapWithWorkshop(levelId, ws, tolMm = 200) {
+    if (!ws || !ws.slabs?.length) return false;
+    const groundSlabs = (this.factory.slabs || []).filter(
+      s => s && (s.levelId || 'lv-1') === levelId && (Number(s.z) || 0) <= 350
+    );
+    if (!groundSlabs.length) return false;
+    for (const s of groundSlabs) {
+      for (const wsSlab of ws.slabs) {
+        if (!wsSlab) continue;
+        const ox = Math.min(s.x + s.w, wsSlab.x + wsSlab.w) - Math.max(s.x, wsSlab.x);
+        const oy = Math.min(s.y + s.d, wsSlab.y + wsSlab.d) - Math.max(s.y, wsSlab.y);
+        if (ox <= tolMm || oy <= tolMm) continue;
+        // Kiểm tra đa giác chính xác nếu một trong hai tấm sàn có hình chữ L / U / khoét lỗ (tránh dương tính giả trên vùng khuyết)
+        if ((Array.isArray(s.polys) && s.polys.length > 0) || (Array.isArray(wsSlab.polys) && wsSlab.polys.length > 0)) {
+          if (slabPolysOverlapOrTouch(s, wsSlab, -Math.max(10, tolMm * 0.5))) return true;
+        } else {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Kiểm tra xưởng đã có tấm sàn tầng trên đè kín ngay phía trên đỉnh tường hay chưa
+   */
+  hasWorkshopUpperCoverage(workshopId) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws) return false;
+    const lvElev = this.getLevelRealElevationMm(ws.levelId);
+    const wallTop = this.computeWorkshopWallTopStepMm(ws.id);
+    const expectedElev = lvElev + wallTop;
+    for (const upperLv of this.factory.levels || []) {
+      if (!upperLv || upperLv.id === ws.levelId) continue;
+      const uElev = Number(upperLv.elevation || 0);
+      if (uElev <= lvElev + 300) continue;
+      if (Math.abs(uElev - expectedElev) <= 650 && this._levelHasFootprintOverlapWithWorkshop(upperLv.id, ws, 200)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Đồng bộ cao độ các tầng phía trên khi chiều cao tường chịu lực của tầng dưới thay đổi.
+   * Hỗ trợ cả nhà máy 1 cột tầng truyền thống lẫn nhà máy có nhiều xưởng lệch cốt.
+   */
+  syncUpperLevelsToWallHeight(levelId, editedWallPath = null) {
     const lv = this.getLevelById(levelId);
     if (!lv) return;
+    const levels = this.factory.levels || [];
+    const wsOnLv = this.getWorkshops(lv.id);
+    const storyCounts = new Map();
+    let hasSharedStorySplit = false;
+    for (const l of levels) {
+      if (!l) continue;
+      const si = this.getLevelStoryIndex(l.id);
+      const nextC = (storyCounts.get(si) || 0) + 1;
+      storyCounts.set(si, nextC);
+      if (nextC > 1) hasSharedStorySplit = true;
+    }
+    const isMultiWsSplit = (editedWallPath && wsOnLv.length > 1) || levels.some(l => l && l.parentWorkshopId) || hasSharedStorySplit;
+
+    if (isMultiWsSplit) {
+      let targetWsIds = [];
+      if (editedWallPath) {
+        const owners = this.resolveWorkshopIdsForPath(editedWallPath);
+        targetWsIds = owners.length ? owners : wsOnLv.map(w => w.id);
+      } else {
+        targetWsIds = wsOnLv.map(w => w.id);
+      }
+
+      const directChildren = this._getDirectChildLevels(lv.id);
+      const updatedLvIds = new Set();
+      for (const wsId of targetWsIds) {
+        const ws = this.getWorkshopById(wsId);
+        if (!ws) continue;
+        const wsWallH = this.computeWorkshopWallTopStepMm(ws.id);
+        const targetElev = Math.round(Number(lv.elevation || 0) + wsWallH);
+        for (const cand of levels) {
+          if (!cand || cand.id === lv.id || updatedLvIds.has(cand.id)) continue;
+          const isDirectChild = cand.parentWorkshopId === ws.id || (
+            directChildren.some(dc => dc.id === cand.id) && this._levelHasFootprintOverlapWithWorkshop(cand.id, ws, 200)
+          );
+          if (!isDirectChild) continue;
+          // Nếu tầng trên phủ nhiều xưởng bên dưới -> lấy chiều cao lớn nhất của các xưởng nó trực tiếp đè lên
+          const coveringLowerWs = wsOnLv.filter(lw => this._levelHasFootprintOverlapWithWorkshop(cand.id, lw, 200));
+          let effTargetElev = targetElev;
+          if (coveringLowerWs.length > 1) {
+            const maxSharedH = Math.max(...coveringLowerWs.map(lw => this.computeWorkshopWallTopStepMm(lw.id)));
+            effTargetElev = Math.round(Number(lv.elevation || 0) + maxSharedH);
+          }
+          const delta = effTargetElev - Math.round(Number(cand.elevation || 0));
+          if (delta !== 0) {
+            cand.elevation = effTargetElev;
+            this._cascadeSplitLevelElevation(cand.id, delta);
+          }
+          updatedLvIds.add(cand.id);
+        }
+      }
+
+      if (wsOnLv.length <= 1) {
+        const stepH = this.computeLevelWallTopStepMm(lv.id);
+        const oldH = Math.max(2400, Number(lv.height || 3600));
+        lv.height = stepH;
+        const delta = stepH - oldH;
+        if (delta !== 0) {
+          for (const cand of directChildren) {
+            if (!cand || cand.id === lv.id || updatedLvIds.has(cand.id)) continue;
+            cand.elevation = Math.max(0, Math.round((Number(cand.elevation) || 0) + delta));
+            this._cascadeSplitLevelElevation(cand.id, delta);
+            updatedLvIds.add(cand.id);
+          }
+        }
+      }
+      this.factory.levels.sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+      return;
+    }
+
     const stepH = this.computeLevelWallTopStepMm(lv.id);
     lv.height = stepH;
-    const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const sorted = [...levels].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
     for (let i = 1; i < sorted.length; i++) {
       const prev = sorted[i - 1];
       sorted[i].elevation = Number(prev.elevation || 0) + Math.max(2400, Number(prev.height || 3600));
@@ -1021,9 +1235,14 @@ export class FactoryStore {
   }
 
   /**
-   * Lấy tầng ngay bên dưới tầng chỉ định (dùng để dựng khung điểm neo đỉnh tường & bắt điểm xuyên tầng)
+   * Lấy tầng ngay bên dưới tầng chỉ định (ưu tiên parentLevelId nếu là tầng lệch cốt)
    */
   getLowerSupportingLevel(levelId) {
+    const lv = this.getLevelById(levelId || this.activeLevelId || 'lv-1');
+    if (lv?.parentLevelId) {
+      const parentLv = (this.factory.levels || []).find(l => l && l.id === lv.parentLevelId);
+      if (parentLv) return parentLv;
+    }
     const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
     const idx = sorted.findIndex(l => l.id === (levelId || this.activeLevelId || 'lv-1'));
     return idx > 0 ? sorted[idx - 1] : null;
@@ -1187,24 +1406,164 @@ export class FactoryStore {
   }
 
   /**
-   * Tạo tầng mới đồng trục 1 chạm (không cần nhập chiều cao): mặc định sao chép nguyên mặt sàn tầng cũ đặt đè khít trực tiếp lên đỉnh tường tầng dưới
+   * Tạo tầng mới đồng trục 1 chạm:
+   * - Nếu tầng dưới có các xưởng cùng chiều cao tường -> tạo 1 tầng đồng trục như chuẩn truyền thống.
+   * - Nếu tầng dưới có từ 2 xưởng trở lên với chiều cao tường khác nhau -> tự động tách tầng lệch cốt khít đỉnh tường từng xưởng để không làm sàn xưởng thấp lơ lửng trên không.
    */
   addCoaxialLevel(opts = {}) {
     this.snapshot();
     const sorted = [...(this.factory.levels || [])].sort((a, b) => a.elevation - b.elevation);
-    const top = sorted[sorted.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
+    const top = (opts.sourceLevelId ? sorted.find(l => l.id === opts.sourceLevelId) : null)
+      || sorted[sorted.length - 1]
+      || { id: 'lv-1', elevation: 0, height: 3600 };
+
+    const cloneSlabToLevel = (s, targetLv, nextWsId) => {
+      const clonedSlab = {
+        ...s,
+        id: uid('slab'),
+        levelId: targetLv.id,
+        name: `${targetLv.name} · ${s.name || 'Sàn'}`,
+        ...(Array.isArray(s.polys) && s.polys.length > 0
+          ? {
+              polys: s.polys.map(pl => ({
+                outer: (pl.outer || []).map(pt => [pt[0], pt[1]]),
+                holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0], pt[1]]))
+              }))
+            }
+          : {})
+      };
+      delete clonedSlab.z;
+      delete clonedSlab.roofEnabled;
+      delete clonedSlab.roofStyle;
+      delete clonedSlab.roofColor;
+      if (nextWsId) clonedSlab.workshopId = nextWsId;
+      else delete clonedSlab.workshopId;
+      return clonedSlab;
+    };
+
+    // Kiểm tra xem tầng dưới có nhiều xưởng có chiều cao đỉnh tường khác nhau không (khi không ép heightFromPrevMm)
+    const wsOnTop = !opts.heightFromPrevMm ? this.getWorkshops(top.id) : [];
+    if (wsOnTop.length > 1) {
+      const buckets = [];
+      for (const ws of wsOnTop) {
+        const wH = this.computeWorkshopWallTopStepMm(ws.id, top.id);
+        let b = buckets.find(bk => Math.abs(bk.stepH - wH) <= 150);
+        if (!b) {
+          b = { stepH: wH, workshops: [] };
+          buckets.push(b);
+        } else {
+          b.stepH = Math.max(b.stepH, wH);
+        }
+        b.workshops.push(ws);
+      }
+
+      if (buckets.length > 1) {
+        buckets.sort((a, b) => a.stepH - b.stepH);
+        const nextStoryIdx = this.getLevelStoryIndex(top.id) + 1;
+        const createdLevels = [];
+        const wsToNewLv = new Map();
+        const actWsId = this.activeWorkshopId;
+        let preferredLv = null;
+
+        for (const bk of buckets) {
+          const nextElev = Math.round(Number(top.elevation || 0) + bk.stepH);
+          let targetLv = (this.factory.levels || []).find(
+            l => l && l.id !== top.id &&
+              Math.abs(Number(l.elevation || 0) - nextElev) <= 150 &&
+              this.getLevelStoryIndex(l.id) === nextStoryIdx &&
+              (!l.parentLevelId || l.parentLevelId === top.id)
+          );
+          if (!targetLv) {
+            const firstWsName = bk.workshops.length === 1
+              ? (bk.workshops[0].customName || `X${bk.workshops[0].indexOnLevel}`)
+              : '';
+            const lvName = opts.name
+              ? String(opts.name).trim()
+              : (firstWsName ? `Tầng ${nextStoryIdx} · ${firstWsName}` : `Tầng ${nextStoryIdx}`);
+            targetLv = {
+              id: uid('lv'),
+              name: lvName,
+              elevation: nextElev,
+              height: bk.stepH,
+              storyIndex: nextStoryIdx,
+              parentLevelId: top.id,
+              ...(bk.workshops.length === 1 ? { parentWorkshopId: bk.workshops[0].id } : {}),
+              visible: true
+            };
+            this.factory.levels.push(targetLv);
+          } else {
+            targetLv.visible = true;
+          }
+          createdLevels.push(targetLv);
+
+          for (const ws of bk.workshops) {
+            wsToNewLv.set(ws.id, { lv: targetLv, stepH: bk.stepH });
+            if (ws.id === actWsId) preferredLv = targetLv;
+            const sharedUpperWsId = ws.slabs.length > 1 ? uid('ws') : null;
+            for (const s of ws.slabs) {
+              if (s.roofEnabled) delete s.roofEnabled;
+              this.factory.slabs.push(cloneSlabToLevel(s, targetLv, sharedUpperWsId));
+            }
+          }
+        }
+
+        this.factory.levels.sort((a, b) => a.elevation - b.elevation);
+
+        if (opts.inheritColumns !== false) {
+          const srcCols = (this.factory.parts || []).filter(p =>
+            (p.levelId || 'lv-1') === top.id && (p.lineId === 'line-struct' || p.shape === 'column')
+          );
+          for (const col of srcCols) {
+            const colWsId = this.resolveWorkshopIdForPoint(top.id, col.x, col.y);
+            const dest = wsToNewLv.get(colWsId) || { lv: createdLevels[0], stepH: createdLevels[0].height };
+            this.factory.parts.push({
+              ...col,
+              id: uid('part'),
+              levelId: dest.lv.id,
+              h: Math.min(dest.stepH, Number(col.h || 3800))
+            });
+          }
+        }
+
+        let linkedElev = false;
+        for (const p of (this.factory.parts || [])) {
+          if (!isElevatorPart(p)) continue;
+          const pLv = p.levelId || 'lv-1';
+          const hasValidTarget = p.targetLevelId && p.targetLevelId !== pLv && (this.factory.levels || []).some(l => l.id === p.targetLevelId);
+          if (!hasValidTarget && pLv === top.id) {
+            const pWsId = this.resolveWorkshopIdForPoint(top.id, p.x, p.y);
+            const dest = wsToNewLv.get(pWsId) || { lv: createdLevels[0] };
+            p.targetLevelId = dest.lv.id;
+            p.cutsUpperSlab = true;
+            linkedElev = true;
+          }
+        }
+        if (linkedElev) this.syncVehicleRoutingFromScene(false);
+
+        const primaryLv = preferredLv || createdLevels[createdLevels.length - 1];
+        if (opts.activateNow !== false && !this.floorPickerOpen && primaryLv) {
+          this.activeLevelId = primaryLv.id;
+        }
+        this._wsCacheSig = '';
+        this.emit('geometry');
+        return primaryLv;
+      }
+    }
+
     const autoWallStepMm = this.computeLevelWallTopStepMm(top.id);
     const stepH = Math.max(2400, Math.round(Number(opts.heightFromPrevMm || autoWallStepMm)));
     if (!opts.heightFromPrevMm && top && this.factory.levels?.includes(top)) {
       top.height = stepH;
     }
-    const nextNum = sorted.length + 1;
+    const nextStoryIdx = this.getLevelStoryIndex(top.id) + 1;
     const nextElev = Number(top.elevation || 0) + stepH;
     const lv = {
       id: uid('lv'),
-      name: opts.name ? String(opts.name).trim() : `Tầng ${nextNum}`,
+      name: opts.name ? String(opts.name).trim() : `Tầng ${nextStoryIdx}`,
       elevation: nextElev,
       height: stepH,
+      storyIndex: nextStoryIdx,
+      parentLevelId: top.id,
       visible: true
     };
     this.factory.levels.push(lv);
@@ -1222,28 +1581,13 @@ export class FactoryStore {
     if (srcSlabs.length) {
       const wsRemap = new Map();
       for (const s of srcSlabs) {
+        if (s.roofEnabled) delete s.roofEnabled;
         let nextWsId = undefined;
         if (s.workshopId) {
           if (!wsRemap.has(s.workshopId)) wsRemap.set(s.workshopId, uid('ws'));
           nextWsId = wsRemap.get(s.workshopId);
         }
-        const clonedSlab = {
-          ...s,
-          id: uid('slab'),
-          levelId: lv.id,
-          name: `${lv.name} · ${s.name || 'Sàn'}`,
-          ...(Array.isArray(s.polys) && s.polys.length > 0
-            ? {
-                polys: s.polys.map(pl => ({
-                  outer: (pl.outer || []).map(pt => [pt[0], pt[1]]),
-                  holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0], pt[1]]))
-                }))
-              }
-            : {})
-        };
-        if (nextWsId) clonedSlab.workshopId = nextWsId;
-        else delete clonedSlab.workshopId;
-        this.factory.slabs.push(clonedSlab);
+        this.factory.slabs.push(cloneSlabToLevel(s, lv, nextWsId));
       }
     } else {
       const lowerWalls = (this.factory.paths || []).filter(p => p && p.kind === 'wall' && (p.levelId || 'lv-1') === top.id);
@@ -1308,6 +1652,7 @@ export class FactoryStore {
       }
     }
     if (linkedElev) this.syncVehicleRoutingFromScene(false);
+    this._wsCacheSig = '';
     this.emit('geometry');
     return lv;
   }
@@ -1316,6 +1661,19 @@ export class FactoryStore {
     if (!elevPart) return null;
     const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
     if (!sorted.length) return null;
+    const ex = Number(elevPart.x) || 0;
+    const ey = Number(elevPart.y) || 0;
+    const levelCoversElev = (lvId) => {
+      const groundSlabs = (this.factory.slabs || []).filter(
+        s => s && (s.levelId || 'lv-1') === lvId && (Number(s.z) || 0) <= 350
+      );
+      if (!groundSlabs.length) return true; // Tầng trống chưa vẽ sàn vẫn cho phép dừng
+      return groundSlabs.some(s =>
+        pointInSlab2D(ex, ey, s) ||
+        (ex >= s.x - 600 && ex <= s.x + s.w + 600 && ey >= s.y - 600 && ey <= s.y + s.d + 600)
+      );
+    };
+
     const fromLvId = elevPart.levelId || sorted[0].id || 'lv-1';
     const fromIdx = Math.max(0, sorted.findIndex(l => l.id === fromLvId));
     const fromLevel = sorted[fromIdx] || sorted[0];
@@ -1323,7 +1681,10 @@ export class FactoryStore {
       ? sorted.find(l => l.id === elevPart.targetLevelId && l.id !== fromLevel.id) || null
       : null;
     if (!toLevel && sorted.length > 1) {
-      toLevel = sorted[fromIdx + 1] || sorted[fromIdx - 1] || null;
+      // Ưu tiên tầng gần nhất phía trên có mặt sàn bao phủ tọa độ thang máy (hoặc tầng trống chưa có sàn); tuyệt đối không nối sang tầng lệch cốt của xưởng khác!
+      const higherCovering = sorted.slice(fromIdx + 1).find(l => levelCoversElev(l.id));
+      const lowerCovering = [...sorted.slice(0, fromIdx)].reverse().find(l => levelCoversElev(l.id));
+      toLevel = higherCovering || lowerCovering || null;
     }
     const toIdx = toLevel ? sorted.findIndex(l => l.id === toLevel.id) : -1;
     const lowerLevel = (!toLevel || (fromLevel.elevation || 0) <= (toLevel.elevation || 0)) ? fromLevel : toLevel;
@@ -1331,7 +1692,7 @@ export class FactoryStore {
     const lowIdx = toIdx >= 0 ? Math.min(fromIdx, toIdx) : fromIdx;
     const highIdx = toIdx >= 0 ? Math.max(fromIdx, toIdx) : fromIdx;
     const servedLevels = (toIdx >= 0 && toIdx !== fromIdx)
-      ? sorted.slice(lowIdx, highIdx + 1)
+      ? sorted.slice(lowIdx, highIdx + 1).filter((lv, k, arr) => k === 0 || k === arr.length - 1 || levelCoversElev(lv.id))
       : [fromLevel];
     const portalLevels = servedLevels.filter(l => l.id !== fromLevel.id);
     return {
@@ -1341,10 +1702,10 @@ export class FactoryStore {
       upperLevel,
       servedLevels,
       portalLevels,
-      fromIndex: fromIdx + 1,
-      toIndex: toIdx >= 0 ? toIdx + 1 : null,
-      lowerIndex: lowIdx + 1,
-      upperIndex: highIdx + 1
+      fromIndex: this.getLevelStoryIndex(fromLevel.id),
+      toIndex: toLevel ? this.getLevelStoryIndex(toLevel.id) : null,
+      lowerIndex: this.getLevelStoryIndex(lowerLevel.id),
+      upperIndex: upperLevel ? this.getLevelStoryIndex(upperLevel.id) : this.getLevelStoryIndex(lowerLevel.id)
     };
   }
 
@@ -1352,6 +1713,7 @@ export class FactoryStore {
     const lv = this.factory.levels.find(l => l.id === levelId);
     if (!lv) return null;
     this.snapshot();
+    const oldHeight = Math.max(2400, Number(lv.height || 4500));
     if (patch.name !== undefined) {
       const clean = String(patch.name).trim();
       if (clean) lv.name = clean;
@@ -1363,14 +1725,13 @@ export class FactoryStore {
     if (patch.elevation !== undefined && Number.isFinite(Number(patch.elevation))) {
       lv.elevation = Math.max(0, Math.round(Number(patch.elevation)));
     } else if (patch.storyStepChanged) {
-      // Tự động dồn cao độ các tầng phía trên khi chỉnh chiều cao thông thủy tầng dưới
-      const sorted = [...this.factory.levels].sort((a, b) => a.elevation - b.elevation);
-      for (let i = 1; i < sorted.length; i++) {
-        const prev = sorted[i - 1];
-        sorted[i].elevation = Number(prev.elevation || 0) + Math.max(2400, Number(prev.height || 4500));
+      const delta = Math.max(2400, Number(lv.height || 4500)) - oldHeight;
+      if (delta !== 0) {
+        this._cascadeSplitLevelElevation(lv.id, delta);
       }
     }
     this.factory.levels.sort((a, b) => a.elevation - b.elevation);
+    this._wsCacheSig = '';
     this.emit('geometry');
     return lv;
   }
@@ -2195,14 +2556,14 @@ export class FactoryStore {
     const lvs = this.factory?.levels || [];
     for (let i = 0; i < lvs.length; i++) {
       const l = lvs[i];
-      if (l) sig += `${l.id}:${l.elevation || 0};`;
+      if (l) sig += `${l.id}:${l.elevation || 0}:${l.storyIndex || ''}:${l.parentLevelId || ''};`;
     }
     sig += '|';
     const sls = this.factory?.slabs || [];
     for (let i = 0; i < sls.length; i++) {
       const s = sls[i];
       if (s) {
-        sig += `${s.id}:${s.levelId || 'lv-1'}:${s.workshopId || ''}:${s.workshopName || ''}:${s.floorLabel || ''}:${s.x}:${s.y}:${s.w}:${s.d}:${s.z || 0}:${s.polys?.length || 0}:${s.wsVisible !== false ? 1 : 0}:${s.wsGhost === true ? 1 : 0};`;
+        sig += `${s.id}:${s.levelId || 'lv-1'}:${s.workshopId || ''}:${s.workshopName || ''}:${s.floorLabel || ''}:${s.x}:${s.y}:${s.w}:${s.d}:${s.z || 0}:${s.polys?.length || 0}:${s.wsVisible !== false ? 1 : 0}:${s.wsGhost === true ? 1 : 0}:${s.roofEnabled === true ? 1 : 0}:${s.roofStyle || ''}:${s.roofColor || ''};`;
       }
     }
     return sig;
@@ -2234,7 +2595,7 @@ export class FactoryStore {
 
     for (let li = 0; li < levelsAsc.length; li++) {
       const lv = levelsAsc[li];
-      const lvIdx = li + 1;
+      const storyIdx = this.getLevelStoryIndex(lv.id);
       const slabsOnLvRaw = slabsByLv.get(lv.id) || [];
       const hasGroundSlab = slabsOnLvRaw.some(s => (Number(s?.z) || 0) <= 350);
       const slabsOnLv = hasGroundSlab
@@ -2269,10 +2630,15 @@ export class FactoryStore {
           groupSlabs.find(gs => gs.floorLabel)?.floorLabel ||
           ''
         ).trim();
+        const roofEnabled = groupSlabs.some(gs => gs.roofEnabled === true);
+        const roofStyle = groupSlabs.find(gs => gs.roofStyle === 'metal' || gs.roofStyle === 'flat')?.roofStyle || 'flat';
+        const roofColor = String(groupSlabs.find(gs => gs.roofColor)?.roofColor || '').trim();
         const wsObj = {
           id: wsId,
           levelId: lv.id,
-          levelIndex: lvIdx,
+          levelIndex: storyIdx,
+          storyIndex: storyIdx,
+          levelElevMm: Number(lv.elevation || 0),
           indexOnLevel: k,
           globalIndex: allWorkshops.length + 1,
           customName,
@@ -2288,7 +2654,10 @@ export class FactoryStore {
           cx: Math.round((minX + maxX) * 0.5),
           cy: Math.round((minY + maxY) * 0.5),
           visible: groupSlabs.some(gs => gs.wsVisible !== false),
-          ghost: groupSlabs.every(gs => gs.wsGhost === true)
+          ghost: groupSlabs.every(gs => gs.wsGhost === true),
+          roofEnabled,
+          roofStyle,
+          roofColor
         };
         allWorkshops.push(wsObj);
         lvWorkshops.push(wsObj);
@@ -2348,7 +2717,10 @@ export class FactoryStore {
   }
 
   /**
-   * Nhân bản riêng mặt bằng của 1 xưởng lẻ lên tầng kế trên (đè khít lên đỉnh tường tầng đó, tự tạo tầng trên nếu chưa có)
+   * Nhân bản riêng mặt bằng của 1 xưởng lẻ lên tầng kế trên:
+   * - Lấy đúng chiều cao đỉnh tường thuộc xưởng đó (không bị kéo theo xưởng cao nhất cạnh bên).
+   * - Nếu đã có tầng cùng cao độ (±150mm) -> tái sử dụng; nếu khác cao độ -> tự tạo tầng lệch cốt (split-level) gắn parentLevelId & storyIndex.
+   * - Hỗ trợ xây nhiều tầng liên tiếp thấp hơn tòa chính (VD: khu phụ 0m -> +3.5m -> +7.0m nằm cạnh xưởng chính cao 9m).
    */
   addUpperWorkshopFromWorkshop(workshopId) {
     const ws = this.getWorkshopById(workshopId);
@@ -2356,25 +2728,42 @@ export class FactoryStore {
 
     this.snapshot();
     const sorted = [...(this.factory.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-    const curIdx = sorted.findIndex(l => l.id === ws.levelId);
-    const curLv = curIdx >= 0 ? sorted[curIdx] : (sorted[0] || { id: 'lv-1', elevation: 0, height: 3600 });
+    const curLv = sorted.find(l => l.id === ws.levelId) || sorted[0] || { id: 'lv-1', elevation: 0, height: 3600 };
+    const wsOnCurLv = this.getWorkshops(curLv.id);
+    const stepH = this.computeWorkshopWallTopStepMm(ws.id, curLv.id);
+    const targetElev = Math.round(Number(curLv.elevation || 0) + stepH);
+    const nextStoryIdx = this.getLevelStoryIndex(curLv.id) + 1;
 
-    let upperLv = curIdx >= 0 && curIdx + 1 < sorted.length ? sorted[curIdx + 1] : null;
+    // Chỉ tái sử dụng tầng sẵn có khi khớp CẢ cao độ (±150mm), bậc tầng (storyIndex) và tầng đỡ (parentLevelId) — tránh ghép nhầm T2 nhà chính 7m vào T3 khu phụ 7m!
+    let upperLv = sorted.find(l =>
+      l &&
+      l.id !== curLv.id &&
+      Math.abs(Number(l.elevation || 0) - targetElev) <= 150 &&
+      this.getLevelStoryIndex(l.id) === nextStoryIdx &&
+      (!l.parentLevelId || l.parentLevelId === curLv.id)
+    ) || null;
     if (!upperLv) {
-      const stepH = this.computeLevelWallTopStepMm(curLv.id);
-      if (this.factory.levels?.includes(curLv)) curLv.height = stepH;
-      const nextNum = sorted.length + 1;
+      if (wsOnCurLv.length <= 1 && this.factory.levels?.includes(curLv)) {
+        curLv.height = stepH;
+      }
+      const wsTagName = ws.customName ? `Tầng ${nextStoryIdx} · ${ws.customName}` : `Tầng ${nextStoryIdx}`;
       upperLv = {
         id: uid('lv'),
-        name: `Tầng ${nextNum}`,
-        elevation: Number(curLv.elevation || 0) + stepH,
+        name: wsOnCurLv.length > 1 ? wsTagName : `Tầng ${nextStoryIdx}`,
+        elevation: targetElev,
         height: stepH,
+        storyIndex: nextStoryIdx,
+        parentLevelId: curLv.id,
+        parentWorkshopId: ws.id,
         visible: true
       };
       this.factory.levels.push(upperLv);
       this.factory.levels.sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
     } else {
       upperLv.visible = true;
+      if (upperLv.parentWorkshopId && upperLv.parentWorkshopId !== ws.id) {
+        delete upperLv.parentWorkshopId;
+      }
     }
 
     // Nếu vùng tọa độ trên tầng kế trên đã có xưởng trùng khít tâm -> chọn luôn xưởng đó thay vì đè trùng 2 tấm sàn
@@ -2392,12 +2781,14 @@ export class FactoryStore {
       }
       this.emit('geometry');
       this.emit('visibility');
-      return { level: upperLv, workshopId: existingUpperWs.id, created: false };
+      return { level: upperLv, workshopId: existingUpperWs.id, created: false, elevationMm: upperLv.elevation };
     }
 
     const sharedUpperWsId = ws.slabs.length > 1 ? uid('ws') : null;
     let firstSlabId = null;
     for (const s of ws.slabs) {
+      // Tắt mái đóng nhanh trên tầng dưới vì mặt sàn tầng mới đã thay thế nắp mái khít đỉnh tường (tránh chồng mặt Z-fighting)
+      if (s.roofEnabled) delete s.roofEnabled;
       const newSlabId = uid('slab');
       if (!firstSlabId) firstSlabId = newSlabId;
       const cloned = {
@@ -2406,21 +2797,111 @@ export class FactoryStore {
         levelId: upperLv.id,
         wsVisible: true,
         wsGhost: false,
-        name: `${upperLv.name} · ${ws.customName || s.name || 'Xưởng'}`
+        name: `${upperLv.name} · ${ws.customName || s.name || 'Xưởng'}`,
+        ...(Array.isArray(s.polys) && s.polys.length > 0
+          ? {
+              polys: s.polys.map(pl => ({
+                outer: (pl.outer || []).map(pt => [pt[0], pt[1]]),
+                holes: (pl.holes || []).map(hr => hr.map(pt => [pt[0], pt[1]]))
+              }))
+            }
+          : {})
       };
+      delete cloned.z;
+      delete cloned.roofEnabled;
+      delete cloned.roofStyle;
+      delete cloned.roofColor;
       if (sharedUpperWsId) cloned.workshopId = sharedUpperWsId;
       else delete cloned.workshopId;
-      delete cloned.workshopName;
+      if (ws.customName) cloned.workshopName = ws.customName;
+      else delete cloned.workshopName;
       this.factory.slabs.push(cloned);
     }
+
+    // Tự động nối thang máy nằm trong phạm vi xưởng này (nếu chưa có tầng đích) lên tầng vừa tạo
+    let linkedElev = false;
+    for (const p of (this.factory.parts || [])) {
+      if (!isElevatorPart(p) || (p.levelId || 'lv-1') !== curLv.id) continue;
+      const hasValidTarget = p.targetLevelId && p.targetLevelId !== curLv.id && (this.factory.levels || []).some(l => l.id === p.targetLevelId);
+      if (hasValidTarget) continue;
+      const inWs = ws.rects.some(r => p.x >= r.x - 400 && p.x <= r.x + r.w + 400 && p.y >= r.y - 400 && p.y <= r.y + r.d + 400);
+      if (inWs) {
+        p.targetLevelId = upperLv.id;
+        p.cutsUpperSlab = true;
+        linkedElev = true;
+      }
+    }
+    if (linkedElev) this.syncVehicleRoutingFromScene(false);
 
     const newWsId = sharedUpperWsId || firstSlabId;
     this.activeLevelId = upperLv.id;
     this.activeWorkshopId = newWsId;
     this.selectedSlabId = firstSlabId;
+    this._wsCacheSig = '';
     this.emit('geometry');
     this.emit('visibility');
-    return { level: upperLv, workshopId: newWsId, created: true };
+    return { level: upperLv, workshopId: newWsId, created: true, elevationMm: upperLv.elevation };
+  }
+
+  /**
+   * Đóng / Mở mái nhanh cho 1 xưởng tại đúng cao độ đỉnh tường của xưởng đó (không sinh thêm tầng mới trong danh sách tầng)
+   */
+  toggleWorkshopRoof(workshopId, forceState = null) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws || !ws.slabs?.length) return null;
+    const nextEnabled = forceState !== null ? Boolean(forceState) : !ws.roofEnabled;
+    if (nextEnabled && this.hasWorkshopUpperCoverage(ws.id)) {
+      return {
+        workshopId: ws.id,
+        roofEnabled: false,
+        roofStyle: ws.roofStyle || 'flat',
+        roofTopMm: this.getLevelRealElevationMm(ws.levelId) + this.computeWorkshopWallTopStepMm(ws.id, ws.levelId),
+        blockedByUpperFloor: true
+      };
+    }
+    this.snapshot();
+    for (const s of ws.slabs) {
+      if (nextEnabled) {
+        s.roofEnabled = true;
+        if (s.roofStyle !== 'metal' && s.roofStyle !== 'flat') s.roofStyle = 'flat';
+      } else {
+        delete s.roofEnabled;
+      }
+    }
+    this._wsCacheSig = '';
+    this.emit('geometry');
+    const wallTopMm = this.computeWorkshopWallTopStepMm(ws.id, ws.levelId);
+    return {
+      workshopId: ws.id,
+      roofEnabled: nextEnabled,
+      roofStyle: ws.roofStyle || 'flat',
+      roofTopMm: this.getLevelRealElevationMm(ws.levelId) + wallTopMm
+    };
+  }
+
+  /**
+   * Đổi kiểu mái xưởng ('flat' | 'metal') và màu mái tùy chọn
+   */
+  setWorkshopRoofStyle(workshopId, style = 'flat', color = null) {
+    const ws = this.getWorkshopById(workshopId);
+    if (!ws || !ws.slabs?.length) return null;
+    if (this.hasWorkshopUpperCoverage(ws.id)) {
+      return { workshopId: ws.id, roofEnabled: false, roofStyle: ws.roofStyle || 'flat', blockedByUpperFloor: true };
+    }
+    const cleanStyle = style === 'metal' ? 'metal' : 'flat';
+    this.snapshot();
+    for (const s of ws.slabs) {
+      s.roofEnabled = true;
+      s.roofStyle = cleanStyle;
+      if (typeof color === 'string') {
+        const trimmed = color.trim();
+        if (trimmed) s.roofColor = trimmed;
+        else delete s.roofColor;
+      }
+    }
+    this._wsCacheSig = '';
+    this.emit('geometry');
+    return { workshopId: ws.id, roofEnabled: true, roofStyle: cleanStyle };
   }
 
   getActiveWorkshop() {

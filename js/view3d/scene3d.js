@@ -17,6 +17,8 @@ import {
   analyzeChutePath,
   getStairGeometryMetrics,
   getBarrierWallSegmentsWorldM,
+  getSlabPolys,
+  pointInSlab2D,
   isDoorPassThroughPart,
   isStaticParkedVehiclePart,
   subtractDoorOpeningsFromWallSegments,
@@ -2484,70 +2486,363 @@ export class FactoryScene3D {
     const lv = this.store.getActiveLevel?.() || fac.levels?.[0];
     const lvId = lv?.id || 'lv-1';
     const baseY = this.store.getLevelElevationMm(lvId) * MM_TO_M;
-    const ceilH = Math.max(3.6, ((lv?.height || 3800) * MM_TO_M));
-    const ceilY = baseY + ceilH;
-    this._cleanroomCeilingY = ceilY;
+    const defaultCeilH = Math.max(2.4, ((lv?.height || 3800) * MM_TO_M));
 
-    // Tính vùng sàn thực tế của tầng đang xem để lắp trần phòng sạch khớp gọn
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const sl of fac.slabs || []) {
-      if ((sl.levelId || 'lv-1') !== lvId) continue;
-      minX = Math.min(minX, sl.x * MM_TO_M);
-      maxX = Math.max(maxX, (sl.x + sl.w) * MM_TO_M);
-      minZ = Math.min(minZ, sl.y * MM_TO_M);
-      maxZ = Math.max(maxZ, (sl.y + sl.d) * MM_TO_M);
+    // Dựng trần phòng sạch theo đúng chiều cao đỉnh tường của từng xưởng đang hiện trên tầng hiện hành
+    const regions = [];
+    const wsOnLv = this.store.getWorkshops ? this.store.getWorkshops(lvId) : [];
+    const actWsId = this.store.spatialScopeMode === 'workshop' ? this.store.activeWorkshopId : null;
+    let activeWsCeilY = null;
+    if (wsOnLv.length > 0) {
+      for (const ws of wsOnLv) {
+        if (!ws) continue;
+        const wsMode = (this.store.spatialScopeMode === 'workshop' && this.store.getWorkshopDisplayMode)
+          ? this.store.getWorkshopDisplayMode(ws.id)
+          : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+        if (wsMode === 'hidden' || wsMode === 'ghost') continue;
+        const wsWallMm = this.store.computeWorkshopWallTopStepMm
+          ? this.store.computeWorkshopWallTopStepMm(ws.id, lvId)
+          : (lv?.height || 3800);
+        const hasCapAbove = Boolean(ws.roofEnabled) || Boolean(this.store.hasWorkshopUpperCoverage?.(ws.id));
+        const wsH = Math.max(2.4, wsWallMm * MM_TO_M) - (hasCapAbove ? 0.03 : 0);
+        const wsCeilY = baseY + wsH;
+        if (actWsId && ws.id === actWsId) activeWsCeilY = wsCeilY;
+        regions.push({
+          minX: ws.minX * MM_TO_M,
+          maxX: ws.maxX * MM_TO_M,
+          minZ: ws.minY * MM_TO_M,
+          maxZ: ws.maxY * MM_TO_M,
+          ceilY: wsCeilY
+        });
+      }
+    } else {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const sl of fac.slabs || []) {
+        if ((sl.levelId || 'lv-1') !== lvId) continue;
+        minX = Math.min(minX, sl.x * MM_TO_M);
+        maxX = Math.max(maxX, (sl.x + sl.w) * MM_TO_M);
+        minZ = Math.min(minZ, sl.y * MM_TO_M);
+        maxZ = Math.max(maxZ, (sl.y + sl.d) * MM_TO_M);
+      }
+      if (Number.isFinite(minX)) {
+        regions.push({ minX, maxX, minZ, maxZ, ceilY: baseY + defaultCeilH });
+      }
     }
-    if (!Number.isFinite(minX)) return;
-    const spanX = Math.min(84, Math.max(6, maxX - minX));
-    const spanZ = Math.min(64, Math.max(6, maxZ - minZ));
-    const cx = (minX + maxX) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
+    if (!regions.length) return;
 
-    // Mặt trần tấm thạch cao/nhôm phòng sạch (chỉ hiện khi nhìn từ dưới lên: FrontSide hướng -Y!)
-    const ceilGeo = new THREE.PlaneGeometry(spanX, spanZ);
-    ceilGeo.rotateX(Math.PI / 2); // Pháp tuyến hướng xuống -Y -> nhìn từ trên xuống TỰ ĐỘNG TRONG SUỐT 100%!
+    let maxCeilY = -Infinity;
     const ceilMat = new THREE.MeshStandardMaterial({
       color: 0xf1f5f9,
       roughness: 0.72,
       metalness: 0.06,
       side: THREE.FrontSide
     });
-    const ceilMesh = new THREE.Mesh(ceilGeo, ceilMat);
-    ceilMesh.position.set(cx, ceilY, cz);
-    this.ceilingGroup.add(ceilMesh);
-
-    // Các dải đèn tuýp LED trần phòng sạch song song (tối đa 10 dãy nhẹ nhàng)
-    const rowStep = Math.max(3.6, spanZ / Math.min(8, Math.max(2, Math.round(spanZ / 4.2))));
     const ledMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
     const housingMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.65 });
-    const nRows = Math.min(9, Math.max(2, Math.floor(spanZ / rowStep)));
 
-    for (let r = 0; r < nRows; r++) {
-      const rz = minZ + ((r + 0.5) / nRows) * spanZ;
-      const barLen = Math.max(2, spanX - 1.4);
-      const housing = new THREE.Mesh(this.unitBox, housingMat);
-      housing.scale.set(barLen, 0.045, 0.16);
-      housing.position.set(cx, ceilY - 0.025, rz);
-      this.ceilingGroup.add(housing);
+    for (const reg of regions) {
+      const spanX = Math.min(84, Math.max(3, reg.maxX - reg.minX));
+      const spanZ = Math.min(64, Math.max(3, reg.maxZ - reg.minZ));
+      const cx = (reg.minX + reg.maxX) * 0.5;
+      const cz = (reg.minZ + reg.maxZ) * 0.5;
+      const ceilY = reg.ceilY;
+      if (ceilY > maxCeilY) maxCeilY = ceilY;
 
-      const strip = new THREE.Mesh(this.unitBox, ledMat);
-      strip.scale.set(barLen - 0.08, 0.014, 0.11);
-      strip.position.set(cx, ceilY - 0.052, rz);
-      this.ceilingGroup.add(strip);
+      // Mặt trần tấm thạch cao/nhôm phòng sạch (chỉ hiện khi nhìn từ dưới lên: FrontSide hướng -Y!)
+      const ceilGeo = new THREE.PlaneGeometry(spanX, spanZ);
+      ceilGeo.rotateX(Math.PI / 2);
+      const ceilMesh = new THREE.Mesh(ceilGeo, ceilMat);
+      ceilMesh.position.set(cx, ceilY, cz);
+      this.ceilingGroup.add(ceilMesh);
+
+      const rowStep = Math.max(3.6, spanZ / Math.min(8, Math.max(2, Math.round(spanZ / 4.2))));
+      const nRows = Math.min(9, Math.max(1, Math.floor(spanZ / rowStep)));
+      for (let r = 0; r < nRows; r++) {
+        const rz = reg.minZ + ((r + 0.5) / nRows) * spanZ;
+        const barLen = Math.max(1.6, spanX - 1.4);
+        const housing = new THREE.Mesh(this.unitBox, housingMat);
+        housing.scale.set(barLen, 0.045, 0.16);
+        housing.position.set(cx, ceilY - 0.025, rz);
+        this.ceilingGroup.add(housing);
+
+        const strip = new THREE.Mesh(this.unitBox, ledMat);
+        strip.scale.set(Math.max(1.2, barLen - 0.08), 0.014, 0.11);
+        strip.position.set(cx, ceilY - 0.052, rz);
+        this.ceilingGroup.add(strip);
+      }
+
+      const nCross = Math.min(12, Math.max(2, Math.floor(spanX / 5.5)));
+      for (let k = 1; k < nCross; k++) {
+        const rx = reg.minX + (k / nCross) * spanX;
+        const beam = new THREE.Mesh(this.unitBox, housingMat);
+        beam.scale.set(0.08, 0.06, spanZ);
+        beam.position.set(rx, ceilY - 0.03, cz);
+        this.ceilingGroup.add(beam);
+      }
     }
 
-    // Xà gồ nhôm chạy ngang chia ô trần phòng sạch
-    const nCross = Math.min(12, Math.max(2, Math.floor(spanX / 5.5)));
-    for (let k = 1; k < nCross; k++) {
-      const rx = minX + (k / nCross) * spanX;
-      const beam = new THREE.Mesh(this.unitBox, housingMat);
-      beam.scale.set(0.08, 0.06, spanZ);
-      beam.position.set(rx, ceilY - 0.03, cz);
-      this.ceilingGroup.add(beam);
-    }
-
+    this._cleanroomCeilingY = activeWsCeilY !== null
+      ? activeWsCeilY
+      : (Number.isFinite(maxCeilY) ? maxCeilY : (baseY + defaultCeilH));
     mergeConveyorStaticMeshes(THREE, this.ceilingGroup);
     this._syncCleanroomCeilingVisibility();
+  }
+
+  /**
+   * Tìm tầng phía trên gần nhất thực sự có mặt sàn phủ đè lên đoạn tường này (tránh cắt tường xưởng cao 9m
+   * theo tầng lệch cốt 3.5m của xưởng thấp kề bên hoặc cắt tường chung 9m đi xuyên qua cao độ tầng phụ 3.5m).
+   */
+  _findCoveringUpperLevelForWall(fac, wallPath, curLvObj, levelsSorted) {
+    if (!fac || !wallPath || !curLvObj || !Array.isArray(levelsSorted) || levelsSorted.length < 2) return null;
+    const curElevMm = Number(curLvObj.elevation || 0);
+    const rawWallHMm = Number(wallPath.height || 3600);
+    const pts = wallPath.points || [];
+    if (!pts.length) return null;
+
+    // Xây danh sách điểm mẫu đại diện cho đường tường (các đỉnh & trung điểm từng đoạn)
+    const probes = [];
+    for (let i = 0; i < pts.length; i++) {
+      probes.push({ x: pts[i].x, y: pts[i].y });
+      if (i < pts.length - 1) {
+        probes.push({ x: (pts[i].x + pts[i + 1].x) * 0.5, y: (pts[i].y + pts[i + 1].y) * 0.5 });
+      }
+    }
+
+    const wsOnCur = this.store?.getWorkshops ? this.store.getWorkshops(curLvObj.id) : [];
+    const allSlabs = fac.slabs || [];
+    const marginMm = 260;
+
+    for (const candLv of levelsSorted) {
+      if (!candLv || candLv.id === curLvObj.id) continue;
+      const candElevMm = Number(candLv.elevation || 0);
+      if (candElevMm <= curElevMm + 300) continue;
+      const storySpanMm = Math.max(1200, candElevMm - curElevMm);
+      // Nếu tường được vẽ cao hơn hẳn cao độ tầng phụ này (VD: tường chung 9m đứng cạnh tầng phụ 3.5m) -> không cắt theo tầng phụ!
+      if (rawWallHMm > storySpanMm + 450) continue;
+
+      const candSlabs = allSlabs.filter(s => s && (s.levelId || 'lv-1') === candLv.id && (Number(s.z) || 0) <= 350);
+      if (!candSlabs.length) {
+        if (wsOnCur.length <= 1) return candLv;
+        continue;
+      }
+      const covered = probes.some(pr => candSlabs.some(s =>
+        pointInSlab2D(pr.x, pr.y, s) ||
+        (pr.x >= s.x - marginMm && pr.x <= s.x + s.w + marginMm && pr.y >= s.y - marginMm && pr.y <= s.y + s.d + marginMm)
+      ));
+      if (covered) return candLv;
+    }
+    return null;
+  }
+
+  _getMetalRoofTexture(THREE, worldUvScale = false) {
+    const cacheField = worldUvScale ? '_metalRoofPolyTex' : '_metalRoofTex';
+    if (this[cacheField]) return this[cacheField];
+    if (typeof document === 'undefined') return null;
+    const cvs = document.createElement('canvas');
+    cvs.width = 256;
+    cvs.height = 256;
+    const ctx = cvs.getContext('2d');
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(0, 0, 256, 256);
+    const ribStep = 16;
+    for (let x = 0; x < 256; x += ribStep) {
+      const grad = ctx.createLinearGradient(x, 0, x + ribStep, 0);
+      grad.addColorStop(0.0, '#475569');
+      grad.addColorStop(0.18, '#94a3b8');
+      grad.addColorStop(0.45, '#64748b');
+      grad.addColorStop(0.82, '#526377');
+      grad.addColorStop(1.0, '#334155');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, 0, ribStep, 256);
+    }
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+    ctx.lineWidth = 2;
+    for (let y = 64; y < 256; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(cvs);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.repeat.set(worldUvScale ? 0.28 : 3, worldUvScale ? 0.28 : 3);
+    tex.userData = { ...(tex.userData || {}), _sharedCached: true };
+    this[cacheField] = tex;
+    return tex;
+  }
+
+  /**
+   * Dựng nắp mái nhanh cho 1 xưởng ở đúng cao độ đỉnh tường của riêng xưởng đó (hỗ trợ cả sàn chữ nhật lẫn đa giác chữ L/T/khoét lỗ).
+   */
+  _buildWorkshopRoofCap3D(THREE, ws, roofTopMm) {
+    if (!THREE || !ws || !ws.slabs?.length) return null;
+    const pool = _getArchPool(THREE);
+    const style = ws.roofStyle === 'metal' ? 'metal' : 'flat';
+    const customHex = ws.roofColor && /^#[0-9a-f]{3,8}$/i.test(ws.roofColor) ? ws.roofColor : '';
+
+    const flatTopMat = _getArchMat(THREE, pool, `ws_roof_flat_top_${customHex || 'def'}`, {
+      color: customHex || 0xd6dde6,
+      roughness: 0.84,
+      metalness: 0.05
+    });
+    const parapetMat = _getArchMat(THREE, pool, 'ws_roof_parapet_trim', {
+      color: 0x94a3b8,
+      roughness: 0.62,
+      metalness: 0.16
+    });
+    const fasciaMat = _getArchMat(THREE, pool, 'ws_roof_metal_fascia', {
+      color: 0x334155,
+      roughness: 0.45,
+      metalness: 0.58
+    });
+    let metalTopMat = null;
+    let metalPolyMat = null;
+    if (style === 'metal') {
+      const mKey = `ws_roof_metal_top_${customHex || 'def'}`;
+      if (!pool.mats.has(mKey)) {
+        const tex = this._getMetalRoofTexture(THREE, false);
+        const m = new THREE.MeshStandardMaterial({
+          color: customHex || 0xcbd5e1,
+          map: tex || null,
+          roughness: 0.42,
+          metalness: 0.52
+        });
+        m.userData = { _sharedCached: true };
+        pool.mats.set(mKey, m);
+      }
+      metalTopMat = pool.mats.get(mKey);
+
+      const mpKey = `ws_roof_metal_poly_${customHex || 'def'}`;
+      if (!pool.mats.has(mpKey)) {
+        const texP = this._getMetalRoofTexture(THREE, true);
+        const mp = new THREE.MeshStandardMaterial({
+          color: customHex || 0xcbd5e1,
+          map: texP || null,
+          roughness: 0.42,
+          metalness: 0.52
+        });
+        mp.userData = { _sharedCached: true };
+        pool.mats.set(mpKey, mp);
+      }
+      metalPolyMat = pool.mats.get(mpKey);
+    }
+
+    const deckMat = style === 'metal' ? metalTopMat : flatTopMat;
+    const polyDeckMat = style === 'metal' ? (metalPolyMat || metalTopMat) : flatTopMat;
+    const trimMat = style === 'metal' ? fasciaMat : parapetMat;
+    const yBaseM = roofTopMm * MM_TO_M;
+    const deckThickM = style === 'metal' ? 0.10 : 0.16;
+    const primarySlabId = ws.primarySlabId || ws.slabs[0]?.id || null;
+    const grp = new THREE.Group();
+    grp.name = `ws_roof_${ws.id}`;
+    grp.userData = { isWorkshopRoofCap: true, workshopId: ws.id, levelId: ws.levelId, slabId: primarySlabId };
+
+    const tagRoofMesh = (mesh, slabId) => {
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mesh.userData = {
+        ...(mesh.userData || {}),
+        isWorkshopRoofCap: true,
+        workshopId: ws.id,
+        levelId: ws.levelId,
+        slabId
+      };
+      this.slabPickables.push(mesh);
+      return mesh;
+    };
+
+    const addPerimeterTrimRing = (ringMm, slabId) => {
+      if (!Array.isArray(ringMm) || ringMm.length < 3) return;
+      const trimH = style === 'metal' ? 0.16 : 0.22;
+      const trimW = style === 'metal' ? 0.08 : 0.14;
+      const trimY = style === 'metal' ? (yBaseM + deckThickM * 0.5) : (yBaseM + deckThickM + trimH * 0.5 - 0.02);
+      for (let i = 0; i < ringMm.length; i++) {
+        const a = ringMm[i];
+        const b = ringMm[(i + 1) % ringMm.length];
+        const ax = a[0] * MM_TO_M, az = a[1] * MM_TO_M;
+        const bx = b[0] * MM_TO_M, bz = b[1] * MM_TO_M;
+        const dx = bx - ax, dz = bz - az;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.05) continue;
+        const bar = new THREE.Mesh(pool.unitBox, trimMat);
+        bar.scale.set(segLen + trimW, trimH, trimW);
+        bar.position.set((ax + bx) * 0.5, trimY, (az + bz) * 0.5);
+        bar.rotation.y = -Math.atan2(dz, dx);
+        tagRoofMesh(bar, slabId);
+        grp.add(bar);
+      }
+    };
+
+    for (const s of ws.slabs) {
+      if (!s || (Number(s.z) || 0) > 350) continue;
+      const hasCustomPolys = Array.isArray(s.polys) && s.polys.length > 0;
+      if (hasCustomPolys) {
+        const polys = getSlabPolys(s);
+        for (const poly of polys) {
+          if (!Array.isArray(poly?.outer) || poly.outer.length < 3) continue;
+          const outerVecs = poly.outer.map(pt => new THREE.Vector2((pt[0] - s.x) * MM_TO_M, -(pt[1] - s.y) * MM_TO_M));
+          const shape = new THREE.Shape(outerVecs);
+          for (const hRing of poly.holes || []) {
+            if (!Array.isArray(hRing) || hRing.length < 3) continue;
+            shape.holes.push(new THREE.Path(hRing.map(pt => new THREE.Vector2((pt[0] - s.x) * MM_TO_M, -(pt[1] - s.y) * MM_TO_M))));
+          }
+          const geo = new THREE.ExtrudeGeometry(shape, { depth: deckThickM, bevelEnabled: false });
+          geo.rotateX(-Math.PI / 2);
+          const mesh = new THREE.Mesh(geo, polyDeckMat);
+          mesh.position.set(s.x * MM_TO_M, yBaseM, s.y * MM_TO_M);
+          tagRoofMesh(mesh, s.id);
+          grp.add(mesh);
+          addPerimeterTrimRing(poly.outer, s.id);
+          for (const hRing of poly.holes || []) {
+            addPerimeterTrimRing(hRing, s.id);
+          }
+        }
+      } else {
+        const overhangM = style === 'metal' ? 0.18 : 0.08;
+        const wM = Math.max(0.5, (s.w || 4000) * MM_TO_M) + overhangM * 2;
+        const dM = Math.max(0.5, (s.d || 4000) * MM_TO_M) + overhangM * 2;
+        const cxM = (s.x + (s.w || 4000) * 0.5) * MM_TO_M;
+        const czM = (s.y + (s.d || 4000) * 0.5) * MM_TO_M;
+        const deck = new THREE.Mesh(pool.unitBox, deckMat);
+        deck.scale.set(wM, deckThickM, dM);
+        deck.position.set(cxM, yBaseM + deckThickM * 0.5, czM);
+        tagRoofMesh(deck, s.id);
+        grp.add(deck);
+
+        // Đường sống tôn / xà gồ nổi tinh tế cho kiểu Mái tôn
+        if (style === 'metal') {
+          const ribAlongX = wM >= dM;
+          const spanAcross = ribAlongX ? dM : wM;
+          const spanAlong = ribAlongX ? wM : dM;
+          const ribCount = Math.max(3, Math.min(28, Math.round(spanAcross / 1.15)));
+          for (let ri = 0; ri < ribCount; ri++) {
+            const frac = (ri + 0.5) / ribCount - 0.5;
+            const rib = new THREE.Mesh(pool.unitBox, trimMat);
+            if (ribAlongX) {
+              rib.scale.set(spanAlong - 0.04, 0.036, 0.045);
+              rib.position.set(cxM, yBaseM + deckThickM + 0.018, czM + frac * (dM - 0.2));
+            } else {
+              rib.scale.set(0.045, 0.036, spanAlong - 0.04);
+              rib.position.set(cxM + frac * (wM - 0.2), yBaseM + deckThickM + 0.018, czM);
+            }
+            rib.castShadow = false;
+            rib.receiveShadow = false;
+            rib.raycast = () => {};
+            rib.userData = { isWorkshopRoofCap: true, workshopId: ws.id, levelId: ws.levelId };
+            grp.add(rib);
+          }
+        }
+
+        const x0 = s.x - overhangM * 1000;
+        const y0 = s.y - overhangM * 1000;
+        const x1 = s.x + (s.w || 4000) + overhangM * 1000;
+        const y1 = s.y + (s.d || 4000) + overhangM * 1000;
+        addPerimeterTrimRing([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], s.id);
+      }
+    }
+    return grp;
   }
 
   _syncCleanroomCeilingVisibility() {
@@ -5209,7 +5504,7 @@ export class FactoryScene3D {
   }
 
   /**
-   * Vẽ tập các đường gióng căn khoảng cách (Reference Line — phím L) đã chốt trên mặt sàn tầng đang chọn.
+   * Vẽ tập các đường gióng căn khoảng cách (Reference Line — phím L: ngang XY & đo chiều cao Z) đã chốt.
    * Hoàn toàn độc lập khỏi mô phỏng & vật cản; tự động ẩn trong chế độ Trình chiếu.
    */
   setGuideLinesOverlay(lines = [], elevMm = 0) {
@@ -5220,10 +5515,11 @@ export class FactoryScene3D {
       return;
     }
     const THREE = this.THREE;
-    const y = (Number(elevMm) || 0) * MM_TO_M + 0.058;
+    const baseElevM = (Number(elevMm) || 0) * MM_TO_M;
     const pool = _getArchPool(THREE);
     const lib = _buildArchMaterials(THREE, pool, null, false);
-    const tickPts = [];
+    const tickPtsHoriz = [];
+    const tickPtsVert = [];
 
     for (const ln of lines) {
       if (!ln) continue;
@@ -5231,17 +5527,28 @@ export class FactoryScene3D {
       const az = (Number(ln.ay) || 0) * MM_TO_M;
       const bx = (Number(ln.bx) || 0) * MM_TO_M;
       const bz = (Number(ln.by) || 0) * MM_TO_M;
+      const azOffM = Number.isFinite(Number(ln.az)) ? Number(ln.az) * MM_TO_M : 0;
+      const bzOffM = Number.isFinite(Number(ln.bz)) ? Number(ln.bz) * MM_TO_M : 0;
       const dx = bx - ax;
       const dz = bz - az;
-      const lenM = Math.hypot(dx, dz);
+      const dyRaw = bzOffM - azOffM;
+      const horizLenM = Math.hypot(dx, dz);
+      const isVertical = Math.abs(dyRaw) >= 0.02 && horizLenM < 0.03;
+      const isSloped3D = Math.abs(dyRaw) >= 0.02 && horizLenM >= 0.03;
+      const lenM = Math.hypot(dx, dyRaw, dz);
       if (lenM < 0.02) continue;
 
+      const yLift = isVertical ? 0 : 0.058;
+      const yA = baseElevM + azOffM + yLift;
+      const yB = baseElevM + bzOffM + yLift;
+
+      const lineColor = isVertical ? 0x10b981 : 0x06b6d4;
       const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(ax, y, az),
-        new THREE.Vector3(bx, y, bz)
+        new THREE.Vector3(ax, yA, az),
+        new THREE.Vector3(bx, yB, bz)
       ]);
       const mat = new THREE.LineDashedMaterial({
-        color: 0x06b6d4,
+        color: lineColor,
         dashSize: 0.34,
         gapSize: 0.16,
         transparent: true,
@@ -5254,42 +5561,60 @@ export class FactoryScene3D {
       lineObj.raycast = () => {};
       this.guideLinesGroup.add(lineObj);
 
-      const nx = -dz / lenM;
-      const nz = dx / lenM;
-      const tick = 0.14;
-      tickPts.push(
-        new THREE.Vector3(ax - nx * tick, y, az - nz * tick),
-        new THREE.Vector3(ax + nx * tick, y, az + nz * tick),
-        new THREE.Vector3(bx - nx * tick, y, bz - nz * tick),
-        new THREE.Vector3(bx + nx * tick, y, bz + nz * tick)
-      );
+      if (isVertical) {
+        const tick = 0.16;
+        tickPtsVert.push(
+          new THREE.Vector3(ax - tick, yA, az),
+          new THREE.Vector3(ax + tick, yA, az),
+          new THREE.Vector3(ax, yA, az - tick),
+          new THREE.Vector3(ax, yA, az + tick),
+          new THREE.Vector3(bx - tick, yB, bz),
+          new THREE.Vector3(bx + tick, yB, bz),
+          new THREE.Vector3(bx, yB, bz - tick),
+          new THREE.Vector3(bx, yB, bz + tick)
+        );
+      } else {
+        const nx = horizLenM > 1e-4 ? -dz / horizLenM : 0;
+        const nz = horizLenM > 1e-4 ? dx / horizLenM : 1;
+        const tick = 0.14;
+        tickPtsHoriz.push(
+          new THREE.Vector3(ax - nx * tick, yA, az - nz * tick),
+          new THREE.Vector3(ax + nx * tick, yA, az + nz * tick),
+          new THREE.Vector3(bx - nx * tick, yB, bz - nz * tick),
+          new THREE.Vector3(bx + nx * tick, yB, bz + nz * tick)
+        );
+      }
 
-      for (const [px, pz] of [[ax, az], [bx, bz]]) {
-        const dot = new THREE.Mesh(pool.unitSphere, lib.nodeCyan);
-        dot.scale.set(0.11, 0.04, 0.11);
-        dot.position.set(px, y + 0.005, pz);
+      const dotMat = isVertical ? lib.draftOk : lib.nodeCyan;
+      for (const [px, py, pz] of [[ax, yA, az], [bx, yB, bz]]) {
+        const dot = new THREE.Mesh(pool.unitSphere, dotMat);
+        dot.scale.set(isVertical ? 0.12 : 0.11, isVertical ? 0.12 : 0.04, isVertical ? 0.12 : 0.11);
+        dot.position.set(px, py + (isVertical ? 0 : 0.005), pz);
         dot.renderOrder = 25;
         dot.raycast = () => {};
         this.guideLinesGroup.add(dot);
       }
 
-      // Nhãn khoảng cách nổi gọn tại trung điểm đường gióng (VD: 4.50 m)
+      // Nhãn khoảng cách nổi gọn tại trung điểm đường gióng (VD: 4.50 m hoặc ↕ 3.50 m)
       if (typeof document !== 'undefined') {
-        const lbl = lenM >= 1 ? `${lenM.toFixed(2).replace(/\.00$/, '')} m` : `${Math.round(lenM * 1000)} mm`;
+        const fmtDist = (m) => (m >= 1 ? `${m.toFixed(2).replace(/\.00$/, '')} m` : `${Math.round(m * 1000)} mm`);
+        const lbl = isVertical
+          ? `↕ ${fmtDist(Math.abs(dyRaw))}`
+          : (isSloped3D ? `${fmtDist(lenM)} · ↕${fmtDist(Math.abs(dyRaw))}` : fmtDist(lenM));
         const cvs = document.createElement('canvas');
-        cvs.width = 256;
+        cvs.width = isSloped3D ? 340 : 256;
         cvs.height = 68;
         const ctx = cvs.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, cvs.width, cvs.height);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-          ctx.strokeStyle = 'rgba(34, 211, 238, 0.92)';
+          ctx.strokeStyle = isVertical ? 'rgba(52, 211, 153, 0.94)' : 'rgba(34, 211, 238, 0.92)';
           ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.roundRect(10, 8, cvs.width - 20, cvs.height - 16, 16);
           ctx.fill();
           ctx.stroke();
-          ctx.fillStyle = '#e0f2fe';
+          ctx.fillStyle = isVertical ? '#d1fae5' : '#e0f2fe';
           ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -5299,8 +5624,12 @@ export class FactoryScene3D {
           const spMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
           spMat.userData = { _sharedCached: false };
           const sp = new THREE.Sprite(spMat);
-          sp.position.set((ax + bx) * 0.5, y + 0.24, (az + bz) * 0.5);
-          sp.scale.set(1.38, 0.37, 1);
+          sp.position.set(
+            (ax + bx) * 0.5 + (isVertical ? 0.38 : 0),
+            (yA + yB) * 0.5 + (isVertical ? 0 : 0.24),
+            (az + bz) * 0.5
+          );
+          sp.scale.set(isSloped3D ? 1.85 : 1.38, 0.37, 1);
           sp.renderOrder = 27;
           sp.raycast = () => {};
           this.guideLinesGroup.add(sp);
@@ -5308,20 +5637,28 @@ export class FactoryScene3D {
       }
     }
 
-    if (tickPts.length) {
-      const tGeo = new THREE.BufferGeometry().setFromPoints(tickPts);
+    if (tickPtsHoriz.length) {
+      const tGeo = new THREE.BufferGeometry().setFromPoints(tickPtsHoriz);
       const tMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.95, depthTest: false });
       const tLs = new THREE.LineSegments(tGeo, tMat);
       tLs.renderOrder = 25;
       tLs.raycast = () => {};
       this.guideLinesGroup.add(tLs);
     }
+    if (tickPtsVert.length) {
+      const tvGeo = new THREE.BufferGeometry().setFromPoints(tickPtsVert);
+      const tvMat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.96, depthTest: false });
+      const tvLs = new THREE.LineSegments(tvGeo, tvMat);
+      tvLs.renderOrder = 25;
+      tvLs.raycast = () => {};
+      this.guideLinesGroup.add(tvLs);
+    }
     this.guideLinesGroup.visible = !this._presentationActive;
     this.requestRender();
   }
 
   /**
-   * Vẽ nét nháp đường gióng đang kéo (0 cấp phát CanvasTexture mỗi khung hình để giữ mượt 60 FPS).
+   * Vẽ nét nháp đường gióng đang kéo (hỗ trợ cả ngang XY lẫn đo chiều cao thẳng đứng Z; 0 cấp phát CanvasTexture mỗi khung hình).
    */
   setGuideDraftOverlay(draftLine = null, elevMm = 0) {
     if (!this.guideDraftGroup || !this.THREE) return;
@@ -5331,15 +5668,21 @@ export class FactoryScene3D {
       return;
     }
     const THREE = this.THREE;
-    const y = (Number(elevMm) || 0) * MM_TO_M + 0.064;
+    const baseElevM = (Number(elevMm) || 0) * MM_TO_M;
     const pool = _getArchPool(THREE);
     const lib = _buildArchMaterials(THREE, pool, null, false);
     const ax = (Number(draftLine.ax) || 0) * MM_TO_M;
     const az = (Number(draftLine.ay) || 0) * MM_TO_M;
+    const azOffM = Number.isFinite(Number(draftLine.az)) ? Number(draftLine.az) * MM_TO_M : 0;
+    const bzOffM = Number.isFinite(Number(draftLine.bz)) ? Number(draftLine.bz) * MM_TO_M : azOffM;
+    const isVertDraft = Boolean(draftLine.vertical) || (Math.abs(bzOffM - azOffM) >= 0.02 && (!Number.isFinite(draftLine.bx) || Math.hypot((Number(draftLine.bx) || 0) * MM_TO_M - ax, (Number(draftLine.by) || 0) * MM_TO_M - az) < 0.03));
+    const yLift = isVertDraft ? 0 : 0.064;
+    const yA = baseElevM + azOffM + yLift;
+    const yB = baseElevM + bzOffM + yLift;
 
-    const startDot = new THREE.Mesh(pool.unitSphere, lib.draftWarn);
-    startDot.scale.set(0.16, 0.05, 0.16);
-    startDot.position.set(ax, y + 0.004, az);
+    const startDot = new THREE.Mesh(pool.unitSphere, isVertDraft ? lib.draftOk : lib.draftWarn);
+    startDot.scale.set(0.16, isVertDraft ? 0.16 : 0.05, 0.16);
+    startDot.position.set(ax, yA + (isVertDraft ? 0 : 0.004), az);
     startDot.renderOrder = 26;
     startDot.raycast = () => {};
     this.guideDraftGroup.add(startDot);
@@ -5347,16 +5690,14 @@ export class FactoryScene3D {
     if (Number.isFinite(draftLine.bx) && Number.isFinite(draftLine.by)) {
       const bx = Number(draftLine.bx) * MM_TO_M;
       const bz = Number(draftLine.by) * MM_TO_M;
-      const dx = bx - ax;
-      const dz = bz - az;
-      const lenM = Math.hypot(dx, dz);
+      const lenM = Math.hypot(bx - ax, bzOffM - azOffM, bz - az);
       if (lenM >= 0.01) {
         const geo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(ax, y, az),
-          new THREE.Vector3(bx, y, bz)
+          new THREE.Vector3(ax, yA, az),
+          new THREE.Vector3(bx, yB, bz)
         ]);
         const mat = new THREE.LineDashedMaterial({
-          color: 0xf59e0b,
+          color: isVertDraft ? 0x10b981 : 0xf59e0b,
           dashSize: 0.28,
           gapSize: 0.14,
           transparent: true,
@@ -5369,9 +5710,22 @@ export class FactoryScene3D {
         lineObj.raycast = () => {};
         this.guideDraftGroup.add(lineObj);
 
-        const endDot = new THREE.Mesh(pool.unitSphere, lib.draftWarn);
-        endDot.scale.set(0.16, 0.05, 0.16);
-        endDot.position.set(bx, y + 0.004, bz);
+        if (isVertDraft) {
+          const tick = 0.18;
+          const capGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(ax - tick, yA, az), new THREE.Vector3(ax + tick, yA, az),
+            new THREE.Vector3(bx - tick, yB, bz), new THREE.Vector3(bx + tick, yB, bz)
+          ]);
+          const capMat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.98, depthTest: false });
+          const capLs = new THREE.LineSegments(capGeo, capMat);
+          capLs.renderOrder = 26;
+          capLs.raycast = () => {};
+          this.guideDraftGroup.add(capLs);
+        }
+
+        const endDot = new THREE.Mesh(pool.unitSphere, isVertDraft ? lib.draftOk : lib.draftWarn);
+        endDot.scale.set(0.16, isVertDraft ? 0.16 : 0.05, 0.16);
+        endDot.position.set(bx, yB + (isVertDraft ? 0 : 0.004), bz);
         endDot.renderOrder = 26;
         endDot.raycast = () => {};
         this.guideDraftGroup.add(endDot);
@@ -5682,6 +6036,30 @@ export class FactoryScene3D {
       }
     }
 
+    // 1b. Nắp mái đóng nhanh theo từng xưởng (đặt khít đỉnh tường riêng của xưởng đó, tự bỏ qua nếu xưởng đã có sàn tầng trên đè kín)
+    const allWorkshops3d = this.store.getWorkshops ? this.store.getWorkshops() : [];
+    for (const ws of allWorkshops3d) {
+      if (!ws || !ws.roofEnabled) continue;
+      if (this.store.hasWorkshopUpperCoverage?.(ws.id)) continue;
+      const lvId = ws.levelId || 'lv-1';
+      const wsMode = (this.store.spatialScopeMode === 'workshop' && this.store.getWorkshopDisplayMode)
+        ? this.store.getWorkshopDisplayMode(ws.id)
+        : (this.store.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full');
+      if (hasIsolate && (!this.store.isLevelShown(lvId) || wsMode === 'hidden')) continue;
+      const lvRealElevMm = this.store.getLevelRealElevationMm
+        ? this.store.getLevelRealElevationMm(lvId)
+        : (this.store.getLevelById(lvId)?.elevation || 0);
+      const wallTopMm = this.store.computeWorkshopWallTopStepMm
+        ? this.store.computeWorkshopWallTopStepMm(ws.id, lvId)
+        : (this.store.getLevelById(lvId)?.height || 3600);
+      const roofGrp = this._buildWorkshopRoofCap3D(THREE, ws, lvRealElevMm + wallTopMm);
+      if (roofGrp) {
+        const hostGrp = this._getOrCreateWorkshopGroup(lvId, ws.id);
+        freezeStaticTree(roofGrp);
+        hostGrp.add(roofGrp);
+      }
+    }
+
     // 2. Lưới tọa độ tham chiếu & Khung điểm neo đỉnh tường tầng dưới (tách nhóm độc lập để chuyển tầng trong <0.2ms!)
     this._syncActiveFloorGuides();
 
@@ -5957,17 +6335,17 @@ export class FactoryScene3D {
           const isSelWall = pathInteractive && this.store.selectedPathId === path.id;
           const tw = (path.width || 220) * MM_TO_M;
           const rawWallHMm = Number(path.height || 3600);
-          // Kiểm tra tầng ngay phía trên để tường tầng dưới luôn đỡ khít vào mặt đáy sàn tầng trên (0mm khe hở lơ lửng!)
+          // Chỉ khống chế chiều cao tường đỡ theo tầng trên THỰC SỰ có mặt sàn đè lên vùng tường này (tránh cắt tường xưởng cao 9m theo tầng lệch cốt 3.5m của xưởng thấp cạnh bên!)
           const levelsSorted = [...(fac.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
-          const curLvIdx = levelsSorted.findIndex(l => l.id === pathLvId);
-          const curLvObj = curLvIdx >= 0 ? levelsSorted[curLvIdx] : null;
-          const upperLvObj = (curLvIdx >= 0 && curLvIdx + 1 < levelsSorted.length) ? levelsSorted[curLvIdx + 1] : null;
+          const curLvObj = levelsSorted.find(l => l.id === pathLvId) || null;
+          const curElevMm = Number(curLvObj?.elevation || 0);
+          const upperLvObj = this._findCoveringUpperLevelForWall(fac, path, curLvObj, levelsSorted);
           const upperShownNow = Boolean(upperLvObj);
           let effWallHMm = rawWallHMm;
           if (upperShownNow && curLvObj) {
-            const upperSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === upperLvObj.id);
+            const upperSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === upperLvObj.id && (Number(s.z) || 0) <= 350);
             const upperThickMm = upperSlabs.length ? Math.max(120, Number(upperSlabs[0].thickness || 160)) : 160;
-            const storySpanMm = Math.max(1200, Number(upperLvObj.elevation || 0) - Number(curLvObj.elevation || 0));
+            const storySpanMm = Math.max(1200, Number(upperLvObj.elevation || 0) - curElevMm);
             const clearUnderSlabMm = Math.max(800, storySpanMm - upperThickMm);
             if (rawWallHMm >= storySpanMm * 0.70) {
               effWallHMm = clearUnderSlabMm;
@@ -6158,12 +6536,11 @@ export class FactoryScene3D {
 
         const tw = (path.width || 220) * MM_TO_M;
         const rawWallHMm = Number(path.height || 3600);
-        const curLvIdx = levelsSortedC.findIndex(l => l.id === pathLvId);
-        const curLvObj = curLvIdx >= 0 ? levelsSortedC[curLvIdx] : null;
-        const upperLvObj = (curLvIdx >= 0 && curLvIdx + 1 < levelsSortedC.length) ? levelsSortedC[curLvIdx + 1] : null;
+        const curLvObj = levelsSortedC.find(l => l.id === pathLvId) || null;
+        const upperLvObj = this._findCoveringUpperLevelForWall(fac, path, curLvObj, levelsSortedC);
         let effWallHMm = rawWallHMm;
         if (upperLvObj && curLvObj) {
-          const upperSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === upperLvObj.id);
+          const upperSlabs = (fac.slabs || []).filter(s => (s.levelId || 'lv-1') === upperLvObj.id && (Number(s.z) || 0) <= 350);
           const upperThickMm = upperSlabs.length ? Math.max(120, Number(upperSlabs[0].thickness || 160)) : 160;
           const storySpanMm = Math.max(1200, Number(upperLvObj.elevation || 0) - Number(curLvObj.elevation || 0));
           if (rawWallHMm >= storySpanMm * 0.70) effWallHMm = Math.max(800, storySpanMm - upperThickMm);
@@ -6489,6 +6866,7 @@ export class FactoryScene3D {
         if (
           node.userData?.isPickProxy ||
           node.userData?.isRoofPlaque ||
+          node.userData?.isWorkshopRoofCap ||
           node.userData?.isFloorStencil ||
           node.userData?.railDevice ||
           node.userData?.isMountedAcc ||
@@ -7225,6 +7603,7 @@ export class FactoryScene3D {
     for (let i = 0; i < slabHits.length; i++) {
       const sh = slabHits[i];
       if (!this._isObjectChainVisible(sh.object)) continue;
+      if (sh.object?.userData?.isWorkshopRoofCap) continue;
       const sid = sh.object?.userData?.slabId;
       const s = sid ? slabs.find(x => x.id === sid) : null;
       const lvId = s?.levelId || this.resolveHitVisualLevelId(sh.object, null);
@@ -8452,7 +8831,7 @@ export class FactoryScene3D {
       if (!isLvShown(wLvId) && wLvId !== activeLvId) continue;
       const lvElevM = getLvElevMm(wLvId) * MM_TO_M;
       const lvObj = levelsArr.find(l => l && l.id === wLvId);
-      const lvHM = Math.max(2.4, Number(lvObj?.height || 3600) * MM_TO_M);
+      const lvHM = Math.max(0.5, Number(path.height || lvObj?.height || 3600) * MM_TO_M);
       const pts = path.points || [];
       const halfThick = Math.max(0.08, (Number(path.width || 160) * 0.5) * MM_TO_M) + padM;
       let arr = rawWallsByLv.get(wLvId);
@@ -9505,8 +9884,9 @@ export class FactoryScene3D {
 
     const addGrp = new THREE.Group();
     const prog = Math.max(0, Math.min(1, Number(this.store.explodeProgress || 0)));
+    const maxStoryIdx = Math.max(1, ...levels.map(l => (this.store.getLevelStoryIndex ? this.store.getLevelStoryIndex(l.id) : 1)));
     const addRealY = nextElevMm * MM_TO_M;
-    const addExpY = levels.length * 4.8 * prog;
+    const addExpY = maxStoryIdx * 4.8 * prog;
     addGrp.position.y = addRealY + addExpY;
 
     const addFillMat = new THREE.MeshBasicMaterial({
@@ -9584,6 +9964,7 @@ export class FactoryScene3D {
       nextElevMm,
       stepMm,
       levelCount: levels.length,
+      maxStoryIdx,
       realY: addRealY,
       plateGrp: addGrp,
       hoverRim: addHoverRim,
@@ -9701,10 +10082,11 @@ export class FactoryScene3D {
     const hovLvId = hovKind === 'level' ? hov.levelId : null;
     const hovWsId = hovKind === 'workshop' ? hov.workshopId : null;
 
-    // 1. Mục tiêu Y & Opacity cho từng Tầng
+    // 1. Mục tiêu Y & Opacity cho từng Tầng (dùng storyIndex để các tầng lệch cốt cùng bậc tách lớp đồng đều)
     levelsAsc.forEach((lv, idx) => {
       const lvId = lv.id;
-      const targetY = isExploded ? (idx * 4.8) : 0.0;
+      const storyIdx = this.store.getLevelStoryIndex ? this.store.getLevelStoryIndex(lvId) : (idx + 1);
+      const targetY = isExploded ? ((storyIdx - 1) * 4.8) : 0.0;
       let baseMode;
       if (isExploded) {
         baseMode = this.store.levelViewMode === 'custom'
@@ -10186,7 +10568,8 @@ export class FactoryScene3D {
             topY = Math.max(topY, meta.plateGrp.position.y);
           } else if (meta.kind === 'add_level') {
             const addLift = (meta.hoverWeight || 0) * prog * 0.24;
-            meta.plateGrp.position.y = meta.realY + meta.levelCount * 4.8 * prog + addLift;
+            const addStoryBase = Number.isFinite(meta.maxStoryIdx) ? meta.maxStoryIdx : meta.levelCount;
+            meta.plateGrp.position.y = meta.realY + addStoryBase * 4.8 * prog + addLift;
             meta.plateGrp.position.z = (meta.hoverWeight || 0) * prog * 0.18;
             if (meta.hoverRim) meta.hoverRim.visible = (meta.hoverWeight || 0) > 0.02;
             topY = Math.max(topY, meta.plateGrp.position.y);
@@ -10252,11 +10635,12 @@ export class FactoryScene3D {
     const stepMm = this.store.computeLevelWallTopStepMm
       ? this.store.computeLevelWallTopStepMm(topLv.id)
       : Math.max(2400, Math.round(Number(topLv.height || 3600)));
-    const topAddStackMm = Number(topLv.elevation || 0) + stepMm + levels.length * 4800;
+    const maxStoryIdx = Math.max(1, ...levels.map(l => (this.store.getLevelStoryIndex ? this.store.getLevelStoryIndex(l.id) : 1)));
+    const topAddStackMm = Number(topLv.elevation || 0) + stepMm + maxStoryIdx * 4800;
     const isWsMode = this.store.spatialScopeMode === 'workshop';
     const wsPadM = (isWsMode && (this.store.getWorkshops?.()?.length || 0) > 1) ? 4.2 : 0.8;
     const topBoundMm = isWsMode
-      ? (Number(topLv.elevation || 0) + stepMm + Math.max(0, levels.length - 1) * 4800)
+      ? (Number(topLv.elevation || 0) + stepMm + Math.max(0, maxStoryIdx - 1) * 4800)
       : topAddStackMm;
     const x0 = bf.minX * MM_TO_M - wsPadM;
     const x1 = bf.maxX * MM_TO_M + wsPadM;

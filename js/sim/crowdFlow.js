@@ -182,36 +182,137 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
     return 0;
   };
 
-  const matchTopLevelId = (targetElevMm, excludeLvId, tolMm = 900) => {
-    let bestLvId = null;
-    let bestDiff = Infinity;
+  const defaultLvId = levels[0]?.id || 'lv-1';
+  const groundSlabsByLv = new Map();
+  const rawSlabsAll = Array.isArray(factory?.slabs) ? factory.slabs : [];
+  for (let i = 0; i < rawSlabsAll.length; i++) {
+    const s = rawSlabsAll[i];
+    if (!s || !(Number(s.w) > 0) || !(Number(s.d) > 0)) continue;
+    if ((Number(s.z) || 0) > 350) continue;
+    const sLvId = s.levelId || defaultLvId;
+    let arr = groundSlabsByLv.get(sLvId);
+    if (!arr) {
+      arr = [];
+      groundSlabsByLv.set(sLvId, arr);
+    }
+    arr.push(s);
+  }
+
+  // Kiểm tra mức độ phủ mặt sàn theo tọa độ mặt bằng (mm):
+  // 2 = nằm bên trong hình học sàn (pointInSlab2D), 1 = trong biên lề marginMm, 0 = không phủ
+  const levelCoversPointMm = (candLvId, xMm, yMm, marginMm = 800) => {
+    const slabs = groundSlabsByLv.get(candLvId);
+    if (!slabs || !slabs.length) return 0;
+    let nearHit = false;
+    for (let i = 0; i < slabs.length; i++) {
+      const s = slabs[i];
+      if (pointInSlab2D(xMm, yMm, s)) return 2;
+      const sx = Number(s.x) || 0;
+      const sy = Number(s.y) || 0;
+      const sw = Number(s.w) || 0;
+      const sd = Number(s.d) || 0;
+      if (
+        xMm >= sx - marginMm &&
+        xMm <= sx + sw + marginMm &&
+        yMm >= sy - marginMm &&
+        yMm <= sy + sd + marginMm
+      ) {
+        nearHit = true;
+      }
+    }
+    return nearHit ? 1 : 0;
+  };
+
+  const matchTopLevelId = (targetElevMm, excludeLvId, tolMm = 900, probeXMm = null, probeYMm = null) => {
+    const hasProbe =
+      probeXMm !== null &&
+      probeYMm !== null &&
+      Number.isFinite(probeXMm) &&
+      Number.isFinite(probeYMm);
+    let bestCoverLvId = null;
+    let bestCoverRank = 0;
+    let bestCoverDiff = Infinity;
+    let bestFallbackLvId = null;
+    let bestFallbackDiff = Infinity;
     for (const [candLvId, candElevMm] of elevByLv.entries()) {
       if (candLvId === excludeLvId) continue;
       const diff = Math.abs(candElevMm - targetElevMm);
-      if (diff <= tolMm && diff < bestDiff) {
-        bestDiff = diff;
-        bestLvId = candLvId;
+      if (diff > tolMm) continue;
+      if (hasProbe) {
+        const rank = levelCoversPointMm(candLvId, probeXMm, probeYMm);
+        if (rank > 0) {
+          if (rank > bestCoverRank || (rank === bestCoverRank && diff < bestCoverDiff)) {
+            bestCoverRank = rank;
+            bestCoverDiff = diff;
+            bestCoverLvId = candLvId;
+          }
+          continue;
+        }
+        // Không fallback sang tầng đã có sàn ở vị trí khác không phủ điểm đáp cầu thang
+        if (groundSlabsByLv.get(candLvId)?.length) continue;
+      }
+      if (diff < bestFallbackDiff) {
+        bestFallbackDiff = diff;
+        bestFallbackLvId = candLvId;
       }
     }
-    return bestLvId;
+    return bestCoverLvId || bestFallbackLvId;
   };
 
-  const matchGroundedLevelId = (baseElevMm, preferredLvId, tolMm = 350) => {
-    if (preferredLvId && elevByLv.has(preferredLvId)) {
-      if (Math.abs(elevByLv.get(preferredLvId) - baseElevMm) <= tolMm) {
-        return preferredLvId;
+  const matchGroundedLevelId = (baseElevMm, preferredLvId, tolMm = 350, probeXMm = null, probeYMm = null) => {
+    const hasProbe =
+      probeXMm !== null &&
+      probeYMm !== null &&
+      Number.isFinite(probeXMm) &&
+      Number.isFinite(probeYMm);
+    const prefValid =
+      Boolean(preferredLvId && elevByLv.has(preferredLvId)) &&
+      Math.abs(elevByLv.get(preferredLvId) - baseElevMm) <= tolMm;
+    if (!hasProbe) {
+      if (prefValid) return preferredLvId;
+      let bestLvId = null;
+      let bestDiff = Infinity;
+      for (const [candLvId, candElevMm] of elevByLv.entries()) {
+        const diff = Math.abs(candElevMm - baseElevMm);
+        if (diff <= tolMm && diff < bestDiff) {
+          bestDiff = diff;
+          bestLvId = candLvId;
+        }
       }
+      return bestLvId;
     }
-    let bestLvId = null;
-    let bestDiff = Infinity;
+
+    let bestCoverLvId = null;
+    let bestCoverRank = 0;
+    let bestCoverDiff = Infinity;
+    let bestFallbackLvId = null;
+    let bestFallbackDiff = Infinity;
     for (const [candLvId, candElevMm] of elevByLv.entries()) {
       const diff = Math.abs(candElevMm - baseElevMm);
-      if (diff <= tolMm && diff < bestDiff) {
-        bestDiff = diff;
-        bestLvId = candLvId;
+      if (diff > tolMm) continue;
+      const rank = levelCoversPointMm(candLvId, probeXMm, probeYMm);
+      if (rank > 0) {
+        if (
+          rank > bestCoverRank ||
+          (rank === bestCoverRank && (
+            (candLvId === preferredLvId && bestCoverLvId !== preferredLvId) ||
+            (bestCoverLvId !== preferredLvId && diff < bestCoverDiff)
+          ))
+        ) {
+          bestCoverRank = rank;
+          bestCoverDiff = diff;
+          bestCoverLvId = candLvId;
+        }
+      } else if (!(groundSlabsByLv.get(candLvId)?.length) && diff < bestFallbackDiff) {
+        bestFallbackDiff = diff;
+        bestFallbackLvId = candLvId;
       }
     }
-    return bestLvId;
+    if (bestCoverLvId) return bestCoverLvId;
+    if (prefValid && (preferredLvId === defaultLvId || !(groundSlabsByLv.get(preferredLvId)?.length))) {
+      return preferredLvId;
+    }
+    return bestFallbackLvId;
   };
 
   const calcPolylineLen3D = (pts) => {
@@ -247,6 +348,8 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
 
     const bottomPt = toWorldM(m.entryLocal.lx, m.entryLocal.lz);
     const topPt = toWorldM(m.exitLocal.lx, m.exitLocal.lz);
+    const botPtMm = { x: bottomPt.x * 1000, y: bottomPt.z * 1000 };
+    const topPtMm = { x: topPt.x * 1000, y: topPt.z * 1000 };
     const landingCenterPt = toWorldM(m.landingCenterLocal.lx, m.landingCenterLocal.lz);
     const entryDirWorld = {
       x: m.entryDirLocal.x * ux + m.entryDirLocal.z * vx,
@@ -267,7 +370,7 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
     const widthM = Math.max(0.6, m.fw * 0.001);
     const footprintWidthM = Math.max(widthM, m.W * 0.001);
     const arcLenM = calcPolylineLen3D(climbPath3D);
-    const groundedFromLevelId = matchGroundedLevelId(baseElevMm, partLevelId, 350);
+    const groundedFromLevelId = matchGroundedLevelId(baseElevMm, partLevelId, 350, botPtMm.x, botPtMm.y);
 
     flights.push({
       id: p.id,
@@ -292,6 +395,8 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
       bottomPt,
       landingCenterPt,
       topPt,
+      botPtMm,
+      topPtMm,
       climbPath3D,
       isDirectConnector: false
     });
@@ -692,7 +797,7 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
     const fl = flights[i];
     if (!fl.groundedFromLevelId) continue;
     const fromLevelId = fl.groundedFromLevelId;
-    const toLevelId = matchTopLevelId(fl.topElevMm, fromLevelId, 900);
+    const toLevelId = matchTopLevelId(fl.topElevMm, fromLevelId, 900, fl.topPtMm.x, fl.topPtMm.y);
     if (!toLevelId) continue;
     if (adj[i].length > 0 && Math.abs(fl.topElevMm - lvElevMm(toLevelId)) > 350) {
       continue;
@@ -752,7 +857,7 @@ export function extractStairConnectors(factory, getLevelElevMm = null) {
           const nextEdges = [...cur.edges, nbEdge];
           const nextGapSum = cur.gapSumM + gapM;
           const nxtFlight = flights[nxtIdx];
-          const hitToLv = matchTopLevelId(nxtFlight.topElevMm, fromLevelId, 900);
+          const hitToLv = matchTopLevelId(nxtFlight.topElevMm, fromLevelId, 900, nxtFlight.topPtMm.x, nxtFlight.topPtMm.y);
 
           if (hitToLv) {
             const topDiffMm = Math.abs(nxtFlight.topElevMm - lvElevMm(hitToLv));

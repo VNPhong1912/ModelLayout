@@ -282,6 +282,43 @@ export function ensureMultiFloorSchema(project) {
       { id: 'lv-1', name: 'Tầng 1', elevation: 0, height: maxWallH, visible: true }
     ];
   }
+  const validLevelIds = new Set();
+  for (const lv of project.levels) {
+    if (lv && typeof lv === 'object' && typeof lv.id === 'string' && lv.id.trim()) {
+      validLevelIds.add(lv.id);
+    }
+  }
+  for (const lv of project.levels) {
+    if (!lv || typeof lv !== 'object') continue;
+    if ('storyIndex' in lv) {
+      const rawStory = lv.storyIndex;
+      const storyNum =
+        typeof rawStory === 'number' || (typeof rawStory === 'string' && rawStory.trim() !== '')
+          ? Number(rawStory)
+          : NaN;
+      if (Number.isFinite(storyNum) && storyNum >= 1) {
+        lv.storyIndex = Math.round(storyNum);
+      } else {
+        delete lv.storyIndex;
+      }
+    }
+    if ('parentLevelId' in lv) {
+      const pLv = typeof lv.parentLevelId === 'string' ? lv.parentLevelId.trim() : '';
+      if (pLv && pLv !== lv.id && validLevelIds.has(pLv)) {
+        lv.parentLevelId = pLv;
+      } else {
+        delete lv.parentLevelId;
+      }
+    }
+    if ('parentWorkshopId' in lv) {
+      const pWs = typeof lv.parentWorkshopId === 'string' ? lv.parentWorkshopId.trim() : '';
+      if (pWs) {
+        lv.parentWorkshopId = pWs;
+      } else {
+        delete lv.parentWorkshopId;
+      }
+    }
+  }
   if (!Array.isArray(project.slabs)) {
     const surfCycle = ['epoxy_esd', 'tile', 'concrete'];
     const colorCycle = ['#1d6b52', '#cbd5e1', '#334155'];
@@ -309,6 +346,29 @@ export function ensureMultiFloorSchema(project) {
       s.z = Math.round(zVal);
     } else if ('z' in s) {
       delete s.z;
+    }
+    if (s.roofEnabled === true) {
+      s.roofEnabled = true;
+    } else if ('roofEnabled' in s) {
+      delete s.roofEnabled;
+    }
+    if ('roofStyle' in s) {
+      const rawRoofStyle = typeof s.roofStyle === 'string' ? s.roofStyle.trim() : '';
+      if (rawRoofStyle === 'flat' || rawRoofStyle === 'metal') {
+        s.roofStyle = rawRoofStyle;
+      } else if (s.roofEnabled === true) {
+        s.roofStyle = 'flat';
+      } else {
+        delete s.roofStyle;
+      }
+    }
+    if ('roofColor' in s) {
+      const cleanRoofColor = typeof s.roofColor === 'string' ? s.roofColor.trim() : '';
+      if (cleanRoofColor) {
+        s.roofColor = cleanRoofColor;
+      } else {
+        delete s.roofColor;
+      }
     }
     if (Array.isArray(s.polys)) {
       const cleanPolys = [];

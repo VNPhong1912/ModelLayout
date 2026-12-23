@@ -882,7 +882,7 @@ const DICT = {
     rec_unsupported: 'Trình duyệt chưa hỗ trợ MediaRecorder để quay video trực tiếp',
     rec_error: 'Lỗi ghi hình — đã khôi phục độ phân giải khung nhìn',
     // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
-    ws_add_upper_tip: 'Tạo xưởng tầng trên đè lên xưởng này',
+    ws_add_upper_tip: 'Thêm tầng trên theo đỉnh tường xưởng',
     ws_draw_on_level_tip: 'Vẽ xưởng lẻ mới tại {lv}',
     ws_draw_new_top_tip: 'Tạo tầng mới phía trên và vẽ xưởng lẻ',
     rec_quick_tip: 'Ghi hình 60 FPS (Alt+R)',
@@ -1147,6 +1147,16 @@ const DICT = {
     wall_copy_lower_none: 'Tầng dưới chưa có tường',
     wall_copy_lower_ok: 'Đã chép {n} đoạn tường tầng dưới',
     wall_overlap_trimmed: 'Đã khử {n} đoạn tường trùng',
+    // Wave 53: Per-Workshop Split-Level Elevation & Quick Workshop Roof Cap
+    ws_roof_toggle_tip: 'Đóng / Mở mái xưởng',
+    ws_roof_lbl: 'Mái xưởng',
+    ws_roof_on: 'Đóng mái',
+    ws_roof_off: 'Mở mái',
+    roof_style_flat: 'Mái bằng',
+    roof_style_metal: 'Mái tôn',
+    ws_upper_added_toast: 'Đã thêm tầng trên cho {ws} (+{elev}m)',
+    ws_roof_closed_toast: 'Đã đóng mái {ws} (+{elev}m)',
+    ws_roof_opened_toast: 'Đã mở mái {ws}',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Số chuyền',
     pres_headcount: 'Nhân lực',
@@ -2017,7 +2027,7 @@ const DICT = {
     rec_unsupported: '当前浏览器不支持 MediaRecorder 直接录屏',
     rec_error: '录制发生错误 — 已恢复原始视口分辨率',
     // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
-    ws_add_upper_tip: '在此车间上方创建上层车间',
+    ws_add_upper_tip: '按该车间墙顶新增上层',
     ws_draw_on_level_tip: '在 {lv} 绘制新独立车间',
     ws_draw_new_top_tip: '新建上层并绘制独立车间',
     rec_quick_tip: '60 FPS 录制 (Alt+R)',
@@ -2282,6 +2292,16 @@ const DICT = {
     wall_copy_lower_none: '下层暂无墙体',
     wall_copy_lower_ok: '已复制 {n} 段下层墙体',
     wall_overlap_trimmed: '已去重 {n} 段重叠墙体',
+    // Wave 53: Per-Workshop Split-Level Elevation & Quick Workshop Roof Cap
+    ws_roof_toggle_tip: '封顶 / 打开车间屋顶',
+    ws_roof_lbl: '车间屋顶',
+    ws_roof_on: '已封顶',
+    ws_roof_off: '未封顶',
+    roof_style_flat: '平屋顶',
+    roof_style_metal: '彩钢屋顶',
+    ws_upper_added_toast: '已为 {ws} 新增上层 (+{elev}m)',
+    ws_roof_closed_toast: '已封顶 {ws} (+{elev}m)',
+    ws_roof_opened_toast: '已打开 {ws} 屋顶',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: '产线数',
     pres_headcount: '人力',
@@ -3152,7 +3172,7 @@ const DICT = {
     rec_unsupported: 'Browser does not support MediaRecorder video capture',
     rec_error: 'Recording failed — viewport resolution restored',
     // Wave 28: Upper-Floor Standalone Workshop & Minimalist Global Recorder
-    ws_add_upper_tip: 'Create upper-floor workshop above this workshop',
+    ws_add_upper_tip: 'Add upper floor at this workshop wall top',
     ws_draw_on_level_tip: 'Draw new standalone workshop on {lv}',
     ws_draw_new_top_tip: 'Create new upper floor and draw standalone workshop',
     rec_quick_tip: '60 FPS Screen Record (Alt+R)',
@@ -3417,6 +3437,16 @@ const DICT = {
     wall_copy_lower_none: 'No lower walls',
     wall_copy_lower_ok: 'Copied {n} lower wall(s)',
     wall_overlap_trimmed: 'Trimmed {n} overlapping wall(s)',
+    // Wave 53: Per-Workshop Split-Level Elevation & Quick Workshop Roof Cap
+    ws_roof_toggle_tip: 'Close / Open workshop roof',
+    ws_roof_lbl: 'Roof',
+    ws_roof_on: 'Closed',
+    ws_roof_off: 'Open',
+    roof_style_flat: 'Flat Roof',
+    roof_style_metal: 'Metal Roof',
+    ws_upper_added_toast: 'Added upper floor for {ws} (+{elev}m)',
+    ws_roof_closed_toast: 'Closed roof on {ws} (+{elev}m)',
+    ws_roof_opened_toast: 'Opened roof on {ws}',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Lines',
     pres_headcount: 'Headcount',

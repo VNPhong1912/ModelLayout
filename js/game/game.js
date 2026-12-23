@@ -3293,6 +3293,23 @@ function syncBuildBarToSlab(slab) {
     );
     btnUnmerge.classList.toggle('hidden', !hasSharedWs);
   }
+  const btnRoof = document.getElementById('btnToggleEditSlabRoof');
+  const lblRoof = document.getElementById('lblEditSlabRoofState');
+  const selRoofStyle = document.getElementById('selEditSlabRoofStyle');
+  if (btnRoof || selRoofStyle) {
+    const wsId = store.resolveWorkshopIdForSlab?.(slab);
+    const ws = wsId ? store.getWorkshopById?.(wsId) : null;
+    const isRoofOn = Boolean(ws ? ws.roofEnabled : slab.roofEnabled);
+    const rStyle = (ws ? ws.roofStyle : slab.roofStyle) === 'metal' ? 'metal' : 'flat';
+    const isRaisedLanding = (Number(slab.z) || 0) > 350;
+    btnRoof?.classList.toggle('on', isRoofOn);
+    btnRoof?.closest('.ae-row')?.classList.toggle('hidden', isRaisedLanding);
+    if (lblRoof) lblRoof.textContent = t(isRoofOn ? 'ws_roof_on' : 'ws_roof_off');
+    if (selRoofStyle) {
+      selRoofStyle.value = rStyle;
+      selRoofStyle.classList.toggle('hidden', !isRoofOn);
+    }
+  }
   if (tileWrap && surfSel) tileWrap.classList.toggle('hidden', surfSel.value !== 'tile');
   syncBuildBarVisibility();
 }
@@ -5779,7 +5796,7 @@ function renderLevelsBar() {
           btnLv.classList.toggle('picker-open', false);
         }
       } else {
-        const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
+        const lvIdx = store.getLevelStoryIndex ? store.getLevelStoryIndex(activeLv?.id) : Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
         lblActive.textContent = formatLevelShortTag(lvIdx);
         const btnLv = document.getElementById('btnLevelToggle');
         if (btnLv) {
@@ -5839,7 +5856,10 @@ function renderLevelsBar() {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `lv-btn ${isAct ? 'active' : ''}`;
-      b.innerHTML = `<span class="lv-tag-badge">${_escRes(shortTag)}</span><span class="lv-name-txt">${_escRes(dispName)}</span><small>${fmtM(ws.w)}×${fmtM(ws.d)}m</small>`;
+      const wsSubTxt = (ws.levelElevMm || 0) > 10
+        ? `+${fmtM(ws.levelElevMm)}m · ${fmtM(ws.w)}×${fmtM(ws.d)}m`
+        : `${fmtM(ws.w)}×${fmtM(ws.d)}m`;
+      b.innerHTML = `<span class="lv-tag-badge">${_escRes(shortTag)}</span><span class="lv-name-txt">${_escRes(dispName)}</span><small>${wsSubTxt}</small>`;
       b.addEventListener('pointerenter', () => {
         if (store.floorPickerOpen) {
           scene3d.setFloorPickerHover?.({ kind: 'workshop', workshopId: ws.id, levelId: ws.levelId });
@@ -5884,6 +5904,29 @@ function renderLevelsBar() {
         row.append(ghostBtn, visBtn);
       }
 
+      const roofWsBtn = document.createElement('button');
+      roofWsBtn.type = 'button';
+      roofWsBtn.className = `lv-icon-btn lv-roof-btn${ws.roofEnabled ? ' on' : ''}`;
+      roofWsBtn.title = t('ws_roof_toggle_tip');
+      roofWsBtn.dataset.wsRoof = ws.id;
+      roofWsBtn.innerHTML = iconSvg('roof', 'ico xs');
+      roofWsBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (!guardNotViewOnlyShare()) return;
+        const r = store.toggleWorkshopRoof(ws.id);
+        if (!r) return;
+        if (r.blockedByUpperFloor) {
+          toast('Xưởng này đã có sàn tầng trên đè kín', true);
+          return;
+        }
+        const curSelSlab = store.selectedSlabId ? (store.factory.slabs || []).find(x => x.id === store.selectedSlabId) : null;
+        if (curSelSlab) syncBuildBarToSlab(curSelSlab);
+        renderLevelsBar();
+        toast(r.roofEnabled
+          ? t('ws_roof_closed_toast', { ws: dispName, elev: fmtM(r.roofTopMm) })
+          : t('ws_roof_opened_toast', { ws: dispName }));
+      });
+
       const upWsBtn = document.createElement('button');
       upWsBtn.type = 'button';
       upWsBtn.className = 'lv-icon-btn lv-up-ws-btn';
@@ -5897,6 +5940,9 @@ function renderLevelsBar() {
         if (!res) return;
         syncGroundPlaneToActiveLevel();
         renderLevelsBar();
+        if (res.created) {
+          toast(t('ws_upper_added_toast', { ws: dispName, elev: fmtM(res.elevationMm ?? res.level?.elevation ?? 0) }));
+        }
         if (store.floorPickerOpen) {
           scene3d.flyToFloorStackOverview?.(520);
         } else {
@@ -5915,7 +5961,7 @@ function renderLevelsBar() {
         editingWorkshopId = editingWorkshopId === ws.id ? null : ws.id;
         renderLevelInlineEditor();
       });
-      row.append(upWsBtn, editBtn);
+      row.append(roofWsBtn, upWsBtn, editBtn);
       list.appendChild(row);
     }
 
@@ -5923,13 +5969,21 @@ function renderLevelsBar() {
     if (wsLvBar) {
       wsLvBar.innerHTML = '';
       wsLvBar.classList.remove('hidden');
+      const storyCountMap = new Map();
+      for (const lv of levelsAsc) {
+        const sIdx = store.getLevelStoryIndex ? store.getLevelStoryIndex(lv.id) : 1;
+        storyCountMap.set(sIdx, (storyCountMap.get(sIdx) || 0) + 1);
+      }
       levelsAsc.forEach((lv, i) => {
         const chip = document.createElement('button');
         chip.type = 'button';
-        const tag = formatLevelShortTag(i + 1);
+        const sIdx = store.getLevelStoryIndex ? store.getLevelStoryIndex(lv.id) : (i + 1);
+        const tag = (storyCountMap.get(sIdx) || 0) > 1
+          ? `${formatLevelShortTag(sIdx)}·+${fmtM(lv.elevation)}m`
+          : formatLevelShortTag(sIdx);
         chip.className = `ws-lv-chip${store.activeLevelId === lv.id ? ' active' : ''}`;
         chip.dataset.wsDrawLv = lv.id;
-        chip.title = t('ws_draw_on_level_tip', { lv: localizeLevelName(lv.name) });
+        chip.title = `${t('ws_draw_on_level_tip', { lv: localizeLevelName(lv.name) })} (+${fmtM(lv.elevation)}m)`;
         chip.textContent = tag;
         chip.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -5943,12 +5997,13 @@ function renderLevelsBar() {
         });
         wsLvBar.appendChild(chip);
       });
+      const maxStoryNow = Math.max(1, ...levelsAsc.map(lv => (store.getLevelStoryIndex ? store.getLevelStoryIndex(lv.id) : 1)));
       const addTopChip = document.createElement('button');
       addTopChip.type = 'button';
       addTopChip.className = 'ws-lv-chip add-top';
       addTopChip.dataset.wsDrawNewTop = '1';
       addTopChip.title = t('ws_draw_new_top_tip');
-      addTopChip.textContent = `+${formatLevelShortTag(levelsAsc.length + 1)}`;
+      addTopChip.textContent = `+${formatLevelShortTag(maxStoryNow + 1)}`;
       addTopChip.addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (!guardNotViewOnlyShare()) return;
@@ -5971,7 +6026,7 @@ function renderLevelsBar() {
   document.getElementById('wsTargetLevelBar')?.classList.add('hidden');
 
   if (lblActive) {
-    const lvIdx = Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
+    const lvIdx = store.getLevelStoryIndex ? store.getLevelStoryIndex(activeLv?.id) : Math.max(1, levelsAsc.findIndex(l => l.id === activeLv?.id) + 1);
     lblActive.textContent = formatLevelShortTag(lvIdx);
     const btnLv = document.getElementById('btnLevelToggle');
     if (btnLv) {
@@ -5981,7 +6036,7 @@ function renderLevelsBar() {
   }
 
   for (const lv of levelsDesc) {
-    const idx = Math.max(1, levelsAsc.findIndex(x => x.id === lv.id) + 1);
+    const idx = store.getLevelStoryIndex ? store.getLevelStoryIndex(lv.id) : Math.max(1, levelsAsc.findIndex(x => x.id === lv.id) + 1);
     const shortTag = formatLevelShortTag(idx);
     const dispMode = store.getUnexplodedLevelDisplayMode(lv.id);
     const isAct = store.activeLevelId === lv.id;
@@ -6369,6 +6424,36 @@ function initBuildToolbar() {
       toast(t('ws_unmerged_toast'));
     }
   });
+  document.getElementById('btnToggleEditSlabRoof')?.addEventListener('click', () => {
+    if (!store.selectedSlabId) return;
+    const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+    if (!s) return;
+    const wsId = store.resolveWorkshopIdForSlab?.(s);
+    if (!wsId) return;
+    const ws = store.getWorkshopById?.(wsId);
+    const r = store.toggleWorkshopRoof(wsId);
+    if (!r) return;
+    if (r.blockedByUpperFloor) {
+      toast('Xưởng này đã có sàn tầng trên đè kín', true);
+      return;
+    }
+    const dispName = ws?.customName || s.name || t('workshop_prefix');
+    syncBuildBarToSlab(s);
+    renderLevelsBar();
+    toast(r.roofEnabled
+      ? t('ws_roof_closed_toast', { ws: dispName, elev: fmtM(r.roofTopMm) })
+      : t('ws_roof_opened_toast', { ws: dispName }));
+  });
+  document.getElementById('selEditSlabRoofStyle')?.addEventListener('change', (e) => {
+    if (!store.selectedSlabId) return;
+    const s = (store.factory.slabs || []).find(x => x.id === store.selectedSlabId);
+    if (!s) return;
+    const wsId = store.resolveWorkshopIdForSlab?.(s);
+    if (!wsId) return;
+    store.setWorkshopRoofStyle(wsId, e.target.value === 'metal' ? 'metal' : 'flat');
+    syncBuildBarToSlab(s);
+    renderLevelsBar();
+  });
   document.getElementById('btnDeleteEditSlab')?.addEventListener('click', () => {
     if (!store.selectedSlabId) return;
     store.deleteSlab(store.selectedSlabId);
@@ -6512,7 +6597,7 @@ function initBuildToolbar() {
     const hM = Math.max(0.5, Math.min(15, parseFloat(e.target.value) || 3.6));
     store.snapshot();
     pt.height = Math.round(hM * 1000);
-    store.syncUpperLevelsToWallHeight?.(pt.levelId || 'lv-1');
+    store.syncUpperLevelsToWallHeight?.(pt.levelId || 'lv-1', pt);
     syncGroundPlaneToActiveLevel();
     renderLevelsBar();
     store.emit('geometry');
@@ -7102,15 +7187,16 @@ stage.addEventListener('pointerdown', (e) => {
     hideAccPanel();
   }
 
-  // 00. Tương tác lớp phủ Nền Bản Vẽ 2D ('calibrateUnderlay' / 'moveUnderlay') và Đường gióng (phím L)
+  // 00. Tương tác lớp phủ Nền Bản Vẽ 2D ('calibrateUnderlay' / 'moveUnderlay') và Đường gióng (phím L: ngang & đo cao Z)
   if (st.mode === 'drawGuideLine') {
     if (e.button === 2) {
       if (st.guideStart) {
         st.guideStart = null;
         st.guideHover = null;
         st.guideLenTyped = '';
+        st.guideVertical = false;
         scene3d.setGuideDraftOverlay?.(null, 0);
-        hint(t('guide_line_hint'));
+        hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
       } else {
         exitGuideLineMode();
       }
@@ -7120,23 +7206,41 @@ stage.addEventListener('pointerdown', (e) => {
       scene3d.controls.enabled = false;
       const lvId = store.activeLevelId || 'lv-1';
       const lvElev = store.getLevelElevationMm(lvId);
-      const gp = rectPointAtElev(e.clientX, e.clientY, lvElev) || groundPointAt(e.clientX, e.clientY);
-      if (gp) {
-        const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
-        const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y) };
-        if (!st.guideStart) {
+      if (!st.guideStart) {
+        const gp = groundPointAt(e.clientX, e.clientY);
+        if (gp) {
+          const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
+          const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y), z: 0 };
           st.guideStart = rawPt;
           st.guideHover = rawPt;
           st.guideLenTyped = '';
-          scene3d.setGuideDraftOverlay?.({ ax: rawPt.x, ay: rawPt.y }, lvElev);
+          scene3d.setGuideDraftOverlay?.({ ax: rawPt.x, ay: rawPt.y, az: 0, vertical: Boolean(st.guideVertical || e.shiftKey) }, lvElev);
+        }
+      } else {
+        const isVert = Boolean(st.guideVertical || e.shiftKey);
+        if (isVert) {
+          const vPt = resolveVerticalGuidePointAt(e.clientX, e.clientY, st.guideStart.x, st.guideStart.y, lvId, e.altKey);
+          if (vPt) {
+            commitGuideLineSegment(st.guideStart, vPt);
+            st.guideStart = null;
+            st.guideHover = null;
+            st.guideLenTyped = '';
+            scene3d.setGuideDraftOverlay?.(null, 0);
+            hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
+          }
         } else {
-          const ptB = (e.altKey || anch.snapped) ? rawPt : applyOrthoPoint(st.guideStart, rawPt);
-          commitGuideLineSegment(st.guideStart, ptB);
-          st.guideStart = null;
-          st.guideHover = null;
-          st.guideLenTyped = '';
-          scene3d.setGuideDraftOverlay?.(null, 0);
-          hint(t('guide_line_hint'));
+          const gp = groundPointAt(e.clientX, e.clientY);
+          if (gp) {
+            const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
+            const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y), z: st.guideStart.z || 0 };
+            const ptB = (e.altKey || anch.snapped) ? rawPt : { ...applyOrthoPoint(st.guideStart, rawPt), z: st.guideStart.z || 0 };
+            commitGuideLineSegment(st.guideStart, ptB);
+            st.guideStart = null;
+            st.guideHover = null;
+            st.guideLenTyped = '';
+            scene3d.setGuideDraftOverlay?.(null, 0);
+            hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
+          }
         }
       }
       scene3d.controls.enabled = true;
@@ -7689,20 +7793,49 @@ window.addEventListener('pointermove', (e) => {
   if (st.mode === 'drawGuideLine') {
     const lvId = store.activeLevelId || 'lv-1';
     const lvElev = store.getLevelElevationMm(lvId);
-    const gp = rectPointAtElev(e.clientX, e.clientY, lvElev) || groundPointAt(e.clientX, e.clientY);
-    if (gp) {
-      const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
-      const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y) };
-      if (st.guideStart) {
-        const ptB = (e.altKey || anch.snapped) ? rawPt : applyOrthoPoint(st.guideStart, rawPt);
+    if (st.guideStart) {
+      const isVert = Boolean(st.guideVertical || e.shiftKey);
+      if (isVert) {
+        const vPt = resolveVerticalGuidePointAt(e.clientX, e.clientY, st.guideStart.x, st.guideStart.y, lvId, e.altKey);
+        if (vPt) {
+          st.guideHover = vPt;
+          scene3d.setGuideDraftOverlay?.({
+            ax: st.guideStart.x,
+            ay: st.guideStart.y,
+            az: st.guideStart.z || 0,
+            bx: vPt.x,
+            by: vPt.y,
+            bz: vPt.z,
+            vertical: true
+          }, lvElev);
+          const dzMm = Math.round(Math.abs(vPt.z - (st.guideStart.z || 0)));
+          const snapTag = vPt.snapLabel ? ` [${vPt.snapLabel}]` : '';
+          const typedTxt = st.guideLenTyped ? ` · Nhập: ${st.guideLenTyped} m → Enter` : '';
+          hint(`📏 ↕ ${(dzMm / 1000).toFixed(2)} m (${dzMm} mm)${snapTag}${typedTxt}`);
+        }
+        return;
+      }
+      const gp = groundPointAt(e.clientX, e.clientY);
+      if (gp) {
+        const anch = snapBuildPointToAnchors(gp, 50, e.altKey);
+        const rawPt = { x: Math.round(anch.x), y: Math.round(anch.y), z: st.guideStart.z || 0 };
+        const ptB = (e.altKey || anch.snapped) ? rawPt : { ...applyOrthoPoint(st.guideStart, rawPt), z: st.guideStart.z || 0 };
         st.guideHover = ptB;
-        scene3d.setGuideDraftOverlay?.({ ax: st.guideStart.x, ay: st.guideStart.y, bx: ptB.x, by: ptB.y }, lvElev);
+        scene3d.setGuideDraftOverlay?.({
+          ax: st.guideStart.x,
+          ay: st.guideStart.y,
+          az: st.guideStart.z || 0,
+          bx: ptB.x,
+          by: ptB.y,
+          bz: ptB.z || 0,
+          vertical: false
+        }, lvElev);
         const dx = ptB.x - st.guideStart.x;
         const dy = ptB.y - st.guideStart.y;
         const lenMm = Math.round(Math.hypot(dx, dy));
         const angDeg = Math.round(Math.abs(Math.atan2(dy, dx) * 180 / Math.PI));
         const typedTxt = st.guideLenTyped ? ` · Nhập: ${st.guideLenTyped} m → Enter` : '';
-        hint(`📏 ${(lenMm / 1000).toFixed(2)} m (${lenMm} mm) · ${angDeg}°${typedTxt}`);
+        hint(`📏 ${(lenMm / 1000).toFixed(2)} m (${lenMm} mm) · ${angDeg}° · Z/Shift: ↕${typedTxt}`);
       }
     }
     return;
@@ -8771,46 +8904,93 @@ window.addEventListener('keydown', (e) => {
       exitGuideLineMode();
       return;
     }
+    if (k === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      st.guideVertical = !st.guideVertical;
+      toast(st.guideVertical ? '📏 ↕ Z' : '📏 ↔ XY');
+      if (st.guideStart) {
+        const lvId = store.activeLevelId || 'lv-1';
+        const lvElev = store.getLevelElevationMm(lvId);
+        scene3d.setGuideDraftOverlay?.({
+          ax: st.guideStart.x,
+          ay: st.guideStart.y,
+          az: st.guideStart.z || 0,
+          bx: st.guideVertical ? st.guideStart.x : (st.guideHover?.x ?? st.guideStart.x),
+          by: st.guideVertical ? st.guideStart.y : (st.guideHover?.y ?? st.guideStart.y),
+          bz: st.guideVertical ? (st.guideHover?.z ?? 0) : (st.guideStart.z || 0),
+          vertical: st.guideVertical
+        }, lvElev);
+      }
+      hint(st.guideVertical ? '📏 ↕ Z (Đo chiều cao) · Nhập mét + Enter' : `${t('guide_line_hint')} · Z / Shift: ↕`);
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !st.guideStart) {
+      e.preventDefault();
+      const lvId = store.activeLevelId || 'lv-1';
+      for (let i = cadGuideLines.length - 1; i >= 0; i--) {
+        if ((cadGuideLines[i]?.levelId || 'lv-1') === lvId) {
+          cadGuideLines.splice(i, 1);
+          syncGuideLinesTo3D();
+          toast(`${t('guide_line_clear')} (-1)`);
+          break;
+        }
+      }
+      return;
+    }
     if (st.guideStart) {
       if (/^[0-9.,]$/.test(e.key)) {
         e.preventDefault();
         st.guideLenTyped = (st.guideLenTyped || '') + (e.key === ',' ? '.' : e.key);
-        hint(`📏 ${st.guideLenTyped} m → Enter`);
+        hint(st.guideVertical ? `📏 ↕ ${st.guideLenTyped} m → Enter` : `📏 ${st.guideLenTyped} m → Enter`);
         return;
       }
       if (e.key === 'Backspace') {
         e.preventDefault();
         if (st.guideLenTyped) {
           st.guideLenTyped = st.guideLenTyped.slice(0, -1);
-          hint(st.guideLenTyped ? `📏 ${st.guideLenTyped} m → Enter` : t('guide_line_hint'));
+          hint(st.guideLenTyped ? `📏 ${st.guideVertical ? '↕ ' : ''}${st.guideLenTyped} m → Enter` : `${t('guide_line_hint')} · Z / Shift: ↕`);
         } else {
           st.guideStart = null;
           st.guideHover = null;
           scene3d.setGuideDraftOverlay?.(null, 0);
-          hint(t('guide_line_hint'));
+          hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
         }
         return;
       }
       if (e.key === 'Enter') {
         e.preventDefault();
         const meters = parseFloat(st.guideLenTyped || '');
-        if (Number.isFinite(meters) && meters >= 0.05 && st.guideHover) {
-          const dx = st.guideHover.x - st.guideStart.x;
-          const dy = st.guideHover.y - st.guideStart.y;
-          const dist = Math.hypot(dx, dy);
-          const ux = dist > 1 ? dx / dist : 1;
-          const uy = dist > 1 ? dy / dist : 0;
+        if (Number.isFinite(meters) && meters >= 0.05) {
           const lenMm = Math.round(meters * 1000);
-          const ptB = {
-            x: Math.round(st.guideStart.x + ux * lenMm),
-            y: Math.round(st.guideStart.y + uy * lenMm)
-          };
-          commitGuideLineSegment(st.guideStart, ptB);
-          st.guideStart = null;
-          st.guideHover = null;
-          st.guideLenTyped = '';
-          scene3d.setGuideDraftOverlay?.(null, 0);
-          hint(t('guide_line_hint'));
+          let ptB;
+          if (st.guideVertical || e.shiftKey) {
+            const curDz = (st.guideHover?.z ?? (st.guideStart.z || 0) + 1000) - (st.guideStart.z || 0);
+            const sign = curDz < -20 ? -1 : 1;
+            ptB = {
+              x: st.guideStart.x,
+              y: st.guideStart.y,
+              z: Math.max(0, Math.round((st.guideStart.z || 0) + sign * lenMm))
+            };
+          } else if (st.guideHover) {
+            const dx = st.guideHover.x - st.guideStart.x;
+            const dy = st.guideHover.y - st.guideStart.y;
+            const dist = Math.hypot(dx, dy);
+            const ux = dist > 1 ? dx / dist : 1;
+            const uy = dist > 1 ? dy / dist : 0;
+            ptB = {
+              x: Math.round(st.guideStart.x + ux * lenMm),
+              y: Math.round(st.guideStart.y + uy * lenMm),
+              z: st.guideStart.z || 0
+            };
+          }
+          if (ptB) {
+            commitGuideLineSegment(st.guideStart, ptB);
+            st.guideStart = null;
+            st.guideHover = null;
+            st.guideLenTyped = '';
+            scene3d.setGuideDraftOverlay?.(null, 0);
+            hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
+          }
         }
         return;
       }
@@ -16521,7 +16701,97 @@ window.addEventListener('paste', (ev) => {
   }
 });
 
-// ==================== WAVE 50B: ĐƯỜNG GIÓNG KHOẢNG CÁCH (PHÍM L) ====================
+// ==================== WAVE 50B + WAVE 53: ĐƯỜNG GIÓNG KHOẢNG CÁCH NGANG & CHIỀU CAO (PHÍM L) ====================
+let _vGuideScratch = null;
+function resolveVerticalGuidePointAt(clientX, clientY, anchorXMm, anchorYMm, levelId = 'lv-1', freeNoSnap = false) {
+  if (!scene3d?.THREE || !scene3d?.camera || !canvas) return null;
+  const THREE = scene3d.THREE;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  if (!_vGuideScratch) {
+    _vGuideScratch = {
+      camDir: new THREE.Vector3(),
+      horizN: new THREE.Vector3(),
+      anchorM: new THREE.Vector3(),
+      plane: new THREE.Plane(),
+      hitM: new THREE.Vector3()
+    };
+  }
+  const ndc = {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1
+  };
+  scene3d.raycaster.setFromCamera(ndc, scene3d.camera);
+  scene3d.camera.getWorldDirection(_vGuideScratch.camDir);
+  _vGuideScratch.horizN.set(_vGuideScratch.camDir.x, 0, _vGuideScratch.camDir.z);
+  if (_vGuideScratch.horizN.lengthSq() < 1e-6) _vGuideScratch.horizN.set(0, 0, 1);
+  _vGuideScratch.horizN.normalize();
+  const lvVisElevMm = store.getLevelElevationMm ? store.getLevelElevationMm(levelId) : 0;
+  const lvRealElevMm = store.getLevelRealElevationMm ? store.getLevelRealElevationMm(levelId) : lvVisElevMm;
+  _vGuideScratch.anchorM.set(anchorXMm * MM, lvVisElevMm * MM, anchorYMm * MM);
+  _vGuideScratch.plane.setFromNormalAndCoplanarPoint(_vGuideScratch.horizN, _vGuideScratch.anchorM);
+  if (!scene3d.raycaster.ray.intersectPlane(_vGuideScratch.plane, _vGuideScratch.hitM)) return null;
+  let relZMm = Math.max(0, Math.round(_vGuideScratch.hitM.y / MM - lvVisElevMm));
+  let snapLabel = '';
+
+  if (!freeNoSnap) {
+    const candidates = [{ z: 0, label: '0m' }];
+    // 1. Cao độ các tầng khác (bao gồm tầng lệch cốt)
+    for (const lv of store.factory.levels || []) {
+      if (!lv) continue;
+      const d = Math.round((Number(lv.elevation) || 0) - lvRealElevMm);
+      if (d > 20) candidates.push({ z: d, label: localizeLevelName(lv.name) });
+    }
+    // 2. Đỉnh tường & đỉnh mái xưởng quanh vị trí đo
+    for (const pt of store.factory.paths || []) {
+      if (!pt || pt.kind !== 'wall' || (pt.levelId || 'lv-1') !== levelId) continue;
+      const pts = pt.points || [];
+      let nearWall = false;
+      for (let i = 0; i < pts.length; i++) {
+        if (Math.hypot(pts[i].x - anchorXMm, pts[i].y - anchorYMm) <= 2200) { nearWall = true; break; }
+        if (i < pts.length - 1) {
+          const ax = pts[i].x, ay = pts[i].y, bx = pts[i + 1].x, by = pts[i + 1].y;
+          const dx = bx - ax, dy = by - ay;
+          const len2 = dx * dx + dy * dy;
+          const tSeg = len2 > 1 ? Math.max(0, Math.min(1, ((anchorXMm - ax) * dx + (anchorYMm - ay) * dy) / len2)) : 0;
+          if (Math.hypot(anchorXMm - (ax + tSeg * dx), anchorYMm - (ay + tSeg * dy)) <= 1800) { nearWall = true; break; }
+        }
+      }
+      if (nearWall) {
+        candidates.push({ z: Math.round(Number(pt.height || 3600)), label: t('wall') });
+      }
+    }
+    const wsId = store.resolveWorkshopIdForPoint?.(levelId, anchorXMm, anchorYMm);
+    if (wsId && store.computeWorkshopWallTopStepMm) {
+      candidates.push({ z: store.computeWorkshopWallTopStepMm(wsId, levelId), label: t('ws_roof_lbl') });
+    }
+    // 3. Đỉnh thiết bị / kệ / máy lân cận (<= 2.2m)
+    for (const p of store.factory.parts || []) {
+      if (!p || (p.levelId || 'lv-1') !== levelId) continue;
+      if (Math.hypot((Number(p.x) || 0) - anchorXMm, (Number(p.y) || 0) - anchorYMm) <= Math.max(2200, Math.max(p.l || 0, p.w || 0) * 0.75)) {
+        const topZ = Math.round((Number(p.z) || 0) + (Number(p.h) || 0));
+        if (topZ >= 100) candidates.push({ z: topZ, label: p.name || p.assetId || '' });
+      }
+    }
+    let bestCand = null;
+    let bestDiff = 180;
+    for (const c of candidates) {
+      const diff = Math.abs(relZMm - c.z);
+      if (diff <= bestDiff) {
+        bestDiff = diff;
+        bestCand = c;
+      }
+    }
+    if (bestCand) {
+      relZMm = bestCand.z;
+      snapLabel = bestCand.label;
+    } else {
+      relZMm = Math.round(relZMm / 50) * 50;
+    }
+  }
+  return { x: anchorXMm, y: anchorYMm, z: Math.max(0, relZMm), snapLabel };
+}
+
 function startGuideLineMode() {
   if (workspaceMode === 'present') setWorkspaceMode('furnish');
   if (buildTool) setBuildTool(null);
@@ -16531,9 +16801,10 @@ function startGuideLineMode() {
   st.guideStart = null;
   st.guideHover = null;
   st.guideLenTyped = '';
+  st.guideVertical = false;
   document.getElementById('btnGuideLineTool')?.classList.add('active');
   canvas.style.cursor = 'crosshair';
-  hint(t('guide_line_hint'));
+  hint(`${t('guide_line_hint')} · Z / Shift: ↕`);
   syncGuideLinesTo3D();
 }
 
@@ -16542,6 +16813,7 @@ function exitGuideLineMode() {
   st.guideStart = null;
   st.guideHover = null;
   st.guideLenTyped = '';
+  st.guideVertical = false;
   scene3d?.setGuideDraftOverlay?.(null, 0);
   scene3d?.setActiveSnapAnchorHighlight?.(null);
   document.getElementById('btnGuideLineTool')?.classList.remove('active');
@@ -16552,19 +16824,27 @@ function exitGuideLineMode() {
 
 function commitGuideLineSegment(ptA, ptB) {
   if (!ptA || !ptB) return false;
-  const lenMm = Math.round(Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y));
+  const az = Math.round(Number(ptA.z) || 0);
+  const bz = Math.round(Number(ptB.z) || 0);
+  const dx = ptB.x - ptA.x;
+  const dy = ptB.y - ptA.y;
+  const dz = bz - az;
+  const lenMm = Math.round(Math.hypot(dx, dy, dz));
   if (lenMm < 20) return false;
   const lvId = store.activeLevelId || 'lv-1';
+  const isVert = Math.abs(dz) >= 20 && Math.hypot(dx, dy) < 30;
   cadGuideLines.push({
     id: `gl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     levelId: lvId,
     ax: Math.round(ptA.x),
     ay: Math.round(ptA.y),
+    az,
     bx: Math.round(ptB.x),
-    by: Math.round(ptB.y)
+    by: Math.round(ptB.y),
+    bz
   });
   syncGuideLinesTo3D();
-  toast(`📏 ${(lenMm / 1000).toFixed(2)} m`);
+  toast(isVert ? `📏 ↕ ${(Math.abs(dz) / 1000).toFixed(2)} m` : `📏 ${(lenMm / 1000).toFixed(2)} m`);
   return true;
 }
 
