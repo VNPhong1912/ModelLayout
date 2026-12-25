@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Layout Studio 3D</title>
+  <link rel="icon" href="data:," />
   <script>
     try {
       var _t = localStorage.getItem('fc_theme');
@@ -542,6 +543,10 @@
           <button type="button" id="btnMultiSpawnLower" class="sel-smart-btn" data-i18n-title="sel_btn_aux_lower_tip" title="Tạo băng tải phụ dưới gầm (-11cm) khớp cụm đã chọn">⬇ <span data-i18n="sel_btn_aux_lower">Phụ Dưới</span></button>
         </div>
         <div id="multiBatchEdit" class="multi-batch-row hidden">
+          <select id="selBatchConvField" class="batch-field-sel hidden">
+            <option value="conv_pitch" data-i18n="sel_batch_mode_pitch">Nhịp</option>
+            <option value="conv_height" data-i18n="sel_batch_mode_height">Cao H</option>
+          </select>
           <span id="lblBatchField" data-i18n="sel_batch_ct">Chu kỳ (s):</span>
           <input type="number" id="inpBatchVal" step="0.2" min="0.1" />
           <button type="button" id="btnApplyBatch" data-i18n="apply_all">Áp dụng</button>
@@ -561,6 +566,9 @@
           <span>m</span>
           <button type="button" data-stretch="-500">-0.5</button>
           <button type="button" data-stretch="500">+0.5</button>
+          <span class="scrub-lbl" data-scrub-target="inpQuickHeightM" data-scrub-step="0.05" data-i18n="conv_height_short">Cao H</span>
+          <input type="number" id="inpQuickHeightM" step="0.05" min="0.22" max="1.8" style="width:54px;" />
+          <span>m</span>
           <button type="button" id="btnMatchUpperChain" class="sel-smart-btn" data-i18n-title="sel_btn_match_chain_tip" title="Tự khớp tổng chiều dài toàn bộ chuỗi băng tải + lò hàn + máy bên trên">📏 <span data-i18n="sel_btn_match_chain">Khớp tuyến</span></button>
           <button type="button" id="btnSpawnUpperDeck" class="sel-smart-btn" data-i18n-title="sel_btn_upper_deck" title="Tạo băng tải nằm tầng trên (hoặc hạ xuống sàn)">⬆ <span data-i18n="sel_btn_upper_deck">Phụ Trên/Dưới</span></button>
           <span class="sel-adv scrub-lbl" data-scrub-target="inpQuickWidM" data-scrub-step="0.05" data-i18n="width">Rộng</span>
@@ -581,6 +589,11 @@
             <input type="number" id="inpDimHM" step="0.02" min="0.02" max="5" />
             <span>m</span>
           </span>
+          <span id="wrapDimZ" class="dim-h-wrap hidden">
+            <span class="scrub-lbl" data-scrub-target="inpDimZM" data-scrub-step="0.05" data-i18n="win_sill_z" data-i18n-title="win_sill_z_tip" title="Cao độ bệ cửa sổ tính từ mặt sàn tầng (m)">Bệ Z</span>
+            <input type="number" id="inpDimZM" step="0.05" min="0" max="4" />
+            <span>m</span>
+          </span>
         </div>
 
         <div id="selCurveRow" class="sel-curve-row hidden">
@@ -596,9 +609,22 @@
             <button type="button" data-curve-angle="135">135°</button>
             <button type="button" data-curve-angle="180">180°</button>
           </div>
+          <span class="scrub-lbl" data-scrub-target="inpCurveHeightM" data-scrub-step="0.05" data-i18n="conv_height_short">Cao H</span>
+          <input type="number" id="inpCurveHeightM" step="0.05" min="0.22" max="1.8" style="width:54px;" />
+          <span>m</span>
           <span class="sel-adv scrub-lbl" data-scrub-target="inpCurveBeltW" data-scrub-step="0.05" data-i18n="width">Rộng</span>
           <input type="number" id="inpCurveBeltW" class="sel-adv" step="0.05" min="0.3" max="1.2" style="width:54px;" />
           <span class="sel-adv">m</span>
+        </div>
+
+        <div id="selConvHeightRow" class="sel-stretch-row hidden">
+          <span class="scrub-lbl" data-scrub-target="inpFixedConvHM" data-scrub-step="0.05" data-i18n="conv_height_short">Cao H</span>
+          <input type="number" id="inpFixedConvHM" step="0.05" min="0.22" max="1.8" style="width:58px;" />
+          <span>m</span>
+          <button type="button" data-conv-h-preset="720">0.72</button>
+          <button type="button" data-conv-h-preset="800">0.80</button>
+          <button type="button" data-conv-h-preset="900">0.90</button>
+          <button type="button" id="btnFixedConvSyncH" class="sel-smart-btn" data-i18n-title="conv_sync_chain_h_tip" title="Áp dụng chiều cao chân hiện tại cho toàn bộ chuỗi băng tải nối liền">↕ <span data-i18n="conv_sync_chain_h">Đồng bộ H chuyền</span></button>
         </div>
 
         <div id="selSemiAutoRow" class="sel-semiauto-row hidden">

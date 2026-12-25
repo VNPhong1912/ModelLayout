@@ -1555,7 +1555,7 @@ export class FactorySimEngine {
       const lvM = nodeM.part.levelId || 'lv-1';
       const lvElevM = this._getRealLevelElevMm(lvM);
       const portsM = portsByPart.get(nodeM.part.id) || [];
-      const myP = portsM.find(p => p.kind === portKind && (p.localY >= 0.45 || (p.z - lvElevM) >= 450));
+      const myP = portsM.find(p => p.kind === portKind && (!nodeM.isLifter || p.localY >= 0.45 || (p.z - lvElevM) >= 450));
       if (!myP) return false;
       const wantKind = portKind === 'out' ? 'in' : 'out';
       const wx = myP.x * 0.001;
@@ -1722,7 +1722,7 @@ export class FactorySimEngine {
         if (rInP && rOutP) {
           const cPorts = portsByPart.get(cand.part.id) || [];
           for (const cp of cPorts) {
-            if (cp.localY < 0.45 && (cp.z - lvElevR) < 450) continue;
+            if (cand.isLifter && cp.localY < 0.45 && (cp.z - lvElevR) < 450) continue;
             if (cp.kind === 'out' && Math.hypot(cp.x - rInP.x, cp.y - rInP.y) <= 420 && (cp.dirX * rInP.dirX + cp.dirY * rInP.dirY) <= -0.50) {
               normalScore += 4;
             } else if (cp.kind === 'in' && Math.hypot(cp.x - rOutP.x, cp.y - rOutP.y) <= 420 && (cp.dirX * rOutP.dirX + cp.dirY * rOutP.dirY) <= -0.50) {
@@ -1774,7 +1774,7 @@ export class FactorySimEngine {
       const lvIdA = nodeA.part.levelId || 'lv-1';
       const lvElevA = this._getRealLevelElevMm(lvIdA);
       const portsA = portsByPart.get(idA) || [];
-      const outlets = portsA.filter(p => (p.kind === 'out' || p.kind === 'bi') && (p.localY >= 0.45 || (p.z - lvElevA) >= 450));
+      const outlets = portsA.filter(p => (p.kind === 'out' || p.kind === 'bi') && (!nodeA.isLifter || p.localY >= 0.45 || (p.z - lvElevA) >= 450));
       for (const outP of outlets) {
         let bestId = null;
         let bestDist = 420;
@@ -1793,7 +1793,7 @@ export class FactorySimEngine {
           const lvElevB = this._getRealLevelElevMm(nodeB.part.levelId || 'lv-1');
           const portsB = portsByPart.get(idB) || [];
           for (const inP of portsB) {
-            if (inP.kind === 'out' || (inP.localY < 0.45 && (inP.z - lvElevB) < 450)) continue;
+            if (inP.kind === 'out' || (nodeB.isLifter && inP.localY < 0.45 && (inP.z - lvElevB) < 450)) continue;
             const dXY = Math.hypot(inP.x - outP.x, inP.y - outP.y);
             const dZ = Math.abs(inP.z - outP.z);
             const maxDZ = (deckA !== 'floor' || deckB !== 'floor') ? 85 : 240;

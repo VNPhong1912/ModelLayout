@@ -250,10 +250,22 @@ export class FloorDewarpController {
     fileInp.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      const url = URL.createObjectURL(file);
+      if (this._mediaUrl) {
+        this.videoEl.onloadedmetadata = this.videoEl.onseeked = this.videoEl.onerror = null;
+        this.videoEl.removeAttribute('src');
+        this.videoEl.load();
+        URL.revokeObjectURL(this._mediaUrl);
+      }
+      const url = this._mediaUrl = URL.createObjectURL(file);
+      const release = () => {
+        if (this._mediaUrl !== url) return;
+        URL.revokeObjectURL(url);
+        this._mediaUrl = null;
+      };
 
       if (file.type.startsWith('video/')) {
         scrubWrap.style.display = 'flex';
+        this.videoEl.onerror = release;
         this.videoEl.src = url;
         this.videoEl.onloadedmetadata = () => {
           timeSlider.max = String(this.videoEl.duration || 10);
@@ -270,7 +282,10 @@ export class FloorDewarpController {
       } else {
         scrubWrap.style.display = 'none';
         const img = new Image();
+        img.onerror = release;
         img.onload = () => {
+          if (this._mediaUrl !== url) return;
+          release();
           const maxSide = 1400;
           const s = Math.min(1, maxSide / Math.max(img.width, img.height));
           this.srcCanvas.width = Math.round(img.width * s);

@@ -36,6 +36,9 @@ export function getParametricModuleForPart(partOrTpl) {
   if (aid === 'CNV_JIG_XFER_CROSS_01') return _byModuleId.get('jig_xfer_cross_conveyor');
   if (aid === 'CNV_BALL_TRANSFER_01') return _byModuleId.get('ball_transfer_table');
   if (aid === 'CNV_CURVE_90_01' || aid === 'CNV_CURVE_180_01') return _byModuleId.get('curved_conveyor');
+  if (aid === 'CNV_ROLLER_2M_01') return _byModuleId.get('roller_2m_conveyor');
+  if (aid === 'CNV_GATE_PASS_01') return _byModuleId.get('gate_pass_conveyor');
+  if (aid === 'CNV_TRANSFER_T_01') return _byModuleId.get('transfer_t_conveyor');
   if (partOrTpl.tplId && _byTplId.has(partOrTpl.tplId)) {
     return _byTplId.get(partOrTpl.tplId);
   }

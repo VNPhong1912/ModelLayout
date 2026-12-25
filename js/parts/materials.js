@@ -15,8 +15,14 @@ export function getMechanicalMaterials(THREE) {
   const brushedRoughMap = pbr.brushedRoughMap || null;
   const brushedBumpMap = pbr.brushedBumpMap || null;
   const powderRoughMap = pbr.powderRoughMap || null;
+  const powderBumpMap = pbr.powderBumpMap || null;
   const esdBeltColorMap = pbr.esdBeltColorMap || null;
   const esdBeltBumpMap = pbr.esdBeltBumpMap || null;
+
+  const powderCoatMaps = {
+    ...(powderRoughMap ? { roughnessMap: powderRoughMap } : {}),
+    ...(powderBumpMap ? { bumpMap: powderBumpMap, bumpScale: 0.0025 } : {})
+  };
 
   const std = (color, metalness, roughness, extra = {}) =>
     new THREE.MeshStandardMaterial({
@@ -29,7 +35,8 @@ export function getMechanicalMaterials(THREE) {
 
   pool = {
     // Khung nhôm định hình Anodized bạc xước mịn (40x40, 40x80) kèm rãnh phay & vân xước thật
-    aluminum: std('#dce4ee', 0.84, 0.25, {
+    aluminum: std('#dce4ee', 0.84, 0.24, {
+      envMapIntensity: 1.20,
       ...(brushedRoughMap ? { roughnessMap: brushedRoughMap } : {}),
       ...(brushedBumpMap ? { bumpMap: brushedBumpMap, bumpScale: 0.004 } : {})
     }),
@@ -38,15 +45,18 @@ export function getMechanicalMaterials(THREE) {
     // Rãnh âm chữ T (T-Slot) trên thân nhôm định hình
     tSlot: std('#18202c', 0.48, 0.58),
     // Trục thép tiện / Thanh dẫn hướng Inox 304 sáng bóng
-    stainless: std('#f1f5f9', 0.94, 0.14, brushedRoughMap ? { roughnessMap: brushedRoughMap } : {}),
+    stainless: std('#f1f5f9', 0.94, 0.13, {
+      envMapIntensity: 1.32,
+      ...(brushedRoughMap ? { roughnessMap: brushedRoughMap } : {})
+    }),
     // Bu-lông, ốc mạ kẽm & tấm gá thép dày
     galvanizedSteel: std('#bac6d4', 0.82, 0.26, brushedRoughMap ? { roughnessMap: brushedRoughMap } : {}),
     // Vỏ động cơ giảm tốc sơn tĩnh điện xanh-xám công nghiệp (Powder-Coat micro-grain)
-    motorBody: std('#223347', 0.42, 0.38, powderRoughMap ? { roughnessMap: powderRoughMap } : {}),
+    motorBody: std('#223347', 0.42, 0.38, powderCoatMaps),
     // Hộp giảm tốc nhôm đúc sơn xám đậm
-    gearbox: std('#3b495c', 0.58, 0.33, powderRoughMap ? { roughnessMap: powderRoughMap } : {}),
+    gearbox: std('#3b495c', 0.58, 0.33, powderCoatMaps),
     // Gối đỡ vòng bi gang đúc (UCFL / UCP Bearing Housing)
-    bearingCast: std('#1b2430', 0.52, 0.48, powderRoughMap ? { roughnessMap: powderRoughMap } : {}),
+    bearingCast: std('#1b2430', 0.52, 0.48, powderCoatMaps),
     // Dải băng tải PVC xanh lục công nghiệp đậm sắc nét chuẩn phòng sạch (tách nổi rõ với sàn & khung nhôm)
     pvcBeltGreen: std('#0b6245', 0.04, 0.56, {
       envMapIntensity: 0.26,
@@ -69,11 +79,11 @@ export function getMechanicalMaterials(THREE) {
     // Tấm trượt đỡ mặt băng bằng inox dưới dây belt
     sliderBed: std('#94a3b8', 0.78, 0.28, brushedRoughMap ? { roughnessMap: brushedRoughMap } : {}),
     // Cao su đen bọc lô chủ động & Đế chân tăng chỉnh chống rung
-    rubberBlack: std('#17191d', 0.04, 0.84),
+    rubberBlack: std('#17191d', 0.04, 0.86, { envMapIntensity: 0.25 }),
     // Nhựa kỹ thuật Polyamide đen (tay vặn hoa khế, kẹp thanh dẫn hướng, bánh xe trượt đen)
     plasticBlack: std('#1f242b', 0.08, 0.50),
     // Vỏ che dây đai / thép sơn tĩnh điện xám than đậm
-    darkCharcoal: std('#272e3a', 0.36, 0.46, powderRoughMap ? { roughnessMap: powderRoughMap } : {}),
+    darkCharcoal: std('#272e3a', 0.36, 0.46, powderCoatMaps),
     // Xích thép công nghiệp & rãnh trượt thép tôi
     chainSteel: std('#3f4958', 0.78, 0.34),
     // Khung thép sơn tĩnh điện xanh dương công nghiệp (bàn bi lăn)
@@ -83,7 +93,7 @@ export function getMechanicalMaterials(THREE) {
     // Bi cầu thép mạ crôm sáng bóng (bàn bi lăn)
     chromeBall: std('#e2e8f0', 0.96, 0.10),
     // Hộp nút dừng khẩn cấp màu vàng an toàn
-    safetyYellow: std('#eab308', 0.12, 0.38),
+    safetyYellow: std('#eab308', 0.12, 0.34, { envMapIntensity: 0.82 }),
     // Nút nấm E-Stop đỏ & Đèn/Nút nhấn xanh
     estopRed: std('#dc2626', 0.12, 0.32),
     startGreen: std('#16a34a', 0.12, 0.32),

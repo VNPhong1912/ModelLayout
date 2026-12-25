@@ -436,6 +436,7 @@ export class FactoryStore {
       this._historyBlobPool = new Map();
       this._historyBlobRev = new Map();
       this._historyBlobSeq = 0;
+      this._historyBlobRefs = new Map();
     }
     let tok = this._historyBlobRev.get(str);
     if (!tok) {
@@ -444,7 +445,24 @@ export class FactoryStore {
       this._historyBlobRev.set(str, tok);
       this._historyBlobPool.set(tok, str);
     }
+    this._historyBlobRefs.set(tok, (this._historyBlobRefs.get(tok) || 0) + 1);
     return tok;
+  }
+
+  // Count only references from packed history, never scan the entire history on a drag.
+  _releaseHistoryBlobs(packed) {
+    if (!this._historyBlobRefs?.size) return;
+    for (const [, token] of packed.matchAll(/"(?:dataUrl|thumbUrl)":"(__fcBlobRef:\d+__)"/g)) {
+      const refs = this._historyBlobRefs.get(token);
+      if (!refs) continue;
+      if (refs > 1) {
+        this._historyBlobRefs.set(token, refs - 1);
+      } else {
+        this._historyBlobRev.delete(this._historyBlobPool.get(token));
+        this._historyBlobPool.delete(token);
+        this._historyBlobRefs.delete(token);
+      }
+    }
   }
 
   _resolveHistoryBlob(val) {
@@ -498,6 +516,7 @@ export class FactoryStore {
     } else {
       parsed.customCatalog = [];
     }
+    this._releaseHistoryBlobs(jsonStr);
     if (!Array.isArray(parsed.assemblies)) parsed.assemblies = [];
     return parsed;
   }
@@ -566,13 +585,16 @@ export class FactoryStore {
   snapshot() {
     const packed = this._packHistoryState();
     this.undoStack.push(packed);
-    if (this.undoStack.length > 35) this.undoStack.shift();
+    if (this.undoStack.length > 35) this._releaseHistoryBlobs(this.undoStack.shift());
     // Giới hạn tổng bộ nhớ Undo (<= 64 MB ký tự) để tránh phình RAM trên nhà máy siêu lớn, luôn giữ ít nhất 2 bước
     let totalChars = 0;
     for (let i = 0; i < this.undoStack.length; i++) totalChars += this.undoStack[i].length;
     while (this.undoStack.length > 2 && totalChars > 64 * 1024 * 1024) {
-      totalChars -= this.undoStack.shift().length;
+      const dropped = this.undoStack.shift();
+      totalChars -= dropped.length;
+      this._releaseHistoryBlobs(dropped);
     }
+    for (const dropped of this.redoStack) this._releaseHistoryBlobs(dropped);
     this.redoStack = [];
   }
 
@@ -724,6 +746,7 @@ export class FactoryStore {
     this.redoStack = [];
     if (this._historyBlobPool) this._historyBlobPool.clear();
     if (this._historyBlobRev) this._historyBlobRev.clear();
+    this._historyBlobRefs?.clear();
     this._wsCacheDirty = true;
     this._reconcileTransientSpatialState();
     this.emit('geometry');

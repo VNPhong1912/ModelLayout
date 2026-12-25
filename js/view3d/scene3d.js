@@ -22,6 +22,8 @@ import {
   isDoorPassThroughPart,
   isStaticParkedVehiclePart,
   subtractDoorOpeningsFromWallSegments,
+  computeWallSegmentCutoutsMm,
+  computeSolidWallRectsMm,
   getTrashChuteFloorFootprintBoxesM
 } from '../core/snap.js';
 import {
@@ -47,7 +49,7 @@ import { getParametricModuleForPart } from '../parts/registry.js';
 import { BELT_CONVEYOR_1M_MODULE, mergeConveyorStaticMeshes } from '../parts/beltConveyor1m.js';
 import { isStraightConveyorPart, buildConveyorAccessoriesStandalone } from '../parts/conveyorAccessories.js';
 import { FLOOR_MARKING_BY_ID, FLOOR_MARKING_TYPES, isPalletLikePart } from '../sim/vehicleFlow.js';
-import { formatLineLabel, t } from '../core/i18n.js';
+import { formatLineLabel, getLang, t } from '../core/i18n.js';
 
 const MM_TO_M = 0.001; // 1000 mm = 1.0 unit (meter) trong không gian 3D để chống Z-fighting
 
@@ -1799,11 +1801,70 @@ export function buildTrashChuteUpperIntakeMesh(THREE, part, opts = {}) {
   return g;
 }
 
+// Local diagnostics only. Sample actual renders without starting an idle render loop.
+function createPerfProbe() {
+  if (typeof location === 'undefined' || !['localhost', '127.0.0.1'].includes(location.hostname) ||
+      new URLSearchParams(location.search).get('perf') !== '1') return null;
+  const label = document.createElement('output');
+  label.style.cssText = 'position:fixed;bottom:5px;left:5px;pointer-events:none;z-index:99999;background:#101820ed;color:#dcfce7;padding:4px 8px;font:11px monospace';
+  document.body.appendChild(label);
+  const samples = new Float64Array(300);
+  let last = 0, shown = 0, count = 0, trailing = 0, wasContinuous = false;
+  const probe = {
+    rebuilds: 0, buildMs: 0, simMs: 0, reused: 0, created: 0, previews: 0,
+    frame(renderer, continuous = false) {
+      const now = performance.now();
+      // Demand rendering can sleep indefinitely. Never treat an idle gap as a slow frame.
+      if (last && (now - last <= 250 || (continuous && wasContinuous))) {
+        samples[count++ % samples.length] = now - last;
+      } else {
+        count = 0;
+      }
+      last = now;
+      wasContinuous = continuous;
+      if (!continuous) this.simMs = 0;
+      if (now - shown >= 500) {
+        this.publish(renderer);
+      } else if (!trailing) {
+        trailing = setTimeout(() => this.publish(renderer), 500 - (now - shown));
+      }
+    },
+    publish(renderer) {
+      clearTimeout(trailing);
+      trailing = 0;
+      shown = performance.now();
+      const times = samples.slice(0, Math.min(count, samples.length)).sort();
+      const pct = p => times[Math.ceil(times.length * p) - 1] || 0;
+      const mean = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+      const tail = times.slice(-Math.ceil(times.length / 100));
+      const low = tail.length >= 1 && times.length >= 100 ? 1000 * tail.length / tail.reduce((a, b) => a + b, 0) : null;
+      const { render, memory } = renderer.info;
+      this.stats = {
+        fps: mean ? Math.round(1000 / mean) : null, low1: low, p95: pct(.95), p99: pct(.99),
+        calls: render.calls, triangles: render.triangles, geometries: memory.geometries,
+        textures: memory.textures, heapMiB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null
+      };
+      label.textContent = `FPS ${this.stats.fps ?? '—'} · P95 ${pct(.95).toFixed(1)}ms · Draw ${render.calls} · Tex ${memory.textures} · Build ${this.rebuilds} / ${this.buildMs.toFixed(1)}ms · Sim ${this.simMs.toFixed(1)}ms`;
+    },
+    reset() {
+      clearTimeout(trailing);
+      trailing = 0;
+      wasContinuous = false;
+      last = shown = count = this.rebuilds = this.reused = this.created = this.previews = 0;
+      this.simMs = this.buildMs = 0;
+      this.stats = null;
+    }
+  };
+  window.factoryPerf = probe;
+  return probe;
+}
+
 export class FactoryScene3D {
   constructor(canvas, store, callbacks = {}) {
     this.canvas = canvas;
     this.store = store;
     this.cb = callbacks;
+    this._perf = createPerfProbe();
 
     this.THREE = null;
     this.modelCache = new LibraryModelCache();
@@ -1953,9 +2014,9 @@ export class FactoryScene3D {
     try {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       const studioEnv = this._buildFactorySoftboxEnv(THREE);
-      // Độ nhòe khuếch tán mượt (0.095) giúp kim loại ánh mịn mà mặt sàn tuyệt đối không lóa vệt đèn!
-      this.scene.environment = pmrem.fromScene(studioEnv, 0.095).texture;
-      if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.78;
+      // Độ khuếch tán 0.064 sắc nét hơn cho mép vát clearcoat & kính máy nhưng vẫn tuyệt đối không lóa vệt đèn trên sàn!
+      this.scene.environment = pmrem.fromScene(studioEnv, 0.064).texture;
+      if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.84;
       studioEnv.traverse(o => {
         if (o.geometry) o.geometry.dispose?.();
         if (o.material) o.material.dispose?.();
@@ -2141,6 +2202,13 @@ export class FactoryScene3D {
     this.floorPickerGroup = new THREE.Group();
     this.floorPickerGroup.name = 'floor_stack_picker_3d';
     this.floorPickerPickables = [];
+    this._floorPickerCache = null;
+    this._floorPickerPickablesCached = [];
+    this._floorPickerBuildSig = '';
+    this._floorPickerWarmupId = null;
+    this._floorPickerWarmupIsIdle = false;
+    this._viewportW = 0;
+    this._viewportH = 0;
     this.upperAnchorGroup = new THREE.Group();
     this.upperAnchorGroup.name = 'upper_floor_wall_anchors';
     this.snapAnchorRingGroup = new THREE.Group();
@@ -2194,7 +2262,7 @@ export class FactoryScene3D {
   }
 
   _buildFactorySoftboxEnv(THREE) {
-    // Vòm ánh sáng phòng sạch khuếch tán mềm có chiều sâu phân khối 3D rõ nét (không lóa sàn, không bệt trắng)
+    // Vòm Studio phòng sạch công nghiệp chống lóa sàn: nhấn rõ cạnh vát sơn tĩnh điện clearcoat, kính máy & khung nhôm xước
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0xc4d0de);
 
@@ -2207,16 +2275,18 @@ export class FactoryScene3D {
       envScene.add(m);
     };
 
-    // Skylight trần khuếch tán mềm vừa phải để giữ rõ độ chênh sáng giữa các mặt khối máy
-    makePanel(48, 42, 1.14, 1.18, 1.24, [0, 15.0, 0], [Math.PI / 2, 0, 0]);
-    // Softbox Key sắc nét (phải-trước) tạo rõ ranh giới sáng/tối trên các cạnh vát vỏ máy
-    makePanel(20, 11, 1.76, 1.68, 1.58, [18, 8.5, 14], [0.22, -Math.PI * 0.65, 0]);
-    // Softbox Rim mát nhẹ (trái-sau) tách đường biên khung nhôm & thân máy
-    makePanel(20, 9, 0.96, 1.15, 1.38, [-18, 7.5, -14], [0.18, Math.PI * 0.32, 0]);
-    // Tấm Fill ngang tiết chế giúp hốc cửa kính và khe tủ giữ chiều sâu AO
-    makePanel(24, 7, 0.78, 0.84, 0.92, [0, 5.5, 20], [0, Math.PI, 0]);
-    // Hắt sáng gầm dịu vừa phải tạo trọng lực vững chắc cho thiết bị bám sàn
-    makePanel(48, 48, 0.24, 0.28, 0.32, [0, -6, 0], [-Math.PI / 2, 0, 0]);
+    // Skylight trần khuếch tán mềm giữ sàn epoxy êm mắt, không tạo sọc lóa gương
+    makePanel(48, 42, 1.16, 1.20, 1.26, [0, 15.0, 0], [Math.PI / 2, 0, 0]);
+    // Softbox Key ấm (phải-trước) tách rõ khối sáng/tối trên thân máy và cạnh vát bevel
+    makePanel(22, 10, 1.92, 1.84, 1.72, [18, 8.5, 14], [0.22, -Math.PI * 0.65, 0]);
+    // Dải hắt cạnh góc nghiêng bên hông tạo vệt phản chiếu mảnh sang trọng trên kính buồng máy & ray inox (không chiếu thẳng xuống sàn)
+    makePanel(18, 3.6, 2.18, 2.26, 2.38, [22, 11.2, -4], [0.28, -Math.PI * 0.5, 0]);
+    // Softbox Rim mát sắc nét (trái-sau) tách đường biên khung nhôm & vỏ xám than
+    makePanel(22, 9, 1.06, 1.28, 1.54, [-18, 7.5, -14], [0.18, Math.PI * 0.32, 0]);
+    // Tấm Fill ngang tiết chế giữ chiều sâu Baked AO trong khe tủ và hốc feeder
+    makePanel(24, 7, 0.76, 0.82, 0.90, [0, 5.5, 20], [0, Math.PI, 0]);
+    // Nền hấp thụ ánh sáng gầm sâu giúp thiết bị có độ nặng và bám sàn chắc chắn
+    makePanel(52, 52, 0.18, 0.22, 0.27, [0, -6, 0], [-Math.PI / 2, 0, 0]);
 
     return envScene;
   }
@@ -2227,22 +2297,52 @@ export class FactoryScene3D {
       this._contactShadowMat = new THREE.MeshBasicMaterial({
         color: 0x020617,
         transparent: true,
-        opacity: 0.32,
+        opacity: 0.36,
         depthWrite: false
       });
       return this._contactShadowMat;
     }
+    // Bóng tiếp xúc chân đế 2 tầng (256x256 bo chữ nhật mềm khớp hình học máy/kệ/bàn, tốn 0 ms GPU)
+    const S = 256;
     const cvs = document.createElement('canvas');
-    cvs.width = 128;
-    cvs.height = 128;
+    cvs.width = S;
+    cvs.height = S;
     const ctx = cvs.getContext('2d');
-    const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
-    grad.addColorStop(0.0, 'rgba(4, 8, 18, 0.56)');
-    grad.addColorStop(0.55, 'rgba(4, 8, 18, 0.32)');
-    grad.addColorStop(0.84, 'rgba(4, 8, 18, 0.10)');
-    grad.addColorStop(1.0, 'rgba(4, 8, 18, 0.00)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 128, 128);
+    const drawRoundedRect = (x, y, w, h, r) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    };
+    ctx.clearRect(0, 0, S, S);
+    // Lớp 1: Vầng AO lan mềm quanh đế thiết bị
+    const penumbraLayers = [
+      { pad: 14, r: 44, alpha: 0.045 },
+      { pad: 24, r: 38, alpha: 0.065 },
+      { pad: 34, r: 32, alpha: 0.085 },
+      { pad: 44, r: 26, alpha: 0.11 },
+      { pad: 54, r: 22, alpha: 0.14 },
+      { pad: 64, r: 18, alpha: 0.16 }
+    ];
+    for (const lyr of penumbraLayers) {
+      drawRoundedRect(lyr.pad, lyr.pad, S - lyr.pad * 2, S - lyr.pad * 2, lyr.r);
+      ctx.fillStyle = `rgba(3, 7, 18, ${lyr.alpha})`;
+      ctx.fill();
+    }
+    // Lớp 2: Lõi tiếp xúc đậm sát gầm máy tăng cảm giác trọng lực bám sàn
+    const coreGrad = ctx.createRadialGradient(S * 0.5, S * 0.5, 18, S * 0.5, S * 0.5, S * 0.36);
+    coreGrad.addColorStop(0.0, 'rgba(2, 6, 16, 0.30)');
+    coreGrad.addColorStop(0.7, 'rgba(2, 6, 16, 0.16)');
+    coreGrad.addColorStop(1.0, 'rgba(2, 6, 16, 0.00)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(0, 0, S, S);
 
     const tex = new THREE.CanvasTexture(cvs);
     tex.userData = { _sharedCached: true };
@@ -2326,8 +2426,11 @@ export class FactoryScene3D {
 
   _syncMultiFloorShadowCasters() {
     if (this.mode !== 'three' || !this.partGroups?.size || !this.store) return;
+    // Đóng băng cấu hình đổ bóng trong lúc đang mở bộ chọn tầng 3D: tránh bật castShadow đồng loạt
+    // cho toàn bộ tầng dưới và ép GPU tích hợp biên dịch Shadow Shader ngay khung hình bấm đầu tiên!
+    if (this.store.floorPickerOpen) return;
     const levels = this.store.factory?.levels || [];
-    const isExploded = Boolean(this.store.floorPickerOpen || (this.store.explodeProgress || 0) > 0.05 || this.store._explodedLevels);
+    const isExploded = Boolean((this.store.explodeProgress || 0) > 0.05 || this.store._explodedLevels);
     let topVisibleElevMm = -Infinity;
     let visibleCount = 0;
     if (levels.length > 1 && !isExploded) {
@@ -2394,8 +2497,8 @@ export class FactoryScene3D {
     const tier = this._getGraphicsTier();
     if (tier === 'eco') return;
 
-    // Khi đang Trình chiếu hoặc Camera đang bay mượt: KHÓA vùng bóng ổn định (tuyệt đối không nhảy bậc / khựng nhịp / nhấp nháy mép bóng!)
-    if (!force && (this._presentationActive || this._flyAnimId)) {
+    // Khi đang Trình chiếu, Camera đang bay mượt hoặc đang mở bộ chọn tầng 3D: KHÓA vùng bóng ổn định
+    if (!force && (this._presentationActive || this._flyAnimId || this.store?.floorPickerOpen)) {
       return;
     }
 
@@ -2906,14 +3009,14 @@ export class FactoryScene3D {
         fogDensity: 0.0011,
         gridHex: 0xaeb9c6,
         exposure: 1.06,
-        envIntensity: 0.62,
+        envIntensity: 0.70,
         hemiSky: 0xedf3fa,
         hemiGround: 0x8d99a8,
         hemiInt: 0.58,
         keyHex: 0xfffbf4,
         keyInt: 1.52,
         rimHex: 0xcbe4f9,
-        rimInt: 0.38,
+        rimInt: 0.42,
         fillHex: 0xdce4ee,
         fillInt: 0.18
       };
@@ -2924,7 +3027,7 @@ export class FactoryScene3D {
       fogDensity: 0.0018,
       gridHex: 0x2c3648,
       exposure: 1.08,
-      envIntensity: 0.76,
+      envIntensity: 0.84,
       hemiSky: 0xe6f0ff,
       hemiGround: 0x222938,
       hemiInt: 0.64,
@@ -4272,6 +4375,8 @@ export class FactoryScene3D {
       const mats = Array.isArray(rawMat) ? rawMat : (rawMat ? [rawMat] : []);
       for (const mat of mats) {
         if (!mat) continue;
+        // Bảo toàn vật liệu mờ dùng chung trong _dimmedScopePool khi chỉ hủy 1 phần tử lẻ (tránh use-after-free các phần tử anh em cùng tầng)
+        if (mat.userData?._dimmedPooled) continue;
         this._dimmedClones?.delete(mat);
         if (disposedMats.has(mat) || mat === this._contactShadowMat || mat.userData?._sharedCached) continue;
         disposedMats.add(mat);
@@ -4450,8 +4555,8 @@ export class FactoryScene3D {
       if (effOp <= 0.006) {
         newGrp.visible = false;
       } else {
-        if (effOp < 0.992) {
-          this._setLevelPickerOpacityFast(newGrp, effOp);
+        if (effOp < 0.992 && hostParent) {
+          this._setLevelPickerOpacityFast(hostParent, effOp, { force: true, skipWorkshopSubgroups: !wsId });
         }
         newGrp.visible = prevVis;
       }
@@ -4475,10 +4580,14 @@ export class FactoryScene3D {
     while (this.rootGroup.children.length > 0) {
       this.rootGroup.remove(this.rootGroup.children[0]);
     }
+    // Hủy cache floorPicker TRƯỚC khi xóa _dimmedClones/_dimmedMatCache để _disposeSubtreeNonShared truy xuất được dimRec.orig (addFillMat) và giải phóng sạch 100% VRAM!
+    this._cancelFloorPickerIdleWarmup?.();
+    this._disposeFloorPickerCache?.();
     if (this._dimmedClones) {
       for (const cm of this._dimmedClones) cm?.dispose?.();
       this._dimmedClones.clear();
     }
+    this._dimmedScopePool?.clear?.();
     this._dimmedOriginals = new WeakMap();
     this._dimmedMatCache = new WeakMap();
     this._floorPickerHoverKey = '';
@@ -4497,11 +4606,8 @@ export class FactoryScene3D {
     }
     this.levelLayerGroups?.clear?.();
     this.workshopLayerGroups?.clear?.();
-    this._disposeOverlayGroup(this.floorPickerGroup);
     this._disposeOverlayGroup(this.upperAnchorGroup);
     this._disposeOverlayGroup(this.snapAnchorRingGroup);
-    this.floorPickerPickables = [];
-    this._floorPickerMeta?.clear?.();
     this._bottomViewActive = false;
     this._elevShaftExtensions = [];
     this._chairsByLevel = null;
@@ -4729,6 +4835,25 @@ export class FactoryScene3D {
     return tex;
   }
 
+  _purgeScopeOpacityCache(grp) {
+    if (!grp) return;
+    const prefix = `${grp.uuid || 'g'}|`;
+    if (this._dimmedScopePool?.size) {
+      for (const [k, cm] of Array.from(this._dimmedScopePool.entries())) {
+        if (!k.startsWith(prefix)) continue;
+        this._dimmedScopePool.delete(k);
+        this._dimmedClones?.delete(cm);
+        cm?.dispose?.();
+      }
+    }
+    if (grp.userData) {
+      grp.userData._dimmedScopeMats?.clear?.();
+      grp.userData._dimmedApplied = false;
+      grp.userData._lastFastOp = undefined;
+      grp.userData._lastFastSkipWs = undefined;
+    }
+  }
+
   _disposeOverlayGroup(grp) {
     if (!grp) return;
     while (grp.children.length > 0) {
@@ -4736,6 +4861,7 @@ export class FactoryScene3D {
       grp.remove(ch);
       this._disposeSubtreeNonShared(ch);
     }
+    this._purgeScopeOpacityCache(grp);
   }
 
   _updateClearanceAndPortOverlays() {
@@ -5145,11 +5271,20 @@ export class FactoryScene3D {
     const baseElevMm = Number(opts.baseElevMm) || 0;
     const diamM = Math.max(0.35, Math.min(1.20, (Number(opts.diameterMm) || 600) * MM_TO_M));
     const isBox = opts.style === 'outdoor_box';
-    const ptsM = worldPointsMm.map(pt => new THREE.Vector3(
-      (Number(pt.x) || 0) * MM_TO_M,
-      Math.max(0.15, ((Number(pt.z) || 0) + baseElevMm) * MM_TO_M),
-      (Number(pt.y) || 0) * MM_TO_M
-    ));
+    const scratch = this._chuteScratch ||= {
+      pts: [], dir: new THREE.Vector3(), ref: new THREE.Vector3(),
+      right: new THREE.Vector3(), up: new THREE.Vector3(), basis: new THREE.Matrix4()
+    };
+    const ptsM = scratch.pts;
+    ptsM.length = worldPointsMm.length;
+    for (let i = 0; i < ptsM.length; i++) {
+      const pt = worldPointsMm[i];
+      (ptsM[i] ||= new THREE.Vector3()).set(
+        (Number(pt.x) || 0) * MM_TO_M,
+        Math.max(0.15, ((Number(pt.z) || 0) + baseElevMm) * MM_TO_M),
+        (Number(pt.y) || 0) * MM_TO_M
+      );
+    }
     const analysis = ptsM.length >= 2 ? analyzeChutePath(worldPointsMm, opts) : null;
 
     // 1. Nút điểm & tia gióng thẳng đứng xuống nền tầng xả
@@ -5173,18 +5308,18 @@ export class FactoryScene3D {
       for (let i = 0; i < ptsM.length - 1; i++) {
         const p0 = ptsM[i];
         const p1 = ptsM[i + 1];
-        const dir = new THREE.Vector3().subVectors(p1, p0);
+        const dir = scratch.dir.subVectors(p1, p0);
         const segLen = dir.length();
         if (segLen < 0.05) continue;
         const segInfo = analysis?.segments?.[i];
         const mat = segInfo?.status === 'bad'
           ? lib.draftBad
           : (segInfo?.status === 'warn' ? lib.draftWarn : lib.draftOk);
-        const fwd = dir.clone().normalize();
-        const refUp = Math.abs(fwd.y) > 0.985 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
-        const right = new THREE.Vector3().crossVectors(refUp, fwd).normalize();
-        const upPerp = new THREE.Vector3().crossVectors(fwd, right).normalize();
-        const basis = new THREE.Matrix4().makeBasis(right, upPerp, fwd);
+        const fwd = dir.normalize();
+        const refUp = Math.abs(fwd.y) > 0.985 ? scratch.ref.set(0, 0, 1) : scratch.ref.set(0, 1, 0);
+        const right = scratch.right.crossVectors(refUp, fwd).normalize();
+        const upPerp = scratch.up.crossVectors(fwd, right).normalize();
+        const basis = scratch.basis.makeBasis(right, upPerp, fwd);
 
         const segGrp = new THREE.Group();
         segGrp.position.copy(p0).add(p1).multiplyScalar(0.5);
@@ -5219,15 +5354,17 @@ export class FactoryScene3D {
     this.requestRender();
   }
 
-  _rebuildBlueprintUnderlays({ syncSpatial = false } = {}) {
+  _rebuildBlueprintUnderlays({ syncSpatial = false, retained = null } = {}) {
     if (!this._blueprintUnderlayGroups) this._blueprintUnderlayGroups = new Map();
     for (const oldGrp of this._blueprintUnderlayGroups.values()) {
       disposeUnderlayObject3D(oldGrp);
     }
     this._blueprintUnderlayGroups.clear();
 
-    if (!this.THREE || this.mode !== 'three' || !this.rootGroup) return;
-    if (!this._blueprintUnderlayData || this._blueprintUnderlayData.size === 0) return;
+    if (!this.THREE || this.mode !== 'three' || !this.rootGroup || !this._blueprintUnderlayData?.size) {
+      if (retained) for (const group of retained.values()) disposeUnderlayObject3D(group);
+      return;
+    }
 
     const isPresent = Boolean(this._blueprintUnderlayOpts?.isPresent || this._presentationActive);
     const isDarkTheme = this._blueprintUnderlayOpts?.isDarkTheme !== undefined
@@ -5241,7 +5378,11 @@ export class FactoryScene3D {
       if (!entry || entry.visible === false) continue;
       if (isPresent && entry.hideInPresent !== false) continue;
 
-      const uGrp = buildUnderlayObject3D(
+      // Explicit layer edits use setBlueprintUnderlays (no retained groups).
+      const cached = retained?.get(lvId);
+      if (cached) retained.delete(lvId);
+      if (this._perf) this._perf[cached ? 'reused' : 'created']++;
+      const uGrp = cached || buildUnderlayObject3D(
         this.THREE,
         { ...entry, levelId: lvId },
         {
@@ -5251,7 +5392,7 @@ export class FactoryScene3D {
         }
       );
       if (entry.kind === 'dxf') {
-        const dxfHex = isDarkTheme ? 0x0ea5e9 : 0x0f172a;
+        const dxfHex = isDarkTheme ? 0x7dd3fc : 0x0f172a;
         uGrp.traverse?.((obj) => {
           if (obj.isLineSegments && obj.material?.color) obj.material.color.setHex(dxfHex);
         });
@@ -5262,6 +5403,7 @@ export class FactoryScene3D {
       uGrp.position.y = (Number(lvElevMm) || 0) * MM_TO_M + 0.015;
 
       const lvGrp = this._getOrCreateLevelGroup(lvId);
+      uGrp.visible = true;
       lvGrp.add(uGrp);
       this._blueprintUnderlayGroups.set(lvId, uGrp);
 
@@ -5275,6 +5417,7 @@ export class FactoryScene3D {
         }
       }
     }
+    if (retained) for (const group of retained.values()) disposeUnderlayObject3D(group);
   }
 
   updateBlueprintUnderlayTransform(levelId, xMm, yMm, rotDeg = 0) {
@@ -5291,10 +5434,17 @@ export class FactoryScene3D {
     const uGrp = this._blueprintUnderlayGroups?.get(levelId);
     if (!uGrp) return false;
     const op = Math.max(0.05, Math.min(1, Number(opacity) || 0.82));
+    const st = this._spatialLvState?.get(levelId);
+    const lvFactor = st ? Math.max(0, Math.min(1, Number(st.curOp ?? 1))) : 1;
     uGrp.traverse?.((obj) => {
+      const rec = this._dimmedMatCache?.get(obj);
+      if (rec?.orig && !Array.isArray(rec.orig)) {
+        rec.orig.opacity = op;
+        if (rec.orig.userData) rec.orig.userData.baseOpacity = op;
+      }
       if (obj.material && !Array.isArray(obj.material)) {
-        obj.material.opacity = op;
         if (obj.material.userData) obj.material.userData.baseOpacity = op;
+        obj.material.opacity = rec && obj.material === rec.clone ? (op * lvFactor) : op;
       }
     });
     this.requestRender();
@@ -5947,6 +6097,18 @@ export class FactoryScene3D {
 
   _buildThreeFactory() {
     const THREE = this.THREE;
+    // Detach before disposal. A dimmed layer may still point at a temporary material.
+    const retained = this._blueprintUnderlayGroups;
+    if (retained?.size) {
+      for (const group of retained.values()) {
+        group.removeFromParent();
+        group.traverse(obj => {
+          const original = this._dimmedMatCache?.get(obj)?.orig;
+          if (original) obj.material = original;
+        });
+      }
+      this._blueprintUnderlayGroups = new Map();
+    }
     this._clearRootGroup();
 
     const themePal = this._getThemePalette();
@@ -6064,6 +6226,14 @@ export class FactoryScene3D {
     this._syncActiveFloorGuides();
 
     // 3. Các tấm ảnh mặt sàn thực tế đã nắn phẳng (Floor Homography Tiles)
+    if (this.floorTexCache?.size) {
+      const sources = new Map((fac.floorTiles || []).map(tile => [tile.id, tile.dataUrl]));
+      for (const [id, tex] of this.floorTexCache) {
+        if (sources.has(id) && sources.get(id) === tex._tileSource) continue;
+        this.floorTexCache.delete(id);
+        tex.dispose();
+      }
+    }
     if (this.store.isLayerVisible('7_FLOOR_IMG') && fac.floorTiles?.length) {
       const loader = new THREE.TextureLoader();
       for (const tile of fac.floorTiles) {
@@ -6072,6 +6242,7 @@ export class FactoryScene3D {
           tex = loader.load(tile.dataUrl, () => this.requestRender());
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.userData = { ...(tex.userData || {}), _sharedCached: true };
+          tex._tileSource = tile.dataUrl;
           this.floorTexCache.set(tile.id, tex);
         }
         const planeGeo = new THREE.PlaneGeometry(tile.w * MM_TO_M, tile.h * MM_TO_M);
@@ -6359,23 +6530,95 @@ export class FactoryScene3D {
           wallGrp.position.set(cx, lvY, cz);
           wallGrp.rotation.y = -ang;
 
+          // Tự động đục lỗ tường chính xác khi treo cửa sổ hoặc gắn cửa đi trên đúng đoạn tường này
+          const segCutouts = computeWallSegmentCutoutsMm(
+            a,
+            b,
+            path.width || 220,
+            effWallHMm,
+            fac.parts || [],
+            pathLvId
+          );
+          const solidRects = computeSolidWallRectsMm(len * 1000, effWallHMm, segCutouts);
+
+          const getWallEpsMat = (spanLenM, isCurb) => {
+            if (isSelWall) return this._getMat('#38bdf8', 'full', true);
+            const repX = Math.max(1, Math.min(24, Math.round(spanLenM / 2.4)));
+            const cacheKey = `wall_eps|${lightTheme ? 'L' : 'D'}|${isCurb ? 'C' : 'B'}|${repX}`;
+            let cached = this.matCache.get(cacheKey);
+            if (!cached) {
+              const srcMap = lightTheme ? pbr.wallEpsLightMap : pbr.wallEpsDarkMap;
+              const srcBump = lightTheme ? pbr.wallEpsLightBump : pbr.wallEpsDarkBump;
+              const panelMap = srcMap?.clone?.() || null;
+              if (panelMap) {
+                panelMap.userData = { ...(panelMap.userData || {}), _sharedCached: true };
+                panelMap.repeat.set(repX, 1);
+              }
+              const panelBump = srcBump?.clone?.() || null;
+              if (panelBump) {
+                panelBump.userData = { ...(panelBump.userData || {}), _sharedCached: true };
+                panelBump.repeat.set(repX, 1);
+              }
+              cached = isCurb
+                ? new THREE.MeshStandardMaterial({
+                    color: lightTheme ? 0xf1f5f9 : 0xdbe4ef,
+                    map: panelMap,
+                    bumpMap: panelBump,
+                    bumpScale: 0.008,
+                    roughness: 0.52,
+                    metalness: 0.08
+                  })
+                : new THREE.MeshStandardMaterial({
+                    color: lightTheme ? 0xf8fafc : 0xe2e8f0,
+                    map: panelMap,
+                    bumpMap: panelBump,
+                    bumpScale: 0.012,
+                    roughness: 0.48,
+                    metalness: 0.06,
+                    envMapIntensity: 0.78
+                  });
+              cached.userData = { _sharedCached: true };
+              this.matCache.set(cacheKey, cached);
+            }
+            return cached;
+          };
+
           if (st === 'ghost') {
-            const m = new THREE.Mesh(this.unitBox, this._getMat('#64748b', 'ghost', false));
-            m.scale.set(len, th, tw);
-            m.position.set(0, th * 0.5, 0);
-            m.userData.pathId = path.id;
-            this.wallPickables.push(m);
-            wallGrp.add(m);
-            const wEdgesGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(len, th, tw));
-            const wEdgesMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.30 });
-            const wEdges = new THREE.LineSegments(wEdgesGeo, wEdgesMat);
-            wEdges.position.set(0, th * 0.5, 0);
-            wallGrp.add(wEdges);
+            const ghostMat = this._getMat('#64748b', 'ghost', false);
+            if (!this._unitBoxEdgesGeo) {
+              this._unitBoxEdgesGeo = new THREE.EdgesGeometry(this.unitBox);
+              this._unitBoxEdgesGeo.userData = { _sharedCached: true };
+            }
+            let ghostEdgeMat = this.matCache.get('wall_ghost_edge');
+            if (!ghostEdgeMat) {
+              ghostEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.30 });
+              ghostEdgeMat.userData = { _sharedCached: true };
+              this.matCache.set('wall_ghost_edge', ghostEdgeMat);
+            }
+            for (const rect of solidRects) {
+              const rx0 = rect.x0 * MM_TO_M - len * 0.5;
+              const rx1 = rect.x1 * MM_TO_M - len * 0.5;
+              const rLen = Math.max(0.01, rx1 - rx0);
+              const rCx = (rx0 + rx1) * 0.5;
+              const ry0 = rect.y0 * MM_TO_M;
+              const ry1 = rect.y1 * MM_TO_M;
+              const rH = Math.max(0.01, ry1 - ry0);
+              const m = new THREE.Mesh(this.unitBox, ghostMat);
+              m.scale.set(rLen, rH, tw);
+              m.position.set(rCx, ry0 + rH * 0.5, 0);
+              m.userData.pathId = path.id;
+              this.wallPickables.push(m);
+              wallGrp.add(m);
+              const wEdges = new THREE.LineSegments(this._unitBoxEdgesGeo, ghostEdgeMat);
+              wEdges.scale.set(rLen, rH, tw);
+              wEdges.position.set(rCx, ry0 + rH * 0.5, 0);
+              wallGrp.add(wEdges);
+            }
           } else {
-            // Dải bóng góc chân tường mềm (Wall-to-Floor Ambient Occlusion) giúp tường bám chắc xuống sàn!
+            let aoMat = null;
             if (pbr.wallAoTex) {
               const aoCacheKey = `wall_ao|${lightTheme ? 'L' : 'D'}`;
-              let aoMat = this.matCache.get(aoCacheKey);
+              aoMat = this.matCache.get(aoCacheKey);
               if (!aoMat) {
                 aoMat = new THREE.MeshBasicMaterial({
                   map: pbr.wallAoTex,
@@ -6388,11 +6631,6 @@ export class FactoryScene3D {
                 aoMat.userData = { _sharedCached: true };
                 this.matCache.set(aoCacheKey, aoMat);
               }
-              const aoStrip = new THREE.Mesh(this.unitPlane, aoMat);
-              aoStrip.scale.set(len + 0.16, 1, tw + 0.54);
-              aoStrip.position.set(0, 0.005, 0);
-              aoStrip.renderOrder = 1;
-              wallGrp.add(aoStrip);
             }
 
             // Len chân tường Inox 304 chải xước cao 22cm chống va đập xe nâng (giống chuẩn phòng sạch)
@@ -6414,53 +6652,13 @@ export class FactoryScene3D {
                 this.matCache.set('wall_skirt_inox', skirtMat);
               }
             }
-            const skirt = new THREE.Mesh(this.unitBox, skirtMat);
-            skirt.scale.set(len, skirtH, tw + 0.014);
-            skirt.position.set(0, skirtH * 0.5, 0);
-            skirt.castShadow = true;
-            skirt.receiveShadow = true;
-            skirt.userData.pathId = path.id;
-            this.wallPickables.push(skirt);
-            wallGrp.add(skirt);
 
-            // Vật liệu Tường Panel EPS phòng sạch chia khe dọc 1.2m (chỉ clone texture khi không chọn tường & gắn _sharedCached=false)
-            const panelMap = !isSelWall ? ((lightTheme ? pbr.wallEpsLightMap : pbr.wallEpsDarkMap)?.clone?.() || null) : null;
-            const panelBump = !isSelWall ? ((lightTheme ? pbr.wallEpsLightBump : pbr.wallEpsDarkBump)?.clone?.() || null) : null;
-            const repX = Math.max(1, Math.round(len / 2.4));
-            if (panelMap) {
-              panelMap.userData = { ...(panelMap.userData || {}), _sharedCached: false };
-              panelMap.repeat.set(repX, 1);
-            }
-            if (panelBump) {
-              panelBump.userData = { ...(panelBump.userData || {}), _sharedCached: false };
-              panelBump.repeat.set(repX, 1);
-            }
-
+            let cutawayGlassMat = null;
             if (useWallCutaway) {
-              // Tường thấp phòng sạch 44cm + kính mờ kiến trúc phía trên để vừa đẹp vừa không che tầm nhìn kéo thả
-              const curbH = Math.min(0.44, th);
-              if (curbH > skirtH) {
-                const curbMat = isSelWall
-                  ? this._getMat('#38bdf8', 'full', true)
-                  : new THREE.MeshStandardMaterial({
-                      color: lightTheme ? 0xf1f5f9 : 0xdbe4ef,
-                      map: panelMap,
-                      bumpMap: panelBump,
-                      bumpScale: 0.008,
-                      roughness: 0.52,
-                      metalness: 0.08
-                    });
-                const curb = new THREE.Mesh(this.unitBox, curbMat);
-                curb.scale.set(len, curbH - skirtH, tw);
-                curb.position.set(0, skirtH + (curbH - skirtH) * 0.5, 0);
-                curb.castShadow = true;
-                curb.receiveShadow = true;
-                curb.userData.pathId = path.id;
-                this.wallPickables.push(curb);
-                wallGrp.add(curb);
-              }
-              if (th > curbH) {
-                const glassMat = new THREE.MeshStandardMaterial({
+              const glassKey = `wall_cutaway_glass|${isSelWall ? 'S' : (lightTheme ? 'L' : 'D')}`;
+              cutawayGlassMat = this.matCache.get(glassKey);
+              if (!cutawayGlassMat) {
+                cutawayGlassMat = new THREE.MeshStandardMaterial({
                   color: isSelWall ? 0x38bdf8 : (lightTheme ? 0xe2e8f0 : 0x94a3b8),
                   transparent: true,
                   opacity: isSelWall ? 0.34 : 0.16,
@@ -6468,46 +6666,98 @@ export class FactoryScene3D {
                   metalness: 0.15,
                   depthWrite: false
                 });
-                const upper = new THREE.Mesh(this.unitBox, glassMat);
-                upper.scale.set(len, th - curbH, tw * 0.72);
-                upper.position.set(0, curbH + (th - curbH) * 0.5, 0);
-                upper.userData.pathId = path.id;
-                this.wallPickables.push(upper);
-                wallGrp.add(upper);
-
-                // Thanh nẹp đỉnh nhôm mảnh
-                const cap = new THREE.Mesh(this.unitBox, skirtMat);
-                cap.scale.set(len, 0.045, tw * 0.85);
-                cap.position.set(0, th - 0.022, 0);
-                wallGrp.add(cap);
+                cutawayGlassMat.userData = { _sharedCached: true };
+                this.matCache.set(glassKey, cutawayGlassMat);
               }
-            } else {
-              const wallMat = isSelWall
-                ? this._getMat('#38bdf8', 'full', true)
-                : new THREE.MeshStandardMaterial({
-                    color: lightTheme ? 0xf8fafc : 0xe2e8f0,
-                    map: panelMap,
-                    bumpMap: panelBump,
-                    bumpScale: 0.012,
-                    roughness: 0.48,
-                    metalness: 0.06,
-                    envMapIntensity: 0.78
-                  });
-              const bodyH = Math.max(0.05, th - skirtH);
-              const body = new THREE.Mesh(this.unitBox, wallMat);
-              body.scale.set(len, bodyH, tw);
-              body.position.set(0, skirtH + bodyH * 0.5, 0);
-              body.castShadow = true;
-              body.receiveShadow = true;
-              body.userData.pathId = path.id;
-              this.wallPickables.push(body);
-              wallGrp.add(body);
+            }
 
-              // Nẹp viền nhôm đỉnh tường sạch đẹp
-              const cap = new THREE.Mesh(this.unitBox, skirtMat);
-              cap.scale.set(len, 0.055, tw + 0.02);
-              cap.position.set(0, th - 0.025, 0);
-              wallGrp.add(cap);
+            const curbH = Math.min(0.44, th);
+            for (const rect of solidRects) {
+              const rx0 = rect.x0 * MM_TO_M - len * 0.5;
+              const rx1 = rect.x1 * MM_TO_M - len * 0.5;
+              const rLen = Math.max(0.01, rx1 - rx0);
+              const rCx = (rx0 + rx1) * 0.5;
+              const ry0 = rect.y0 * MM_TO_M;
+              const ry1 = rect.y1 * MM_TO_M;
+
+              // Dải bóng góc chân tường mềm chỉ đặt nơi tường chạm sàn (không bắc ngang ô cửa đi)
+              if (aoMat && rect.hasBottom) {
+                const aoPad = segCutouts.length ? 0.04 : 0.16;
+                const aoStrip = new THREE.Mesh(this.unitPlane, aoMat);
+                aoStrip.scale.set(rLen + aoPad, 1, tw + 0.54);
+                aoStrip.position.set(rCx, 0.005, 0);
+                aoStrip.renderOrder = 1;
+                wallGrp.add(aoStrip);
+              }
+
+              // Len chân tường Inox chỉ phủ phần nằm trong vùng [0 .. skirtH]
+              const sk0 = ry0;
+              const sk1 = Math.min(ry1, skirtH);
+              const skH = sk1 - sk0;
+              if (skH > 0.005) {
+                const skirt = new THREE.Mesh(this.unitBox, skirtMat);
+                skirt.scale.set(rLen, skH, tw + 0.014);
+                skirt.position.set(rCx, sk0 + skH * 0.5, 0);
+                skirt.castShadow = true;
+                skirt.receiveShadow = true;
+                skirt.userData.pathId = path.id;
+                this.wallPickables.push(skirt);
+                wallGrp.add(skirt);
+              }
+
+              if (useWallCutaway) {
+                // Tường thấp phòng sạch 44cm + kính mờ kiến trúc phía trên (đục rỗng khớp ô cửa sổ/cửa đi)
+                const c0 = Math.max(ry0, skirtH);
+                const c1 = Math.min(ry1, curbH);
+                const cH = c1 - c0;
+                if (cH > 0.005) {
+                  const curb = new THREE.Mesh(this.unitBox, getWallEpsMat(rLen, true));
+                  curb.scale.set(rLen, cH, tw);
+                  curb.position.set(rCx, c0 + cH * 0.5, 0);
+                  curb.castShadow = true;
+                  curb.receiveShadow = true;
+                  curb.userData.pathId = path.id;
+                  this.wallPickables.push(curb);
+                  wallGrp.add(curb);
+                }
+                const u0 = Math.max(ry0, curbH);
+                const u1 = ry1;
+                const uH = u1 - u0;
+                if (uH > 0.005 && cutawayGlassMat) {
+                  const upper = new THREE.Mesh(this.unitBox, cutawayGlassMat);
+                  upper.scale.set(rLen, uH, tw * 0.72);
+                  upper.position.set(rCx, u0 + uH * 0.5, 0);
+                  upper.userData.pathId = path.id;
+                  this.wallPickables.push(upper);
+                  wallGrp.add(upper);
+                }
+                if (rect.hasTop && th > curbH) {
+                  const cap = new THREE.Mesh(this.unitBox, skirtMat);
+                  cap.scale.set(rLen, 0.045, tw * 0.85);
+                  cap.position.set(rCx, th - 0.022, 0);
+                  wallGrp.add(cap);
+                }
+              } else {
+                const b0 = Math.max(ry0, skirtH);
+                const b1 = ry1;
+                const bodyH = b1 - b0;
+                if (bodyH > 0.005) {
+                  const body = new THREE.Mesh(this.unitBox, getWallEpsMat(rLen, false));
+                  body.scale.set(rLen, bodyH, tw);
+                  body.position.set(rCx, b0 + bodyH * 0.5, 0);
+                  body.castShadow = true;
+                  body.receiveShadow = true;
+                  body.userData.pathId = path.id;
+                  this.wallPickables.push(body);
+                  wallGrp.add(body);
+                }
+                if (rect.hasTop) {
+                  const cap = new THREE.Mesh(this.unitBox, skirtMat);
+                  cap.scale.set(rLen, 0.055, tw + 0.02);
+                  cap.position.set(rCx, th - 0.025, 0);
+                  wallGrp.add(cap);
+                }
+              }
             }
           }
           freezeStaticTree(wallGrp);
@@ -6682,7 +6932,7 @@ export class FactoryScene3D {
     this._batchWorkshopStaticMeshes();
 
     // 5a2. Dựng lại lớp phủ Nền Bản Vẽ 2D theo tầng (tách biệt hoàn toàn khỏi batch tĩnh & pickables)
-    this._rebuildBlueprintUnderlays();
+    this._rebuildBlueprintUnderlays({ retained });
 
     // 5b & 5c. Lớp phủ 3D Tách lớp & Đồng bộ vị trí/độ mờ không gian mượt 60 FPS
     this._rebuildFloorPickerOverlay();
@@ -6698,6 +6948,7 @@ export class FactoryScene3D {
     this._rebuildCleanroomCeiling();
     this._applyFloatingLabelsVisibility();
     this._onSceneRebuilt?.();
+    this._scheduleFloorPickerIdleWarmup();
   }
 
   _isDynamicWholeBodyPart(part) {
@@ -7126,7 +7377,14 @@ export class FactoryScene3D {
         const wire = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
         wire.position.copy(ctr);
         g.add(wire);
-        if (state === 'full' && this.store.selectedIds.size === 1 && isStraightConveyorPart(part) && part.assetId !== 'CNV_BALL_TRANSFER_01') {
+        if (
+          state === 'full' &&
+          this.store.selectedIds.size === 1 &&
+          isStraightConveyorPart(part) &&
+          part.assetId !== 'CNV_BALL_TRANSFER_01' &&
+          part.assetId !== 'CNV_GATE_PASS_01' &&
+          part.assetId !== 'CNV_TRANSFER_T_01'
+        ) {
           this._attachConveyorEndHandles(THREE, g, part, L, H);
         }
       }
@@ -9201,6 +9459,39 @@ export class FactoryScene3D {
       if (clamped <= 0.006) return;
     }
 
+    if (!this._dimmedScopePool) this._dimmedScopePool = new Map();
+    const scopePrefix = `${grp.uuid || 'g'}|`;
+    let scopeMats = ud._dimmedScopeMats;
+    if (!scopeMats) {
+      scopeMats = new Set();
+      ud._dimmedScopeMats = scopeMats;
+    }
+
+    // Lối nhanh O(M) khi các mesh trong nhóm đã gắn vật liệu mờ dùng chung và vẫn đang ở dải mờ (0.006..0.992)
+    if (!opts.force && clamped < 0.992 && ud._dimmedApplied && scopeMats.size > 0) {
+      for (const cm of scopeMats) {
+        const baseOp = cm.userData?.baseOpacity ?? 1.0;
+        cm.opacity = baseOp * clamped;
+      }
+      return;
+    }
+
+    const getPooledClone = (m) => {
+      if (!m) return m;
+      const key = `${scopePrefix}${m.uuid}`;
+      let c = this._dimmedScopePool.get(key);
+      if (!c) {
+        c = m.clone();
+        c.userData = { ...(c.userData || {}), _sharedCached: false, _dimmedPooled: true, baseOpacity: m.opacity ?? 1.0 };
+        c.transparent = true;
+        c.depthWrite = false;
+        this._dimmedScopePool.set(key, c);
+        this._dimmedClones?.add(c);
+      }
+      scopeMats.add(c);
+      return c;
+    };
+
     const applyToNode = (obj) => {
       if (skipWs && obj !== grp && obj.userData?.workshopId) return;
       const isRenderable = Boolean((obj.isMesh || obj.isLine || obj.isLineSegments || obj.isSprite) && obj.material);
@@ -9215,24 +9506,13 @@ export class FactoryScene3D {
           if (!rec) {
             const orig = obj.material;
             const origCastShadow = Boolean(obj.castShadow);
-            const mkClone = (m) => {
-              const c = m.clone();
-              c.userData = { ...(c.userData || {}), _sharedCached: false, baseOpacity: m.opacity ?? 1.0 };
-              c.transparent = true;
-              c.depthWrite = false;
-              this._dimmedClones?.add(c);
-              return c;
-            };
-            const clone = Array.isArray(orig) ? orig.map(mkClone) : mkClone(orig);
+            const clone = Array.isArray(orig) ? orig.map(getPooledClone) : getPooledClone(orig);
             rec = { orig, clone, origCastShadow };
             this._dimmedMatCache.set(obj, rec);
+          } else {
+            if (Array.isArray(rec.clone)) rec.clone.forEach(cm => cm && scopeMats.add(cm));
+            else if (rec.clone) scopeMats.add(rec.clone);
           }
-          const applyOp = (cm) => {
-            const baseOp = cm.userData?.baseOpacity ?? 1.0;
-            cm.opacity = baseOp * clamped;
-          };
-          if (Array.isArray(rec.clone)) rec.clone.forEach(applyOp);
-          else applyOp(rec.clone);
           if (obj.material !== rec.clone) obj.material = rec.clone;
           if (obj.isMesh) obj.castShadow = rec.origCastShadow && clamped >= 0.55;
         }
@@ -9243,6 +9523,15 @@ export class FactoryScene3D {
       }
     };
     applyToNode(grp);
+    if (clamped < 0.992) {
+      for (const cm of scopeMats) {
+        const baseOp = cm.userData?.baseOpacity ?? 1.0;
+        cm.opacity = baseOp * clamped;
+      }
+      ud._dimmedApplied = true;
+    } else {
+      ud._dimmedApplied = false;
+    }
   }
 
   _releaseAllPickerOpacityCaches() {
@@ -9250,7 +9539,9 @@ export class FactoryScene3D {
     for (const [lvId, grp] of this.levelLayerGroups.entries()) {
       const lvMode = this.store?.getLevelDisplayMode ? this.store.getLevelDisplayMode(lvId) : 'full';
       if (lvMode !== 'full') continue;
+      if (grp?.userData) grp.userData._dimmedApplied = false;
       grp.traverse?.((obj) => {
+        if (obj?.userData && obj.userData._dimmedApplied) obj.userData._dimmedApplied = false;
         const rec = this._dimmedMatCache.get(obj);
         if (rec) {
           if (obj.material === rec.clone) obj.material = rec.orig;
@@ -9607,21 +9898,65 @@ export class FactoryScene3D {
     };
   }
 
+  _getFloorPickerCachedMat(cacheKey, factory) {
+    let mat = this.matCache.get(cacheKey);
+    if (!mat) {
+      mat = factory();
+      if (mat) {
+        mat.userData = { ...(mat.userData || {}), _sharedCached: true };
+        this.matCache.set(cacheKey, mat);
+      }
+    }
+    return mat;
+  }
+
+  _addDashedRectBars3D(parent, x0, z0, x1, z1, dashMat) {
+    const THREE = this.THREE;
+    const thick = 0.085;
+    const barH = 0.022;
+    const yPos = 0.025;
+    const emitEdge = (ax, az, bx, bz) => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const span = Math.hypot(dx, dz);
+      if (span < 0.2) return;
+      const count = Math.max(3, Math.min(12, Math.round(span / 1.45)));
+      const step = span / count;
+      const dashLen = Math.min(step * 0.60, Math.max(0.35, step - 0.30));
+      const isHoriz = Math.abs(dx) >= Math.abs(dz);
+      for (let i = 0; i < count; i++) {
+        const frac = (i + 0.5) / count;
+        const px = ax + dx * frac;
+        const pz = az + dz * frac;
+        const bar = new THREE.Mesh(this.unitBox, dashMat);
+        bar.scale.set(isHoriz ? dashLen : thick, barH, isHoriz ? thick : dashLen);
+        bar.position.set(px, yPos, pz);
+        bar.renderOrder = 16;
+        parent.add(bar);
+      }
+    };
+    emitEdge(x0, z0, x1, z0);
+    emitEdge(x1, z0, x1, z1);
+    emitEdge(x1, z1, x0, z1);
+    emitEdge(x0, z1, x0, z0);
+  }
+
   _buildSlabRim3D(rectsMm, colorHex = 0x06b6d4, rimThickM = 0.14, rimHeightM = 0.085, opacity = 0.95) {
     const THREE = this.THREE;
     const rimGrp = new THREE.Group();
-    const coreMat = new THREE.MeshBasicMaterial({
+    const opKey = opacity.toFixed(2);
+    const coreMat = this._getFloorPickerCachedMat(`fp_rim_core|${colorHex}|${opKey}`, () => new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: opacity < 0.99,
       opacity,
       depthWrite: false
-    });
-    const glowMat = new THREE.MeshBasicMaterial({
+    }));
+    const glowMat = this._getFloorPickerCachedMat(`fp_rim_glow|${colorHex}|${opKey}`, () => new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
       opacity: opacity * 0.24,
       depthWrite: false
-    });
+    }));
     for (const r of rectsMm) {
       const x0 = r.x * MM_TO_M, z0 = r.y * MM_TO_M;
       const wM = Math.max(1.0, r.w * MM_TO_M), dM = Math.max(1.0, r.d * MM_TO_M);
@@ -9652,19 +9987,19 @@ export class FactoryScene3D {
   _buildHoverSpotlightPlatform3D(rectsMm) {
     const THREE = this.THREE;
     const auraGrp = new THREE.Group();
-    const sheenMat = new THREE.MeshBasicMaterial({
+    const sheenMat = this._getFloorPickerCachedMat('fp_hover_sheen', () => new THREE.MeshBasicMaterial({
       color: 0x06b6d4,
       transparent: true,
       opacity: 0.16,
       depthWrite: false,
       side: THREE.DoubleSide
-    });
-    const bracketMat = new THREE.MeshBasicMaterial({
+    }));
+    const bracketMat = this._getFloorPickerCachedMat('fp_hover_bracket', () => new THREE.MeshBasicMaterial({
       color: 0xecfeff,
       transparent: true,
       opacity: 0.96,
       depthWrite: false
-    });
+    }));
     const rim = this._buildSlabRim3D(rectsMm, 0x22d3ee, 0.22, 0.14, 0.98);
     auraGrp.add(rim);
 
@@ -9706,6 +10041,120 @@ export class FactoryScene3D {
     return auraGrp;
   }
 
+  isMotionBusy() {
+    return Boolean(
+      this._flyAnimId ||
+      this._spatialRaf ||
+      this._orbitPointerActive ||
+      this._interactiveDprActive ||
+      this.store?.floorPickerOpen
+    );
+  }
+
+  _cancelFloorPickerIdleWarmup() {
+    if (this._floorPickerWarmupId == null) return;
+    if (this._floorPickerWarmupIsIdle && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(this._floorPickerWarmupId);
+    } else {
+      clearTimeout(this._floorPickerWarmupId);
+    }
+    this._floorPickerWarmupId = null;
+    this._floorPickerWarmupIsIdle = false;
+  }
+
+  _scheduleFloorPickerIdleWarmup(delayMs = 380) {
+    if (this.mode !== 'three' || !this.store || !this.floorPickerGroup) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (this.store.floorPickerOpen) return;
+    this._cancelFloorPickerIdleWarmup();
+    const run = () => {
+      this._floorPickerWarmupId = null;
+      this._floorPickerWarmupIsIdle = false;
+      if (this.mode !== 'three' || !this.store || !this.floorPickerGroup || this.store.floorPickerOpen) return;
+      if (this.isMotionBusy()) {
+        this._scheduleFloorPickerIdleWarmup(900);
+        return;
+      }
+      this._prewarmFloorPickerOverlay();
+    };
+    if (typeof requestIdleCallback === 'function') {
+      this._floorPickerWarmupIsIdle = true;
+      this._floorPickerWarmupId = requestIdleCallback(run, { timeout: Math.max(900, delayMs + 900) });
+    } else {
+      this._floorPickerWarmupIsIdle = false;
+      this._floorPickerWarmupId = setTimeout(run, delayMs);
+    }
+  }
+
+  _computeFloorPickerOverlaySig() {
+    const fac = this.store?.factory;
+    if (!fac) return '';
+    const isWsMode = this.store.spatialScopeMode === 'workshop';
+    const levels = [...(fac.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
+    const lvSig = levels.map(l => `${l.id}:${Math.round(Number(l.elevation) || 0)}:${Math.round(Number(l.height) || 3600)}:${l.visible === false ? 0 : 1}:${l.storyIndex || ''}`).join(',');
+    const slabSig = (fac.slabs || []).map(s => `${s.levelId || 'lv-1'}:${Math.round(s.x)},${Math.round(s.y)},${Math.round(s.w)},${Math.round(s.d)}`).join(';');
+    let extra = '';
+    if (isWsMode) {
+      const wsList = this.store.getWorkshops ? this.store.getWorkshops() : [];
+      extra = `ws=${this.store.activeWorkshopId || ''}|wc=${this.store.workshopCustomFlags ? 1 : 0}|` +
+        wsList.map(w => `${w.id}:${w.visible ? 1 : 0}:${(w.rects || []).length}`).join(',');
+    } else {
+      const topLv = levels[levels.length - 1];
+      const stepMm = topLv && this.store.computeLevelWallTopStepMm
+        ? this.store.computeLevelWallTopStepMm(topLv.id)
+        : Math.max(2400, Math.round(Number(topLv?.height || 3600)));
+      extra = `act=${this.store.activeLevelId || ''}|step=${stepMm}|vo=${this.store.isViewOnlyShareLocked?.() ? 1 : 0}`;
+    }
+    return `${isWsMode ? 'W' : 'L'}|${this.store.levelViewMode || ''}|${getLang()}|${lvSig}|${slabSig}|${extra}`;
+  }
+
+  _detachFloorPickerToCache() {
+    if (!this.floorPickerGroup) return;
+    while (this.floorPickerGroup.children.length > 0) {
+      this.floorPickerGroup.remove(this.floorPickerGroup.children[0]);
+    }
+    this.floorPickerPickables = [];
+    this.floorPickerGroup.visible = false;
+    this._floorPickerHoverKey = '';
+  }
+
+  _disposeFloorPickerCache() {
+    if (this._floorPickerCache?.plates?.length) {
+      for (const pl of this._floorPickerCache.plates) {
+        if (pl?.parent) pl.parent.remove(pl);
+        this._disposeSubtreeNonShared(pl);
+      }
+    }
+    this._floorPickerCache = null;
+    this._floorPickerBuildSig = '';
+    this._floorPickerPickablesCached = [];
+    if (this.floorPickerGroup) {
+      this._disposeOverlayGroup(this.floorPickerGroup);
+      this.floorPickerGroup.visible = false;
+    }
+    this.floorPickerPickables = [];
+    this._floorPickerMeta?.clear?.();
+    this._floorPickerHoverKey = '';
+  }
+
+  _prewarmFloorPickerOverlay() {
+    if (!this.floorPickerGroup || !this.THREE || !this.store || this.store.floorPickerOpen) return;
+    const sig = this._computeFloorPickerOverlaySig();
+    if (!sig || this._floorPickerCache?.sig === sig) return;
+    this._buildFloorPickerOverlayContents(sig, { prewarm: true });
+    // Khởi tạo trước nhóm vật liệu mờ dùng chung cho lớp chọn tầng + nạp texture nhãn lên GPU khi rảnh
+    const addMeta = this._floorPickerMeta?.get('__add_level__');
+    if (addMeta?.addStencilTex && this.renderer?.initTexture) {
+      try { this.renderer.initTexture(addMeta.addStencilTex); } catch (_) { /* ignore */ }
+    }
+    this._setLevelPickerOpacityFast(this.floorPickerGroup, 0.5, { force: true });
+    this._setLevelPickerOpacityFast(this.floorPickerGroup, 1.0, { force: true });
+    this._detachFloorPickerToCache();
+    if (this.floorPickerGroup.userData) {
+      this.floorPickerGroup.userData._lastFastOp = undefined;
+    }
+  }
+
   _rebuildFloorPickerOverlay(keepForFadeOut = false) {
     if (!this.floorPickerGroup || !this.THREE) return;
     if (!this.store?.floorPickerOpen) {
@@ -9713,30 +10162,68 @@ export class FactoryScene3D {
       if (keepForFadeOut && this.floorPickerGroup.children.length > 0) {
         return;
       }
-      this._disposeOverlayGroup(this.floorPickerGroup);
-      this._floorPickerMeta = new Map();
-      this._floorPickerHoverKey = '';
-      this.floorPickerGroup.visible = false;
+      // Gỡ các tấm con khỏi floorPickerGroup (giữ cache ngoài scene để children.length === 0 khi đóng và mở lại tức thời!)
+      this._detachFloorPickerToCache();
       return;
     }
-    this._disposeOverlayGroup(this.floorPickerGroup);
-    this.floorPickerPickables = [];
+    this._cancelFloorPickerIdleWarmup();
+    const sig = this._computeFloorPickerOverlaySig();
+    if (
+      sig &&
+      this._floorPickerCache &&
+      this._floorPickerCache.sig === sig &&
+      this._floorPickerCache.plates?.length > 0
+    ) {
+      for (const pl of this._floorPickerCache.plates) {
+        if (pl.parent !== this.floorPickerGroup) {
+          this.floorPickerGroup.add(pl);
+        }
+      }
+      this._floorPickerMeta = this._floorPickerCache.meta;
+      this.floorPickerPickables = (this._floorPickerCache.pickables || []).slice();
+      this.floorPickerGroup.visible = true;
+      if (this.floorPickerGroup.userData) {
+        this.floorPickerGroup.userData._lastFastOp = undefined;
+      }
+      this._floorPickerHoverKey = '';
+      for (const meta of this._floorPickerMeta.values()) {
+        if (meta.hoverRim) meta.hoverRim.visible = false;
+        if (meta.activeRim) meta.activeRim.visible = true;
+        if (meta.addFillMat) meta.addFillMat.opacity = 0.09;
+        meta.hoverWeight = 0;
+        meta._vHover = 0;
+      }
+      if (this._floorPickerHovered) {
+        this._floorPickerHoverKey = '__force__';
+        this.setFloorPickerHover(this._floorPickerHovered);
+      }
+      return;
+    }
+    this._buildFloorPickerOverlayContents(sig, { prewarm: false });
+  }
+
+  _buildFloorPickerOverlayContents(sig, { prewarm = false } = {}) {
+    this._disposeFloorPickerCache();
+    const builtPickables = [];
+    this.floorPickerPickables = prewarm ? [] : builtPickables;
+    this._floorPickerPickablesCached = builtPickables;
     this._floorPickerMeta = new Map();
     this._floorPickerHoverKey = '';
+    this._floorPickerBuildSig = sig || '';
     const THREE = this.THREE;
-    this.floorPickerGroup.visible = true;
+    this.floorPickerGroup.visible = !prewarm;
 
     const fac = this.store.factory;
     const levels = [...(fac.levels || [])].sort((a, b) => (a.elevation || 0) - (b.elevation || 0));
     const bf = this._computeBuildingFootprintMm();
     const isWsMode = this.store.spatialScopeMode === 'workshop';
-    const hitMat = new THREE.MeshBasicMaterial({
+    const hitMat = this._getFloorPickerCachedMat('fp_hit_box', () => new THREE.MeshBasicMaterial({
       color: 0x06b6d4,
       transparent: true,
       opacity: 0.001,
       depthWrite: false,
       side: THREE.DoubleSide
-    });
+    }));
 
     if (isWsMode) {
       const workshops = this.store.getWorkshops ? this.store.getWorkshops() : [];
@@ -9763,14 +10250,14 @@ export class FactoryScene3D {
           hit.scale.set(rwM + 0.45, 0.34, rdM + 0.45);
           hit.position.set(rcx, 0.02, rcz);
           hit.userData.floorPickerHit = hitPayload;
-          this.floorPickerPickables.push(hit);
+          builtPickables.push(hit);
           plateGrp.add(hit);
 
           const volHit = new THREE.Mesh(this.unitBox, hitMat);
           volHit.scale.set(Math.max(0.8, rwM - 0.2), 1.45, Math.max(0.8, rdM - 0.2));
           volHit.position.set(rcx, 0.78, rcz);
           volHit.userData.floorPickerHit = hitPayload;
-          this.floorPickerPickables.push(volHit);
+          builtPickables.push(volHit);
           plateGrp.add(volHit);
         }
 
@@ -9800,7 +10287,13 @@ export class FactoryScene3D {
         });
       });
 
-      if (this._floorPickerHovered) {
+      this._floorPickerCache = {
+        sig: this._floorPickerBuildSig,
+        plates: [...this.floorPickerGroup.children],
+        meta: this._floorPickerMeta,
+        pickables: builtPickables
+      };
+      if (!prewarm && this._floorPickerHovered) {
         this._floorPickerHoverKey = '__force__';
         this.setFloorPickerHover(this._floorPickerHovered);
       }
@@ -9833,7 +10326,7 @@ export class FactoryScene3D {
         hit.scale.set(rwM + 0.55, 0.34, rdM + 0.55);
         hit.position.set(rcx, 0.02, rcz);
         hit.userData.floorPickerHit = hitPayload;
-        this.floorPickerPickables.push(hit);
+        builtPickables.push(hit);
         plateGrp.add(hit);
 
         // Khối bắt chuột không gian máy trên tầng (cao 1.45m) để trỏ thẳng vào máy/chuyền trên tầng cũng nhận đúng tầng đó!
@@ -9841,7 +10334,7 @@ export class FactoryScene3D {
         volHit.scale.set(Math.max(0.8, rwM - 0.2), 1.45, Math.max(0.8, rdM - 0.2));
         volHit.position.set(rcx, 0.78, rcz);
         volHit.userData.floorPickerHit = hitPayload;
-        this.floorPickerPickables.push(volHit);
+        builtPickables.push(volHit);
         plateGrp.add(volHit);
       }
 
@@ -9871,7 +10364,15 @@ export class FactoryScene3D {
     });
 
     // 2. Nút nhanh đồng trục "+ Thêm tầng (+m)" trên đỉnh chồng tầng khi đang mở bảng Tách tầng 3D (ẩn khi khóa Chỉ xem)
-    if (this.store.isViewOnlyShareLocked?.()) return;
+    if (this.store.isViewOnlyShareLocked?.()) {
+      this._floorPickerCache = {
+        sig: this._floorPickerBuildSig,
+        plates: [...this.floorPickerGroup.children],
+        meta: this._floorPickerMeta,
+        pickables: builtPickables
+      };
+      return;
+    }
     const topLv = levels[levels.length - 1] || { id: 'lv-1', elevation: 0, height: 3600 };
     const stepMm = this.store.computeLevelWallTopStepMm
       ? this.store.computeLevelWallTopStepMm(topLv.id)
@@ -9896,6 +10397,12 @@ export class FactoryScene3D {
       depthWrite: false,
       side: THREE.DoubleSide
     });
+    const addDashMat = this._getFloorPickerCachedMat('fp_add_dash', () => new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false
+    }));
     for (const r of ghostRects) {
       const wM = Math.max(1.0, r.w * MM_TO_M);
       const dM = Math.max(1.0, r.d * MM_TO_M);
@@ -9912,27 +10419,12 @@ export class FactoryScene3D {
       hit.scale.set(wM + 0.45, 0.36, dM + 0.45);
       hit.position.set(cx, 0.02, cz);
       hit.userData.floorPickerHit = { kind: 'add_level', nextElevMm, stepMm };
-      this.floorPickerPickables.push(hit);
+      builtPickables.push(hit);
       addGrp.add(hit);
 
+      // Dùng vạch đứt unitBox + MeshBasicMaterial sẵn có thay cho LineDashedMaterial (triệt tiêu 100% biên dịch shader mới & 0 BufferGeometry phát sinh)
       const x0 = r.x * MM_TO_M, z0 = r.y * MM_TO_M;
-      const x1 = x0 + wM, z1 = z0 + dM;
-      const dashGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(x0, 0.025, z0), new THREE.Vector3(x1, 0.025, z0),
-        new THREE.Vector3(x1, 0.025, z0), new THREE.Vector3(x1, 0.025, z1),
-        new THREE.Vector3(x1, 0.025, z1), new THREE.Vector3(x0, 0.025, z1),
-        new THREE.Vector3(x0, 0.025, z1), new THREE.Vector3(x0, 0.025, z0)
-      ]);
-      const dashMat = new THREE.LineDashedMaterial({
-        color: 0x22d3ee,
-        dashSize: 0.55,
-        gapSize: 0.32,
-        transparent: true,
-        opacity: 0.88
-      });
-      const dashLine = new THREE.LineSegments(dashGeo, dashMat);
-      dashLine.computeLineDistances();
-      addGrp.add(dashLine);
+      this._addDashedRectBars3D(addGrp, x0, z0, x0 + wM, z0 + dM, addDashMat);
     }
 
     const addHoverRim = this._buildHoverSpotlightPlatform3D(ghostRects);
@@ -9969,6 +10461,7 @@ export class FactoryScene3D {
       plateGrp: addGrp,
       hoverRim: addHoverRim,
       addFillMat,
+      addStencilTex: addStencil?.material?.map || null,
       hoverWeight: 0,
       targetWeight: 0,
       boundsMm: {
@@ -9977,7 +10470,14 @@ export class FactoryScene3D {
       }
     });
 
-    if (this._floorPickerHovered) {
+    this._floorPickerCache = {
+      sig: this._floorPickerBuildSig,
+      plates: [...this.floorPickerGroup.children],
+      meta: this._floorPickerMeta,
+      pickables: builtPickables
+    };
+
+    if (!prewarm && this._floorPickerHovered) {
       this._floorPickerHoverKey = '__force__';
       this.setFloorPickerHover(this._floorPickerHovered);
     }
@@ -10041,8 +10541,10 @@ export class FactoryScene3D {
     this._syncActiveFloorGuides();
     this._rebuildFloorPickerOverlay(Boolean(animate && !this.store.floorPickerOpen));
     this.syncSpatialVisualState({ immediate: !animate });
-    this._updateClearanceAndPortOverlays();
-    this._updateVehicleRouteOverlays();
+    if (!this.store.floorPickerOpen) {
+      this._updateClearanceAndPortOverlays();
+      this._updateVehicleRouteOverlays();
+    }
     this._onSceneRebuilt?.('spatial');
     this.requestRender();
   }
@@ -10221,9 +10723,7 @@ export class FactoryScene3D {
       this._spatialProgVel = 0;
       this.store.explodeProgress = this._spatialProg;
       if (!this.store?.floorPickerOpen && this.floorPickerGroup?.children?.length) {
-        this._disposeOverlayGroup(this.floorPickerGroup);
-        this._floorPickerMeta?.clear?.();
-        this.floorPickerGroup.visible = false;
+        this._detachFloorPickerToCache();
       }
       this._applySpatialStateToScene();
       this._flushSpatialDoneCbs();
@@ -10339,19 +10839,22 @@ export class FactoryScene3D {
       this._applySpatialStateToScene();
 
       if (moving) {
-        this._spatialShadowTick = ((this._spatialShadowTick || 0) + 1) % 3;
-        if (this._spatialShadowTick === 0) {
-          this.markShadowDirty();
+        if (!this.store?.floorPickerOpen) {
+          this._spatialShadowTick = ((this._spatialShadowTick || 0) + 1) % 3;
+          if (this._spatialShadowTick === 0) {
+            this.markShadowDirty();
+          }
         }
         this._spatialRaf = requestAnimationFrame(tick);
       } else {
         if (!this.store?.floorPickerOpen && this.floorPickerGroup?.children?.length) {
-          this._disposeOverlayGroup(this.floorPickerGroup);
-          this._floorPickerMeta?.clear?.();
-          this.floorPickerGroup.visible = false;
+          this._detachFloorPickerToCache();
+          this._scheduleFloorPickerIdleWarmup(450);
         }
-        this._syncMultiFloorShadowCasters();
-        this.markShadowDirty();
+        if (!this.store?.floorPickerOpen) {
+          this._syncMultiFloorShadowCasters();
+          this.markShadowDirty();
+        }
         this._onSceneRebuilt?.('spatial');
         this._flushSpatialDoneCbs();
       }
@@ -10671,9 +11174,9 @@ export class FactoryScene3D {
 
     const fovRad = ((this.perspCamera?.fov || 42) * Math.PI) / 180;
     const tanY = Math.tan(fovRad * 0.5);
-    const rect = this.canvas?.getBoundingClientRect?.();
-    const aspect = (rect?.width > 80 && rect?.height > 80)
-      ? (rect.width / rect.height)
+    // Dùng kích thước viewport / tỉ lệ camera đã lưu trong resize() để tránh ép Chrome tính lại bố cục (ForcedStyleAndLayout) ngay lúc mở Tầng!
+    const aspect = (this._viewportW > 80 && this._viewportH > 80)
+      ? (this._viewportW / this._viewportH)
       : (this.perspCamera?.aspect || 1.55);
     const tanX = tanY * aspect;
     const safeTanX = Math.max(0.22, tanX * 0.67);
@@ -10779,7 +11282,12 @@ export class FactoryScene3D {
       this._glbRebuildTimer = null;
     }
     if (this.mode === 'three') {
+      const started = this._perf && performance.now();
       this._buildThreeFactory();
+      if (this._perf) {
+        this._perf.rebuilds++;
+        this._perf.buildMs = performance.now() - started;
+      }
       if (this._spotlightLineKey) this._applyLineSpotlight();
       this._applyFloatingLabelsVisibility();
     }
@@ -10819,10 +11327,16 @@ export class FactoryScene3D {
     const curDpr = typeof this.renderer.getPixelRatio === 'function' ? this.renderer.getPixelRatio() : targetDpr;
     let resized = false;
     if (Math.abs(curDpr - targetDpr) > 0.015) {
-      const rect = this.canvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
+      let vw = this._viewportW;
+      let vh = this._viewportH;
+      if (!(vw > 0 && vh > 0)) {
+        const rect = this.canvas.getBoundingClientRect();
+        vw = rect.width;
+        vh = rect.height;
+      }
+      if (vw > 0 && vh > 0) {
         this.renderer.setPixelRatio(targetDpr);
-        this.renderer.setSize(rect.width, rect.height, false);
+        this.renderer.setSize(vw, vh, false);
         resized = true;
       }
     }
@@ -10872,6 +11386,8 @@ export class FactoryScene3D {
     }
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    this._viewportW = rect.width;
+    this._viewportH = rect.height;
     const dpr = this._computeTargetDpr(Boolean(this._interactiveDprActive));
 
     if (this.mode === 'three' && this.renderer) {
@@ -10887,6 +11403,7 @@ export class FactoryScene3D {
       if (!this._externalPaused && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
         this._postRenderHook?.();
+        this._perf?.frame(this.renderer);
         return;
       }
     } else if (this.mode === 'fallback' && this.ctx2d) {
@@ -11032,7 +11549,9 @@ export class FactoryScene3D {
       const dt = Math.min(0.05, Math.max(0.001, (now - this._simLastTs) * 0.001));
       this._simLastTs = now;
       try {
+        const started = this._perf && performance.now();
         this._simCallback?.(dt);
+        if (this._perf) this._perf.simMs = performance.now() - started;
         // Gộp cập nhật camera Trình chiếu vào đúng 1 khung hình duy nhất trước khi render -> tuyệt đối không Double-Render!
         this._preRenderHook?.(dt, now);
         if (this.mode === 'three' && this.renderer) {
@@ -11049,6 +11568,7 @@ export class FactoryScene3D {
           }
           this.renderer.render(this.scene, this.camera);
           this._postRenderHook?.();
+          this._perf?.frame(this.renderer, true);
         }
         this._simConsecErrors = 0;
       } catch (err) {
@@ -11090,6 +11610,7 @@ export class FactoryScene3D {
       if (this.mode === 'three' && this.renderer) {
         this.renderer.render(this.scene, this.camera);
         this._postRenderHook?.();
+        this._perf?.frame(this.renderer);
       } else if (this.mode === 'fallback') {
         this._renderFallback3D();
         this._postRenderHook?.();

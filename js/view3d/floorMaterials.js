@@ -40,7 +40,8 @@ export class FloorMaterialSystem {
     }
 
     const THREE = this.THREE;
-    const S = 256;
+    const S = 512;
+    const sc = S / 256;
     const c = document.createElement('canvas');
     c.width = S;
     c.height = S;
@@ -71,7 +72,7 @@ export class FloorMaterialSystem {
       for (let i = 0; i < count; i++) {
         const x = rnd() * S;
         const y = rnd() * S;
-        const r = 0.5 + rnd() * maxR;
+        const r = 0.6 + rnd() * maxR;
         const isLight = rnd() > 0.5;
         ctx2.fillStyle = isLight ? `rgba(255,255,255,${alphaLight})` : `rgba(8,14,24,${alphaDark})`;
         ctx2.fillRect(x, y, r, r);
@@ -94,159 +95,239 @@ export class FloorMaterialSystem {
     let matProps = { roughness: 0.58, metalness: 0.06, normalScale: 0.42, envMapIntensity: 0.75 };
 
     if (surface === 'tile') {
-      // 1 Ô gạch men/granite chuẩn Studio: mặt men satin bắt ánh đèn + đường mạch ron chìm sâu lì mờ
+      // 1 Ô gạch men/granite 512x512 chuẩn Studio: cạnh vát bắt sáng nhẹ, hạt khoáng mịn & ron gạch chìm lì sâu
       g.fillStyle = fillCss;
       g.fillRect(0, 0, S, S);
       rg.fillStyle = '#5a5a5a';
       rg.fillRect(0, 0, S, S);
 
       const grad = g.createLinearGradient(0, 0, S, S);
-      grad.addColorStop(0, 'rgba(255,255,255,0.06)');
-      grad.addColorStop(0.5, 'rgba(0,0,0,0.025)');
-      grad.addColorStop(1, 'rgba(255,255,255,0.04)');
+      grad.addColorStop(0.0, 'rgba(255,255,255,0.075)');
+      grad.addColorStop(0.48, 'rgba(0,0,0,0.018)');
+      grad.addColorStop(1.0, 'rgba(255,255,255,0.045)');
       g.fillStyle = grad;
-      g.fillRect(5, 5, S - 10, S - 10);
-      paintMicroGrain(g, null, rg, 220, 0.018, 0.020, 1.0);
+      g.fillRect(9, 9, S - 18, S - 18);
 
+      // Subtle granite/ceramic mineral clouding
+      const cloud = g.createRadialGradient(S * 0.34, S * 0.30, 18, S * 0.5, S * 0.5, S * 0.68);
+      cloud.addColorStop(0.0, 'rgba(255,255,255,0.032)');
+      cloud.addColorStop(0.65, 'rgba(15,23,42,0.018)');
+      cloud.addColorStop(1.0, 'rgba(255,255,255,0.014)');
+      g.fillStyle = cloud;
+      g.fillRect(9, 9, S - 18, S - 18);
+
+      paintMicroGrain(g, bg, rg, 760, 0.022, 0.025, 1.5);
+
+      // Beveled tile edge catchlight (bright top/left chamfer, shaded bottom/right lip)
+      g.strokeStyle = 'rgba(255,255,255,0.28)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(8, S - 8);
+      g.lineTo(8, 8);
+      g.lineTo(S - 8, 8);
+      g.stroke();
+
+      g.strokeStyle = 'rgba(15,23,42,0.16)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(S - 8, 8);
+      g.lineTo(S - 8, S - 8);
+      g.lineTo(8, S - 8);
+      g.stroke();
+
+      // Deep matte grout seam around perimeter
       g.strokeStyle = darkCss;
-      g.lineWidth = 5;
+      g.lineWidth = 10;
+      g.strokeRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(15,23,42,0.26)';
+      g.lineWidth = 4;
       g.strokeRect(0, 0, S, S);
 
-      bg.fillStyle = '#dcdcdc';
-      bg.fillRect(4, 4, S - 8, S - 8);
-      bg.strokeStyle = '#1e1e1e';
-      bg.lineWidth = 6;
+      // Crisp beveled tile heightmap: raised flat face -> chamfer lip -> deep grout recess
+      bg.fillStyle = '#e0e0e0';
+      bg.fillRect(9, 9, S - 18, S - 18);
+      bg.strokeStyle = '#aeaeae';
+      bg.lineWidth = 4;
+      bg.strokeRect(7, 7, S - 14, S - 14);
+      bg.strokeStyle = '#181818';
+      bg.lineWidth = 10;
       bg.strokeRect(0, 0, S, S);
 
-      rg.strokeStyle = '#ececec'; // Ron gạch nhám lì hoàn toàn
-      rg.lineWidth = 7;
+      rg.strokeStyle = '#f2f2f2'; // Ron gạch nhám lì hoàn toàn
+      rg.lineWidth = 13;
       rg.strokeRect(0, 0, S, S);
 
-      matProps = { roughness: 0.60, metalness: 0.04, normalScale: 0.45, envMapIntensity: 0.46 };
+      matProps = { roughness: 0.56, metalness: 0.04, normalScale: 0.48, envMapIntensity: 0.50 };
     } else if (surface === 'epoxy_esd') {
-      // Sàn sơn tĩnh điện Epoxy Satin-Matte phòng sạch: sáng sạch, dịu mắt, tuyệt đối không chói vệt đèn khi quay camera
+      // Sàn sơn tĩnh điện Epoxy Satin-Matte 512x512 phòng sạch: mịn kiến trúc, biến thiên vi mô dịu mắt không chói lóa
       g.fillStyle = fillCss;
       g.fillRect(0, 0, S, S);
-      rg.fillStyle = '#9c9c9c';
+      rg.fillStyle = '#929292';
       rg.fillRect(0, 0, S, S);
 
-      const sheen = g.createRadialGradient(S * 0.35, S * 0.35, 10, S * 0.5, S * 0.5, S * 0.72);
-      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.035)');
-      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.025)');
-      g.fillStyle = sheen;
+      // Multi-scale subtle satin sheen variation (zero harsh glare hotspots)
+      const sheenA = g.createRadialGradient(S * 0.32, S * 0.34, 24, S * 0.5, S * 0.5, S * 0.72);
+      sheenA.addColorStop(0.0, 'rgba(255, 255, 255, 0.032)');
+      sheenA.addColorStop(0.58, 'rgba(255, 255, 255, 0.006)');
+      sheenA.addColorStop(1.0, 'rgba(0, 0, 0, 0.022)');
+      g.fillStyle = sheenA;
       g.fillRect(0, 0, S, S);
 
-      // Biến thiên độ nhám rất êm nhẹ để mặt sàn tự nhiên, không gương lóa
-      const rVar = rg.createRadialGradient(S * 0.3, S * 0.4, 12, S * 0.5, S * 0.5, S * 0.72);
-      rVar.addColorStop(0, 'rgba(128, 128, 128, 0.24)');
-      rVar.addColorStop(1, 'rgba(176, 176, 176, 0.20)');
-      rg.fillStyle = rVar;
+      const sheenB = g.createRadialGradient(S * 0.74, S * 0.68, 16, S * 0.68, S * 0.66, S * 0.44);
+      sheenB.addColorStop(0.0, 'rgba(255, 255, 255, 0.018)');
+      sheenB.addColorStop(1.0, 'rgba(0, 0, 0, 0.012)');
+      g.fillStyle = sheenB;
+      g.fillRect(0, 0, S, S);
+
+      const rVarA = rg.createRadialGradient(S * 0.30, S * 0.38, 22, S * 0.5, S * 0.5, S * 0.72);
+      rVarA.addColorStop(0.0, 'rgba(116, 116, 116, 0.24)');
+      rVarA.addColorStop(1.0, 'rgba(174, 174, 174, 0.20)');
+      rg.fillStyle = rVarA;
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, null, rg, 280, 0.012, 0.012, 0.9);
 
-      // Khe giãn nở mảnh chuẩn nhà xưởng điện tử
-      g.strokeStyle = 'rgba(15, 23, 42, 0.24)';
+      const rVarB = rg.createRadialGradient(S * 0.72, S * 0.28, 18, S * 0.70, S * 0.32, S * 0.42);
+      rVarB.addColorStop(0.0, 'rgba(128, 128, 128, 0.16)');
+      rVarB.addColorStop(1.0, 'rgba(162, 162, 162, 0.14)');
+      rg.fillStyle = rVarB;
+      rg.fillRect(0, 0, S, S);
+
+      paintMicroGrain(g, null, rg, 920, 0.011, 0.012, 1.2);
+
+      // Khe giãn nở sắc nét kèm gờ vát nhẹ chuẩn phòng sạch điện tử
+      g.strokeStyle = 'rgba(255, 255, 255, 0.13)';
       g.lineWidth = 1.5;
-      g.strokeRect(1, 1, S - 2, S - 2);
+      g.strokeRect(4, 4, S - 8, S - 8);
+      g.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      g.lineWidth = 3.0;
+      g.strokeRect(1.5, 1.5, S - 3, S - 3);
 
-      // Lưới đồng tiếp địa ESD siêu mảnh tinh tế
-      g.strokeStyle = 'rgba(226, 232, 240, 0.06)';
-      g.setLineDash([6, 8]);
-      g.lineWidth = 1.0;
+      // Lưới đồng tiếp địa ESD mảnh tinh tế
+      g.strokeStyle = 'rgba(226, 232, 240, 0.075)';
+      g.setLineDash([10, 12]);
+      g.lineWidth = 1.2;
       g.beginPath();
       g.moveTo(S * 0.5, 0); g.lineTo(S * 0.5, S);
       g.moveTo(0, S * 0.5); g.lineTo(S, S * 0.5);
       g.stroke();
       g.setLineDash([]);
 
-      bg.strokeStyle = '#383838';
-      bg.lineWidth = 2;
-      bg.strokeRect(1, 1, S - 2, S - 2);
+      // Subtle recessed expansion joint normal/bump lip
+      bg.strokeStyle = '#9c9c9c';
+      bg.lineWidth = 5;
+      bg.strokeRect(4, 4, S - 8, S - 8);
+      bg.strokeStyle = '#2a2a2a';
+      bg.lineWidth = 3.5;
+      bg.strokeRect(1.5, 1.5, S - 3, S - 3);
 
-      rg.strokeStyle = '#ececec';
-      rg.lineWidth = 3;
-      rg.strokeRect(1, 1, S - 2, S - 2);
+      rg.strokeStyle = '#eeeeee';
+      rg.lineWidth = 5;
+      rg.strokeRect(1.5, 1.5, S - 3, S - 3);
 
-      matProps = { roughness: 0.60, metalness: 0.03, normalScale: 0.24, envMapIntensity: 0.42 };
-    } else if (surface === 'checker_metal') {
-      // Sàn Kim Loại Chống Trượt (Tôn nhám gân lá liễu 45° / 135° sáng ánh thép + gân nổi normalMap sắc nét)
+      matProps = { roughness: 0.56, metalness: 0.03, normalScale: 0.26, envMapIntensity: 0.48 };
+    } else if (surface === 'checker_metal' || surface === 'metal_plate') {
+      // Sàn Kim Loại Chống Trượt 512x512 (Tôn nhám gân lá liễu 45° / 135° sắc nét)
       g.fillStyle = fillCss;
       g.fillRect(0, 0, S, S);
       bg.fillStyle = '#555555';
       bg.fillRect(0, 0, S, S);
       rg.fillStyle = '#888888';
       rg.fillRect(0, 0, S, S);
+      paintMicroGrain(g, null, rg, 640, 0.024, 0.024, 1.4);
 
-      const drawLug = (ctx2, cx, cy, angle, col) => {
+      const drawLug = (ctx2, cx, cy, angle, col, rx = 19 * sc, ry = 5.5 * sc) => {
         ctx2.save();
         ctx2.translate(cx, cy);
         ctx2.rotate(angle);
         ctx2.fillStyle = col;
         ctx2.beginPath();
-        ctx2.ellipse(0, 0, 19, 5.5, 0, 0, Math.PI * 2);
+        ctx2.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
         ctx2.fill();
         ctx2.restore();
       };
 
-      const step = 64;
-      for (let y = 32; y < S; y += step) {
-        for (let x = 32; x < S; x += step) {
+      const step = 64 * sc;
+      const off = 6 * sc;
+      for (let y = 32 * sc; y < S; y += step) {
+        for (let x = 32 * sc; x < S; x += step) {
           const odd = (((x / step) | 0) + ((y / step) | 0)) % 2 === 0;
           const ang = odd ? Math.PI / 4 : -Math.PI / 4;
-          drawLug(g, x - 6, y - 6, ang, lightCss);
-          drawLug(g, x + 6, y + 6, ang, lightCss);
-          drawLug(bg, x - 6, y - 6, ang, '#ffffff');
-          drawLug(bg, x + 6, y + 6, ang, '#ffffff');
-          drawLug(rg, x - 6, y - 6, ang, '#303030');
-          drawLug(rg, x + 6, y + 6, ang, '#303030');
+          drawLug(g, x - off, y - off, ang, lightCss);
+          drawLug(g, x + off, y + off, ang, lightCss);
+          drawLug(g, x - off, y - off, ang, 'rgba(255,255,255,0.22)', 14 * sc, 2.2 * sc);
+          drawLug(g, x + off, y + off, ang, 'rgba(255,255,255,0.22)', 14 * sc, 2.2 * sc);
+          drawLug(bg, x - off, y - off, ang, '#ffffff');
+          drawLug(bg, x + off, y + off, ang, '#ffffff');
+          drawLug(rg, x - off, y - off, ang, '#2c2c2c');
+          drawLug(rg, x + off, y + off, ang, '#2c2c2c');
         }
       }
       g.strokeStyle = darkCss;
-      g.lineWidth = 2.5;
+      g.lineWidth = 2.5 * sc;
       g.strokeRect(0, 0, S, S);
+      bg.strokeStyle = '#242424';
+      bg.lineWidth = 3 * sc;
+      bg.strokeRect(0, 0, S, S);
+      rg.strokeStyle = '#dcdcdc';
+      rg.lineWidth = 3.5 * sc;
+      rg.strokeRect(0, 0, S, S);
 
-      matProps = { roughness: 0.48, metalness: 0.78, normalScale: 0.95, envMapIntensity: 0.95 };
+      matProps = { roughness: 0.44, metalness: 0.80, normalScale: 0.95, envMapIntensity: 1.02 };
     } else if (surface === 'wood') {
       g.fillStyle = fillCss;
       g.fillRect(0, 0, S, S);
       rg.fillStyle = '#7c7c7c';
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, bg, rg, 360, 0.04, 0.03, 1.8);
+      paintMicroGrain(g, bg, rg, 1080, 0.036, 0.028, 2.2);
       g.fillStyle = darkCss;
-      g.fillRect(0, 0, 4, S);
-      g.fillRect(S * 0.5, 0, 3, S);
-      g.fillRect(0, S * 0.5, S * 0.5, 2.5);
-      g.fillRect(S * 0.5, S - 3, S * 0.5, 3);
+      g.fillRect(0, 0, 4 * sc, S);
+      g.fillRect(S * 0.5, 0, 3 * sc, S);
+      g.fillRect(0, S * 0.5, S * 0.5, 2.5 * sc);
+      g.fillRect(S * 0.5, S - 3 * sc, S * 0.5, 3 * sc);
       bg.strokeStyle = '#222222';
-      bg.lineWidth = 4;
+      bg.lineWidth = 4 * sc;
       bg.strokeRect(0, 0, S * 0.5, S * 0.5);
       bg.strokeRect(S * 0.5, S * 0.5, S * 0.5, S * 0.5);
       rg.strokeStyle = '#e0e0e0';
-      rg.lineWidth = 5;
+      rg.lineWidth = 5 * sc;
       rg.strokeRect(0, 0, S * 0.5, S * 0.5);
       rg.strokeRect(S * 0.5, S * 0.5, S * 0.5, S * 0.5);
       matProps = { roughness: 0.62, metalness: 0.04, normalScale: 0.50, envMapIntensity: 0.65 };
     } else {
-      // Sàn bê tông xoa bóng công nghiệp chuẩn Studio
+      // Sàn bê tông xoa bóng công nghiệp 512x512 chuẩn Studio
       g.fillStyle = fillCss;
       g.fillRect(0, 0, S, S);
-      rg.fillStyle = '#a4a4a4';
+      rg.fillStyle = '#a0a0a0';
       rg.fillRect(0, 0, S, S);
-      paintMicroGrain(g, bg, rg, 800, 0.05, 0.04, 1.8);
-      g.strokeStyle = 'rgba(10, 16, 26, 0.36)';
-      g.lineWidth = 2.5;
+
+      const trowel = g.createRadialGradient(S * 0.42, S * 0.36, 28, S * 0.5, S * 0.5, S * 0.72);
+      trowel.addColorStop(0.0, 'rgba(255,255,255,0.04)');
+      trowel.addColorStop(0.6, 'rgba(15,23,42,0.015)');
+      trowel.addColorStop(1.0, 'rgba(15,23,42,0.035)');
+      g.fillStyle = trowel;
+      g.fillRect(0, 0, S, S);
+
+      paintMicroGrain(g, bg, rg, 2200, 0.048, 0.040, 2.2);
+
+      g.strokeStyle = 'rgba(255,255,255,0.12)';
+      g.lineWidth = 1.5;
+      g.strokeRect(4, 4, S - 8, S - 8);
+      g.strokeStyle = 'rgba(10, 16, 26, 0.38)';
+      g.lineWidth = 2.5 * sc;
       g.strokeRect(0, 0, S, S);
-      bg.strokeStyle = '#262626';
-      bg.lineWidth = 3;
+      bg.strokeStyle = '#9a9a9a';
+      bg.lineWidth = 5;
+      bg.strokeRect(4, 4, S - 8, S - 8);
+      bg.strokeStyle = '#222222';
+      bg.lineWidth = 3 * sc;
       bg.strokeRect(0, 0, S, S);
-      rg.strokeStyle = '#ececec';
-      rg.lineWidth = 4;
+      rg.strokeStyle = '#eeeeee';
+      rg.lineWidth = 4 * sc;
       rg.strokeRect(0, 0, S, S);
-      matProps = { roughness: 0.74, metalness: 0.05, normalScale: 0.52, envMapIntensity: 0.62 };
+      matProps = { roughness: 0.72, metalness: 0.05, normalScale: 0.54, envMapIntensity: 0.58 };
     }
 
     // Chuyển heightmap (bc) -> Tangent-Space NormalMap sắc nét bằng bộ lọc Sobel 3x3
-    const nc = this._heightToNormalCanvas(bc, 2.2);
+    const nc = this._heightToNormalCanvas(bc, 2.4);
 
     const rec = { mapCanvas: c, normalCanvas: nc, roughCanvas: rc, matProps };
     while (this.patternCache.size >= this.maxCacheEntries) {
@@ -369,7 +450,7 @@ export class FloorMaterialSystem {
     // Kích thước thực tế (mm) của 1 chu kỳ hoa văn
     let periodX = slab?.tileW || 600;
     let periodY = slab?.tileL || 600;
-    if (surface === 'checker_metal') { periodX = 240; periodY = 240; }
+    if (surface === 'checker_metal' || surface === 'metal_plate') { periodX = 240; periodY = 240; }
     else if (surface === 'epoxy_esd') { periodX = 3000; periodY = 3000; }
     else if (surface === 'concrete') { periodX = 6000; periodY = 6000; }
     else if (surface === 'wood') { periodX = 400; periodY = 1200; }

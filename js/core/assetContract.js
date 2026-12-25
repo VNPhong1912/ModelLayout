@@ -2363,10 +2363,11 @@ export function getEditableSizeMode(part, contract = null) {
   if (!part) return null;
   const aid = String(part.assetId || contract?.asset_id || '');
   const tr = contract?.traits || part.traits || part.contract?.traits || {};
+  if (aid === 'CNV_BALL_TRANSFER_01') return 'lwh';
   if (tr.editable_size === 'lw' || tr.editable_size === 'lwh') return tr.editable_size;
   if (['railing', 'partition', 'partition_door', 'stairs', 'stairs_l', 'stairs_u', 'window', 'door'].includes(part.shape)) return 'lwh';
   if (aid.startsWith('PRD_') || (aid.startsWith('JIG_') && !aid.includes('LIFTER') && !aid.includes('INVERTER'))) return 'lwh';
-  if (aid === 'CNV_BALL_TRANSFER_01' || aid === 'STR_MAT_SHELF_01' || part.moduleId === 'material_shelf_rack') return 'lw';
+  if (aid === 'STR_MAT_SHELF_01' || part.moduleId === 'material_shelf_rack') return 'lw';
   if (
     aid.startsWith('STN_BENCH') ||
     aid.startsWith('STN_ESD_TABLE') ||
@@ -2556,7 +2557,7 @@ function _computeEffectiveContractUncached(part) {
   const isHorizReturn = isCrossReturn || part.assetId === 'CNV_JIG_RETURN_HORIZ_01' || (Boolean(base?.traits?.is_return_conveyor) && base?.traits?.return_style === 'horizontal');
   const isReturnConveyor = part.assetId === 'CNV_JIG_RETURN_01' || isHorizReturn || Boolean(base?.traits?.is_return_conveyor);
   if (isReturnConveyor) {
-    const retHm = isHorizReturn ? Math.max(0.45, (part.h || 800) * 0.001) : Math.max(0.20, (part.h || 250) * 0.001);
+    const retHm = isHorizReturn ? Math.max(0.22, (part.h || 800) * 0.001) : Math.max(0.20, (part.h || 250) * 0.001);
     const { pitchCm, pitchSec, speedM_s } = getConveyorPitchSpec(part, base?.traits);
     const fallbackAid = isCrossReturn ? 'CNV_JIG_XFER_CROSS_01' : (isHorizReturn ? 'CNV_JIG_RETURN_HORIZ_01' : 'CNV_JIG_RETURN_01');
     return {
@@ -2645,7 +2646,7 @@ function _computeEffectiveContractUncached(part) {
         ...(base?.traits || {}),
         stretchable: true,
         manual_push: isManual,
-        ...(isBall ? { editable_size: 'lw' } : {}),
+        ...(isBall ? { editable_size: 'lwh' } : {}),
         snap_ports: ports,
         conveyor_path: {
           waypoints_m: [[-Lm * 0.5, Hm, 0], [Lm * 0.5, Hm, 0]],
@@ -2702,11 +2703,33 @@ function _computeEffectiveContractUncached(part) {
   }
 
   if (base) {
-    // Keep dimensions, conveyor speed, and OP station sequence/C.T/role synced
-    const ph = base.placeholder || { shape: 'box', dimensions_m: [Lm, Hm, Wm], color: part.color || '#0ea5e9' };
+    // Keep dimensions, conveyor height/speed, and OP station sequence/C.T/role synced
+    const basePh = base.placeholder || { shape: 'box', dimensions_m: [Lm, Hm, Wm], color: part.color || '#0ea5e9' };
+    const ph = {
+      ...basePh,
+      dimensions_m: Array.isArray(basePh.dimensions_m) ? [...basePh.dimensions_m] : [Lm, Hm, Wm]
+    };
     const traits = part.traits
       ? JSON.parse(JSON.stringify({ ...base.traits, ...part.traits }))
       : JSON.parse(JSON.stringify(base.traits || {}));
+    const isBaseConv = String(base.asset_id || part.assetId || '').startsWith('CNV_');
+    if (isBaseConv) {
+      ph.dimensions_m[1] = Hm;
+      if (Array.isArray(traits.snap_ports)) {
+        for (const sp of traits.snap_ports) {
+          if (sp && Array.isArray(sp.pos_m) && sp.pos_m.length >= 2) {
+            sp.pos_m[1] = Hm;
+          }
+        }
+      }
+      if (Array.isArray(traits.conveyor_path?.waypoints_m)) {
+        for (const wp of traits.conveyor_path.waypoints_m) {
+          if (Array.isArray(wp) && wp.length >= 2) {
+            wp[1] = Hm;
+          }
+        }
+      }
+    }
 
     if (traits.conveyor_path) {
       const { pitchCm, pitchSec, speedM_s } = getConveyorPitchSpec(part, traits);

@@ -5,6 +5,7 @@
 
 import { resolveGlbUrl, ensureGlbBlobUrlIdb } from '../io/idbAssetStore.js';
 import { mergeGeometries, deinterleaveGeometry } from '../lib/BufferGeometryUtils.js';
+import { getStudioPbrTextures } from './pbrStudioTextures.js';
 
 const IDB_GLB_PREFIX = 'idb://glb/';
 
@@ -31,7 +32,11 @@ function _getSharedVertexColorMaterial(THREE, kind, side = 0) {
     byKey = new Map();
     _sharedVColMatCache.set(THREE, byKey);
   }
-  const key = `${kind}|${side}`;
+  const pbr = getStudioPbrTextures(THREE) || {};
+  const hasMaps = kind === 'metal'
+    ? Boolean(pbr.brushedRoughMap || pbr.brushedBumpMap)
+    : (kind === 'enamel' ? Boolean(pbr.powderRoughMap || pbr.powderBumpMap) : false);
+  const key = `${kind}|${side}|${hasMaps ? 1 : 0}`;
   let mat = byKey.get(key);
   if (!mat) {
     if (kind === 'emissive') {
@@ -41,14 +46,52 @@ function _getSharedVertexColorMaterial(THREE, kind, side = 0) {
         side
       });
       mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true, _isEmissiveVCol: true };
+    } else if (kind === 'metal') {
+      const opts = {
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.25,
+        metalness: 0.86,
+        envMapIntensity: 1.24,
+        side
+      };
+      if (pbr.brushedRoughMap) opts.roughnessMap = pbr.brushedRoughMap;
+      if (pbr.brushedBumpMap) {
+        opts.bumpMap = pbr.brushedBumpMap;
+        opts.bumpScale = 0.0028;
+      }
+      mat = new THREE.MeshStandardMaterial(opts);
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true };
+    } else if (kind === 'enamel') {
+      const opts = {
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.40,
+        metalness: 0.14,
+        envMapIntensity: 0.94,
+        side
+      };
+      if (pbr.powderRoughMap) opts.roughnessMap = pbr.powderRoughMap;
+      if (pbr.powderBumpMap) {
+        opts.bumpMap = pbr.powderBumpMap;
+        opts.bumpScale = 0.0022;
+      }
+      const EnamelCtor = typeof THREE.MeshPhysicalMaterial === 'function'
+        ? THREE.MeshPhysicalMaterial
+        : THREE.MeshStandardMaterial;
+      if (EnamelCtor === THREE.MeshPhysicalMaterial) {
+        opts.clearcoat = 0.36;
+        opts.clearcoatRoughness = 0.24;
+      }
+      mat = new EnamelCtor(opts);
+      mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true };
     } else {
-      const isMetal = kind === 'metal';
       mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
-        roughness: isMetal ? 0.34 : 0.50,
-        metalness: isMetal ? 0.76 : 0.10,
-        envMapIntensity: isMetal ? 0.82 : 0.44,
+        roughness: 0.80,
+        metalness: 0.05,
+        envMapIntensity: 0.36,
         side
       });
       mat.userData = { ...(mat.userData || {}), _sharedCached: true, _globalSharedVCol: true };
@@ -127,19 +170,89 @@ function _flipNonIndexedWinding(geo) {
   }
 }
 
+function _ensureTriplanarUvFloat32(THREE, g, scale = 1.6) {
+  const pos = g.getAttribute('position');
+  if (!pos) return;
+  const vCount = pos.count;
+  const existing = g.getAttribute('uv');
+  if (existing && existing.count === vCount && existing.itemSize === 2) {
+    if (!existing.normalized && existing.array instanceof Float32Array) {
+      return;
+    }
+    const copyArr = new Float32Array(vCount * 2);
+    for (let vi = 0; vi < vCount; vi++) {
+      copyArr[vi * 2] = existing.getX(vi);
+      copyArr[vi * 2 + 1] = existing.getY(vi);
+    }
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(copyArr, 2));
+    return;
+  }
+  const nrm = g.getAttribute('normal');
+  const uvArr = new Float32Array(vCount * 2);
+  for (let vi = 0; vi < vCount; vi++) {
+    const px = pos.getX(vi);
+    const py = pos.getY(vi);
+    const pz = pos.getZ(vi);
+    const ax = nrm ? Math.abs(nrm.getX(vi)) : 0;
+    const ay = nrm ? Math.abs(nrm.getY(vi)) : 1;
+    const az = nrm ? Math.abs(nrm.getZ(vi)) : 0;
+    if (ax >= ay && ax >= az) {
+      uvArr[vi * 2] = pz * scale;
+      uvArr[vi * 2 + 1] = py * scale;
+    } else if (ay >= ax && ay >= az) {
+      uvArr[vi * 2] = px * scale;
+      uvArr[vi * 2 + 1] = pz * scale;
+    } else {
+      uvArr[vi * 2] = px * scale;
+      uvArr[vi * 2 + 1] = py * scale;
+    }
+  }
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+}
+
 function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
   const isOperatorAsset = /OPR_/i.test(String(cacheKey || '')) || Boolean(holder.getObjectByName?.('op_torso'));
 
-  // 1. Khử trùng lặp Material đơn không chứa Texture (giữ nguyên mã màu Hex chính xác cho áo ESD xanh)
+  // 1. Tinh chỉnh kính trong suốt & khử trùng lặp Material PBR đồng nhất (gồm cả Material dùng chung Texture theo tham chiếu)
   const matBySig = new Map();
   const replacedMats = new Set();
+  const texIds = new Map();
+  let nextTexId = 1;
+  const getTexId = (t) => {
+    if (!t) return 0;
+    let id = texIds.get(t);
+    if (!id) {
+      id = nextTexId++;
+      texIds.set(t, id);
+    }
+    return id;
+  };
+  const polishGlassMat = (m) => {
+    if (!m || m.userData?._globalSharedVCol) return;
+    if (!(m.isMeshStandardMaterial || m.type === 'MeshStandardMaterial' || m.isMeshPhysicalMaterial)) return;
+    if (!m.transparent || (m.opacity ?? 1) >= 0.95) return;
+    const emSum = (m.emissive?.r || 0) + (m.emissive?.g || 0) + (m.emissive?.b || 0);
+    if (emSum >= 0.08 || m.emissiveMap) return;
+    if ('envMapIntensity' in m) m.envMapIntensity = Math.max(m.envMapIntensity || 0, 1.65);
+    if ('roughness' in m) m.roughness = Math.min(m.roughness ?? 0.12, 0.09);
+    if ('metalness' in m) m.metalness = Math.max(m.metalness ?? 0, 0.10);
+    m.userData = { ...(m.userData || {}), _polishedGlass: true };
+  };
+
   holder.traverse(obj => {
-    if (!obj.isMesh || !obj.material || Array.isArray(obj.material)) return;
-    const m = obj.material;
-    if (m.map || m.normalMap || m.roughnessMap || m.metalnessMap || m.bumpMap || m.alphaMap || m.emissiveMap || m.aoMap) {
+    if (!obj.isMesh || !obj.material) return;
+    if (Array.isArray(obj.material)) {
+      for (const sm of obj.material) polishGlassMat(sm);
       return;
     }
-    const sig = `${m.type}|${m.color?.getHexString?.() || ''}|${Number(m.roughness ?? 0.5).toFixed(3)}|${Number(m.metalness ?? 0).toFixed(3)}|${Number(m.opacity ?? 1).toFixed(3)}|${m.transparent ? 1 : 0}|${m.emissive?.getHexString?.() || '000000'}|${Number(m.emissiveIntensity ?? 1).toFixed(3)}|${m.side ?? 0}|${m.flatShading ? 1 : 0}|${m.vertexColors ? 1 : 0}|${m.depthWrite === false ? 0 : 1}`;
+    const m = obj.material;
+    polishGlassMat(m);
+    const texSig = `${getTexId(m.map)}:${getTexId(m.normalMap)}:${getTexId(m.roughnessMap)}:${getTexId(m.metalnessMap)}:${getTexId(m.bumpMap)}:${getTexId(m.alphaMap)}:${getTexId(m.emissiveMap)}:${getTexId(m.aoMap)}`;
+    const nScaleSig = m.normalScale ? `${Number(m.normalScale.x ?? 1).toFixed(3)},${Number(m.normalScale.y ?? 1).toFixed(3)}` : '1,1';
+    const ccSig = m.isMeshPhysicalMaterial
+      ? `${Number(m.clearcoat ?? 0).toFixed(3)}:${Number(m.clearcoatRoughness ?? 0).toFixed(3)}:${Number(m.transmission ?? 0).toFixed(3)}`
+      : '0';
+    const sig = `${m.type}|${m.color?.getHexString?.() || ''}|${Number(m.roughness ?? 0.5).toFixed(3)}|${Number(m.metalness ?? 0).toFixed(3)}|${Number(m.opacity ?? 1).toFixed(3)}|${m.transparent ? 1 : 0}|${m.emissive?.getHexString?.() || '000000'}|${Number(m.emissiveIntensity ?? 1).toFixed(3)}|${m.side ?? 0}|${m.flatShading ? 1 : 0}|${m.vertexColors ? 1 : 0}|${m.depthWrite === false ? 0 : 1}|${Number(m.alphaTest ?? 0).toFixed(3)}|${Number(m.bumpScale ?? 1).toFixed(4)}|${Number(m.aoMapIntensity ?? 1).toFixed(3)}|${Number(m.envMapIntensity ?? 1).toFixed(3)}|${nScaleSig}|${ccSig}|${texSig}`;
     const existing = matBySig.get(sig);
     if (existing) {
       if (existing !== m) {
@@ -152,7 +265,7 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
   });
 
   // 2. Gộp các Mesh tĩnh cùng phạm vi chuyển động (scopeAnchor):
-  //    - Các MeshStandardMaterial đặc, không Texture, không phát sáng (trừ áo ESD xanh của OP) -> gộp vào 2 nhóm vertexColors (matte / metal)
+  //    - Các MeshStandardMaterial đặc, không Texture, không phát sáng (trừ áo ESD xanh của OP) -> gộp vào 3 nhóm vertexColors (metal / enamel / matte; riêng OP giữ thuần matte)
   //    - Các Mesh còn lại -> gộp theo đúng Material và chữ ký thuộc tính (uv/color)
   holder.updateMatrixWorld(true);
   const bucketsByAnchor = new Map();
@@ -196,9 +309,20 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
 
     const m = obj.material;
     if (_isEligibleVertexColorStandardMat(obj, m, isOperatorAsset)) {
-      const isMetal = isOperatorAsset ? false : ((m.metalness ?? 0) >= 0.45);
-      const vColKind = isMetal ? 'metal' : 'matte';
+      const metalness = Number(m.metalness ?? 0);
+      const roughness = Number(m.roughness ?? 0.5);
+      let vColKind;
+      if (isOperatorAsset) {
+        vColKind = 'matte';
+      } else if (metalness >= 0.45) {
+        vColKind = 'metal';
+      } else if (roughness <= 0.42) {
+        vColKind = 'enamel';
+      } else {
+        vColKind = 'matte';
+      }
       const side = m.side ?? 0;
+      const needsUv = vColKind === 'metal' || vColKind === 'enamel';
       const bucketKey = `vcol|${vColKind}|${side}`;
       totalVColCounts.set(bucketKey, (totalVColCounts.get(bucketKey) || 0) + 1);
       let bucket = anchorBuckets.get(bucketKey);
@@ -208,7 +332,7 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
           vColKind,
           vColKey: bucketKey,
           material: _getSharedVertexColorMaterial(THREE, vColKind, side),
-          hasUv: false,
+          hasUv: needsUv,
           hasCol: true,
           meshes: []
         };
@@ -266,7 +390,7 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
     const invAnchor = scopeAnchor.matrixWorld.clone().invert();
     for (const bucket of anchorBuckets.values()) {
       const minMeshes = bucket.isVertexColor
-        ? (bucket.vColKind === 'emissive' || (totalVColCounts.get(bucket.vColKey) || 0) >= 2 ? 1 : 2)
+        ? (bucket.vColKind === 'emissive' || bucket.vColKind === 'metal' || bucket.vColKind === 'enamel' || (totalVColCounts.get(bucket.vColKey) || 0) >= 2 ? 1 : 2)
         : 2;
       if (bucket.meshes.length < minMeshes) continue;
       const geos = [];
@@ -322,8 +446,10 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
             }
           }
           g.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
+          const keepUv = bucket.vColKind === 'metal' || bucket.vColKind === 'enamel';
           for (const attrName of Object.keys(g.attributes)) {
             if (attrName === 'position' || attrName === 'normal' || attrName === 'color') continue;
+            if (attrName === 'uv' && keepUv) continue;
             g.deleteAttribute(attrName);
           }
         } else {
@@ -341,6 +467,9 @@ function _optimizeGlbPrototype(THREE, holder, cacheKey = '') {
         relMat.multiplyMatrices(invAnchor, srcMesh.matrixWorld);
         g.applyMatrix4(relMat);
         if (relMat.determinant() < 0) _flipNonIndexedWinding(g);
+        if (bucket.isVertexColor && (bucket.vColKind === 'metal' || bucket.vColKind === 'enamel')) {
+          _ensureTriplanarUvFloat32(THREE, g, 1.6);
+        }
         if (!g.getAttribute('position') || !g.getAttribute('normal')) {
           failed = true;
         }
@@ -462,8 +591,14 @@ function _disposePrototypeScene(protoRoot) {
       if (!m || m.userData?._globalSharedVCol === true) continue;
       mats.add(m);
       for (const tk of texSlots) {
-        if (m[tk] && m[tk].userData?._globalSharedVCol !== true) {
-          texs.add(m[tk]);
+        const tex = m[tk];
+        if (
+          tex &&
+          tex.userData?._globalSharedVCol !== true &&
+          tex.userData?._studioPbrShared !== true &&
+          (tex.userData?._sharedCached !== true || tex.userData?._glbProtoOwned === true)
+        ) {
+          texs.add(tex);
         }
       }
     }
@@ -667,6 +802,9 @@ export class LibraryModelCache {
             for (const tk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap']) {
               if (m[tk]) {
                 m[tk].userData = m[tk].userData || {};
+                if (!m[tk].userData._sharedCached && !m[tk].userData._studioPbrShared) {
+                  m[tk].userData._glbProtoOwned = true;
+                }
                 m[tk].userData._sharedCached = true;
               }
             }
@@ -809,9 +947,9 @@ export class LibraryModelCache {
           ) {
             isEmissiveOnly = true;
           }
-          if ('envMapIntensity' in m) {
+          if ('envMapIntensity' in m && !m.userData?._globalSharedVCol && !m.userData?._polishedGlass) {
             const isReflective = isGlass || (m.metalness ?? 0) >= 0.45;
-            m.envMapIntensity = isReflective ? 0.82 : 0.44;
+            m.envMapIntensity = isReflective ? 1.12 : 0.48;
           }
         }
         // Cắt đổ bóng cho các chi tiết nhỏ < 0.24m (bản lề, khe gió, nút bấm, ốc, bo mạch trong buồng kín) -> giảm 65-75% tải ShadowMap!

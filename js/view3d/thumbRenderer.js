@@ -41,14 +41,28 @@ export class StudioThumbRenderer {
     this._height = 120;
     this._disabled = false;
     this._idleReleaseTimer = null;
+    this._idleReleaseCbId = null;
+    this._busyGuard = null;
     this._webpSupported = null;
   }
 
-  _disposeRenderer() {
+  setBusyGuard(fn) {
+    this._busyGuard = typeof fn === 'function' ? fn : null;
+  }
+
+  _cancelIdleRelease() {
     if (this._idleReleaseTimer) {
       clearTimeout(this._idleReleaseTimer);
       this._idleReleaseTimer = null;
     }
+    if (this._idleReleaseCbId != null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(this._idleReleaseCbId);
+      this._idleReleaseCbId = null;
+    }
+  }
+
+  _disposeRenderer() {
+    this._cancelIdleRelease();
     if (!this._renderer) return;
     try {
       this._renderer.renderLists?.dispose?.();
@@ -60,15 +74,31 @@ export class StudioThumbRenderer {
     this._cam = null;
   }
 
-  _scheduleIdleContextRelease() {
-    if (this._idleReleaseTimer) clearTimeout(this._idleReleaseTimer);
+  _scheduleIdleContextRelease(delayMs = 1200) {
+    this._cancelIdleRelease();
     if (!this._renderer || this._queue.length > 0) return;
     this._idleReleaseTimer = setTimeout(() => {
       this._idleReleaseTimer = null;
-      if (this._queue.length === 0) {
-        this._disposeRenderer();
+      if (!this._renderer || this._queue.length > 0) return;
+      if (this._busyGuard?.()) {
+        this._scheduleIdleContextRelease(1500);
+        return;
       }
-    }, 1200);
+      const finalize = () => {
+        this._idleReleaseCbId = null;
+        if (!this._renderer || this._queue.length > 0) return;
+        if (this._busyGuard?.()) {
+          this._scheduleIdleContextRelease(1500);
+          return;
+        }
+        this._disposeRenderer();
+      };
+      if (typeof requestIdleCallback === 'function') {
+        this._idleReleaseCbId = requestIdleCallback(finalize, { timeout: 2500 });
+      } else {
+        finalize();
+      }
+    }, delayMs);
   }
 
   _ensureRenderer(THREE) {
@@ -199,10 +229,7 @@ export class StudioThumbRenderer {
   }
 
   _scheduleFlush() {
-    if (this._idleReleaseTimer) {
-      clearTimeout(this._idleReleaseTimer);
-      this._idleReleaseTimer = null;
-    }
+    this._cancelIdleRelease();
     if (this._rafId || typeof requestAnimationFrame !== 'function') return;
     this._rafId = requestAnimationFrame(() => {
       this._rafId = 0;

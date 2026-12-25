@@ -188,6 +188,14 @@ export class CadCanvas2D {
     }
 
     // 2. Ảnh mặt sàn thực tế đã nắn phẳng (Floor Homography Tiles)
+    if (this._imageCache.size) {
+      const sources = new Map((fac.floorTiles || []).map(tile => [tile.id, tile.dataUrl]));
+      for (const [id, img] of this._imageCache) {
+        if (sources.get(id) === img.getAttribute('src') && sources.has(id)) continue;
+        img.onload = null;
+        this._imageCache.delete(id);
+      }
+    }
     if (this.store.isLayerVisible('7_FLOOR_IMG') && fac.floorTiles?.length) {
       for (const tile of fac.floorTiles) {
         let img = this._imageCache.get(tile.id);

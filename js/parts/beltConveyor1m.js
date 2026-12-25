@@ -847,15 +847,19 @@ export const BELT_CONVEYOR_1M_MODULE = {
     }
 
     // --- CỤM ĐỘNG CƠ GIẢM TỐC GẮN DƯỚI GẦM BĂNG TẢI (ĐÚNG THỰC TẾ NHÀ XƯỞNG) ---
+    const isLowHeight = !isSlimAux && H < 0.44;
     const motorUnderX = halfSpan - (isCompact ? 0.13 : 0.22);
     const motorUnderY = isSlimAux
       ? Math.max(0.028, drumY - 0.050)
-      : isLowReturn
-        ? drumY - 0.055
-        : Math.max(0.18, drumY - drumR - 0.105);
+      : isLowHeight
+        ? Math.max(0.065, drumY - 0.060)
+        : isLowReturn
+          ? Math.max(0.065, drumY - 0.055)
+          : Math.max(0.18, drumY - drumR - 0.105);
     const motorGrp = new THREE.Group();
     motorGrp.position.set(motorUnderX, motorUnderY, 0);
     if (isSlimAux) motorGrp.scale.setScalar(0.44);
+    else if (isLowHeight) motorGrp.scale.setScalar(0.58);
     else if (isLowReturn) motorGrp.scale.setScalar(0.55);
     root.add(motorGrp);
 
@@ -987,9 +991,12 @@ export const BELT_CONVEYOR_1M_MODULE = {
           // Cột đứng nhôm 40x40
           addBox(legW, postH, legW, lx, footStemH + postH * 0.5, lz, mats.aluminum);
           // Rãnh T-slot mặt ngoài chân nhôm
-          addBox(0.006, postH - 0.02, 0.003, lx, footStemH + postH * 0.5, lz + side * (legW * 0.5 + 0.001), mats.tSlot);
+          if (postH >= 0.07) {
+            addBox(0.006, postH - 0.02, 0.003, lx, footStemH + postH * 0.5, lz + side * (legW * 0.5 + 0.001), mats.tSlot);
+          }
           // Ke góc tam giác nhôm đúc liên kết chân với dầm sườn trên
-          addBox(0.076, 0.056, 0.032, lx, legTopY - 0.028, lz, mats.castAluminum);
+          const gussetH = Math.min(0.056, postH * 0.65);
+          addBox(0.076, gussetH, 0.032, lx, legTopY - gussetH * 0.5, lz, mats.castAluminum);
 
           // Ty ren tăng chỉnh Inox M16 + Đai ốc hãm + Bát đế cao su đen chống trượt
           const stem = new THREE.Mesh(geos.threadStem, mats.stainless);
@@ -998,7 +1005,7 @@ export const BELT_CONVEYOR_1M_MODULE = {
           root.add(stem);
 
           const lockNut = new THREE.Mesh(geos.hexNut, mats.galvanizedSteel);
-          lockNut.position.set(lx, footStemH - 0.008, lz);
+          lockNut.position.set(lx, Math.max(0.024, footStemH - 0.008), lz);
           root.add(lockNut);
 
           const pad = new THREE.Mesh(geos.footPad, mats.rubberBlack);
@@ -1011,9 +1018,11 @@ export const BELT_CONVEYOR_1M_MODULE = {
           root.add(sh);
         }
 
-        // Thanh giằng ngang chữ H liên kết 2 chân trái-phải
-        const tieY = Math.min(footStemH + 0.15, footStemH + postH * 0.35);
-        addBox(0.036, 0.036, W - legW * 2, lx, tieY, 0, mats.aluminum);
+        // Thanh giằng ngang chữ H liên kết 2 chân trái-phải (chỉ dựng khi postH >= 0.20 để tránh cấn motor khi hạ thấp)
+        if (postH >= 0.20) {
+          const tieY = Math.min(footStemH + 0.15, footStemH + postH * 0.35);
+          addBox(0.036, 0.036, W - legW * 2, lx, tieY, 0, mats.aluminum);
+        }
         // Thêm thanh giằng trên nếu băng tải cao > 0.9m
         if (postH > 0.72) {
           addBox(0.036, 0.036, W - legW * 2, lx, legTopY - 0.06, 0, mats.castAluminum);

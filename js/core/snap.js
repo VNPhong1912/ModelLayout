@@ -4398,6 +4398,255 @@ export function subtractDoorOpeningsFromWallSegments(wallSegments, parts, levelI
 }
 
 /**
+ * Chiếu các ô mở gắn tường (cửa sổ, cửa đi, cửa cuốn, cửa phòng sạch) thuộc `levelId`
+ * lên đoạn tường `segA -> segB` trong hệ tọa độ mặt bằng milimet (mm).
+ * Trả về danh sách vùng khoét `{ s0, s1, y0, y1, kind, partId }` đã sắp xếp theo `s0`.
+ */
+export function computeWallSegmentCutoutsMm(segA, segB, wallThkMm, wallHMm, parts, levelId = 'lv-1') {
+  if (!segA || !segB) return [];
+  const segAx = Number(Array.isArray(segA) ? segA[0] : segA.x);
+  const segAy = Number(Array.isArray(segA) ? segA[1] : segA.y);
+  const segBx = Number(Array.isArray(segB) ? segB[0] : segB.x);
+  const segBy = Number(Array.isArray(segB) ? segB[1] : segB.y);
+  if (
+    !Number.isFinite(segAx) ||
+    !Number.isFinite(segAy) ||
+    !Number.isFinite(segBx) ||
+    !Number.isFinite(segBy)
+  ) {
+    return [];
+  }
+
+  const wallH = Number(wallHMm);
+  const dx = segBx - segAx;
+  const dy = segBy - segAy;
+  const lenMm = Math.hypot(dx, dy);
+  if (!Number.isFinite(wallH) || lenMm < 40 || wallH < 100) return [];
+  if (!Array.isArray(parts) || parts.length === 0) return [];
+
+  const targetLv = levelId || 'lv-1';
+  const ux = dx / lenMm;
+  const uy = dy / lenMm;
+  const thkHalfMm = (Number(wallThkMm) || 220) * 0.5;
+  const cutouts = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p || p.id === '__ghost__') continue;
+    if ((p.levelId || 'lv-1') !== targetLv) continue;
+
+    const isWindow = p.shape === 'window';
+    const aid = String(p.assetId || '');
+    const isWallDoor =
+      !isWindow &&
+      (p.shape === 'door' ||
+        p.shape === 'roller_door' ||
+        aid === 'FAC_HIGHSPEED_DOOR_01' ||
+        aid === 'FAC_HIGH_SPEED_DOOR_01' ||
+        aid === 'FAC_CLEANROOM_DOOR_01') &&
+      (Number(p.z) || 0) < 500;
+    if (!isWindow && !isWallDoor) continue;
+
+    const partL = Number(p.l) || (isWindow ? 1600 : 1000);
+    const partW = Number(p.w) || 220;
+    const useLocalX = partL >= partW;
+    const openSpanMm = useLocalX ? partL : partW;
+    const openThkMm = useLocalX ? partW : partL;
+
+    const relX = (Number(p.x) || 0) - segAx;
+    const relY = (Number(p.y) || 0) - segAy;
+    const projS = relX * ux + relY * uy;
+    const perpDist = Math.abs(relX * -uy + relY * ux);
+    const maxPerp = Math.max(260, thkHalfMm + Math.max(openThkMm, 220) * 0.5 + 80);
+    if (perpDist > maxPerp) continue;
+
+    const rotRad = ((Number(p.rotDeg) || 0) * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const ax = useLocalX ? cosR : -sinR;
+    const ay = useLocalX ? sinR : cosR;
+    if (Math.abs(ax * ux + ay * uy) < 0.72) continue;
+
+    const halfOpen = Math.max(60, openSpanMm * 0.5 - 12);
+    const s0 = Math.max(0, projS - halfOpen);
+    const s1 = Math.min(lenMm, projS + halfOpen);
+    if (s1 - s0 < 80) continue;
+
+    let y0;
+    let y1;
+    if (isWindow) {
+      const rawY0 = Math.max(0, Number(p.z) || 0);
+      const rawY1 = Math.min(wallH, rawY0 + Math.max(120, Number(p.h) || 1200));
+      y0 = rawY0 <= 18 ? 0 : Math.min(rawY1, rawY0 + 12);
+      y1 = rawY1 >= wallH - 18 ? wallH : Math.max(y0, rawY1 - 12);
+    } else {
+      const rawY0 = Math.max(0, Number(p.z) || 0);
+      const rawY1 = Math.min(wallH, rawY0 + Math.max(400, Number(p.h) || 2150));
+      y0 = rawY0 <= 20 ? 0 : rawY0;
+      y1 = rawY1 >= wallH - 18 ? wallH : Math.max(y0, rawY1 - 12);
+    }
+
+    if (y1 - y0 < 80) continue;
+
+    cutouts.push({
+      s0,
+      s1,
+      y0,
+      y1,
+      kind: isWindow ? 'window' : 'door',
+      partId: p.id
+    });
+  }
+
+  cutouts.sort((a, b) => a.s0 - b.s0 || a.y0 - b.y0);
+  return cutouts;
+}
+
+/**
+ * Phép trừ hình chữ nhật 2D theo dải đứng (mm) để tách thân tường đặc còn lại sau khi khoét các ô mở `cutouts`.
+ * Hợp nhất các khối chữ nhật kề ngang có cùng biên cao độ `[y0, y1]` (sai số <= 1 mm) để tối thiểu hóa số khối hình học.
+ */
+export function computeSolidWallRectsMm(segLenMm, wallHMm, cutouts = []) {
+  const len = Number(segLenMm);
+  const wallH = Number(wallHMm);
+  if (!Number.isFinite(len) || !Number.isFinite(wallH) || len <= 10 || wallH <= 10) {
+    return [];
+  }
+  if (!Array.isArray(cutouts) || cutouts.length === 0) {
+    return [{ x0: 0, x1: len, y0: 0, y1: wallH, hasBottom: true, hasTop: true }];
+  }
+
+  const validCutouts = [];
+  const rawXs = [0, len];
+  for (let i = 0; i < cutouts.length; i++) {
+    const c = cutouts[i];
+    if (!c) continue;
+    const s0 = Math.max(0, Math.min(len, Number(c.s0)));
+    const s1 = Math.max(0, Math.min(len, Number(c.s1)));
+    const y0 = Math.max(0, Math.min(wallH, Number(c.y0)));
+    const y1 = Math.max(0, Math.min(wallH, Number(c.y1)));
+    if (!Number.isFinite(s0) || !Number.isFinite(s1) || !Number.isFinite(y0) || !Number.isFinite(y1)) {
+      continue;
+    }
+    if (s1 <= s0 || y1 <= y0) continue;
+    validCutouts.push({ s0, s1, y0, y1 });
+    rawXs.push(s0, s1);
+  }
+
+  if (validCutouts.length === 0) {
+    return [{ x0: 0, x1: len, y0: 0, y1: wallH, hasBottom: true, hasTop: true }];
+  }
+
+  rawXs.sort((a, b) => a - b);
+  const xs = [rawXs[0]];
+  for (let i = 1; i < rawXs.length; i++) {
+    const v = rawXs[i];
+    if (v - xs[xs.length - 1] > 2) {
+      xs.push(v);
+    }
+  }
+  if (len - xs[xs.length - 1] <= 2) {
+    xs[xs.length - 1] = len;
+  } else {
+    xs.push(len);
+  }
+
+  const stripRects = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    const xa = xs[i];
+    const xb = xs[i + 1];
+    if (xb - xa < 10) continue;
+
+    const midX = (xa + xb) * 0.5;
+    const yCuts = [];
+    for (let ci = 0; ci < validCutouts.length; ci++) {
+      const c = validCutouts[ci];
+      if (c.s0 <= midX && c.s1 >= midX) {
+        yCuts.push([c.y0, c.y1]);
+      }
+    }
+
+    if (yCuts.length === 0) {
+      if (wallH >= 15) {
+        stripRects.push({
+          x0: xa,
+          x1: xb,
+          y0: 0,
+          y1: wallH,
+          hasBottom: true,
+          hasTop: true
+        });
+      }
+      continue;
+    }
+
+    yCuts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const mergedY = [[yCuts[0][0], yCuts[0][1]]];
+    for (let yi = 1; yi < yCuts.length; yi++) {
+      const prev = mergedY[mergedY.length - 1];
+      const cur = yCuts[yi];
+      if (cur[0] <= prev[1] + 1e-6) {
+        if (cur[1] > prev[1]) prev[1] = cur[1];
+      } else {
+        mergedY.push([cur[0], cur[1]]);
+      }
+    }
+
+    let cursorY = 0;
+    for (let mi = 0; mi < mergedY.length; mi++) {
+      const cutY0 = mergedY[mi][0];
+      const cutY1 = mergedY[mi][1];
+      if (cutY0 - cursorY >= 15) {
+        stripRects.push({
+          x0: xa,
+          x1: xb,
+          y0: cursorY,
+          y1: cutY0,
+          hasBottom: cursorY <= 2,
+          hasTop: cutY0 >= wallH - 2
+        });
+      }
+      if (cutY1 > cursorY) cursorY = cutY1;
+    }
+    if (wallH - cursorY >= 15) {
+      stripRects.push({
+        x0: xa,
+        x1: xb,
+        y0: cursorY,
+        y1: wallH,
+        hasBottom: cursorY <= 2,
+        hasTop: true
+      });
+    }
+  }
+
+  const coalesced = [];
+  for (let i = 0; i < stripRects.length; i++) {
+    const r = stripRects[i];
+    let merged = false;
+    for (let j = coalesced.length - 1; j >= 0; j--) {
+      const prev = coalesced[j];
+      if (
+        Math.abs(prev.x1 - r.x0) <= 1 &&
+        Math.abs(prev.y0 - r.y0) <= 1 &&
+        Math.abs(prev.y1 - r.y1) <= 1
+      ) {
+        prev.x1 = r.x1;
+        prev.hasBottom = prev.hasBottom || r.hasBottom;
+        prev.hasTop = prev.hasTop || r.hasTop;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      coalesced.push(r);
+    }
+  }
+
+  return coalesced;
+}
+
+/**
  * Trích xuất các hộp OBB va chạm ở cao độ sàn (đơn vị: mét) cho ống trượt rác (`trash_chute`)
  * trên toàn bộ 11 kiểu dáng (C1–C7, O1–O4) và đa tuyến tùy biến `chutePath`.
  * Chỉ phát sinh vật cản với các đoạn ống / phễu / thùng đón giao khoảng `[lvElevM + 0.05, lvElevM + clearanceHeightM]`.

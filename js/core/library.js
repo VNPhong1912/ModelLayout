@@ -68,7 +68,7 @@ export async function loadLibrary(store) {
 
   let idbOk = false;
   try {
-    const idbRecords = await loadAllCustomPartsIdb();
+    const idbRecords = await loadAllCustomPartsIdb({ metadataOnly: true });
     if (Array.isArray(idbRecords)) {
       idbOk = true;
       for (const rec of idbRecords) {

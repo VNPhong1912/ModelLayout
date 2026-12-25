@@ -343,7 +343,9 @@ export async function ensureGlbBlobUrlIdb(partId) {
   }
 
   const glbBytesOrBlob = _extractGlbBytesOrBlob(glbRec);
-  if (!glbBytesOrBlob) return null;
+  // Concurrent thumbnail and scene requests must share the same live URL.
+  const ready = getGlbBlobUrlIdb(pid);
+  if (ready || !glbBytesOrBlob) return ready;
   return _cacheBlobUrlForPart(pid, glbBytesOrBlob);
 }
 
@@ -440,20 +442,20 @@ export async function saveCustomPartIdb(partDef, glbBlobOrBase64 = null, thumbDa
 /**
  * Tải toàn bộ thiết bị tùy chỉnh từ IndexedDB và làm ấm bộ đệm ObjectURL GLB.
  */
-export async function loadAllCustomPartsIdb() {
+export async function loadAllCustomPartsIdb({ metadataOnly = false } = {}) {
   const db = await _getDb();
   let partRecords = [];
   let glbRecordsMap = new Map();
 
   if (db) {
     try {
-      const tx = db.transaction([STORE_PARTS, STORE_GLBS], 'readonly');
+      const tx = db.transaction(metadataOnly ? [STORE_PARTS] : [STORE_PARTS, STORE_GLBS], 'readonly');
       const partsStore = tx.objectStore(STORE_PARTS);
-      const glbsStore = tx.objectStore(STORE_GLBS);
+      const glbsStore = metadataOnly ? null : tx.objectStore(STORE_GLBS);
       const [allParts, allGlbKeys, allGlbVals] = await Promise.all([
         _reqToPromise(partsStore.getAll()),
-        _reqToPromise(glbsStore.getAllKeys()),
-        _reqToPromise(glbsStore.getAll())
+        metadataOnly ? [] : _reqToPromise(glbsStore.getAllKeys()),
+        metadataOnly ? [] : _reqToPromise(glbsStore.getAll())
       ]);
       partRecords = Array.isArray(allParts) ? allParts : [];
       if (Array.isArray(allGlbKeys) && Array.isArray(allGlbVals)) {
@@ -463,11 +465,11 @@ export async function loadAllCustomPartsIdb() {
       }
     } catch (_) {
       partRecords = Array.from(_memStores[STORE_PARTS].values());
-      glbRecordsMap = new Map(_memStores[STORE_GLBS].entries());
+      if (!metadataOnly) glbRecordsMap = new Map(_memStores[STORE_GLBS].entries());
     }
   } else {
     partRecords = Array.from(_memStores[STORE_PARTS].values());
-    glbRecordsMap = new Map(_memStores[STORE_GLBS].entries());
+    if (!metadataOnly) glbRecordsMap = new Map(_memStores[STORE_GLBS].entries());
   }
 
   const byId = new Map();
@@ -492,7 +494,7 @@ export async function loadAllCustomPartsIdb() {
   for (const [pid, ephRec] of _ephemeralParts.entries()) {
     const part = { ..._cloneJsonSafe(ephRec.part), id: pid };
     if (!part.glbUrl) part.glbUrl = `${IDB_GLB_PREFIX}${pid}`;
-    const ephBytes = _ephemeralGlbs.get(pid) || null;
+    const ephBytes = metadataOnly ? null : _ephemeralGlbs.get(pid) || null;
     if (ephBytes && !_ephemeralBlobUrls.has(pid)) {
       const ephUrl = _createObjectUrlForGlb(ephBytes);
       if (ephUrl) _ephemeralBlobUrls.set(pid, ephUrl);

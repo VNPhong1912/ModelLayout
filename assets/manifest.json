@@ -1546,7 +1546,7 @@
       "traits": {
         "stretchable": true,
         "manual_push": true,
-        "editable_size": "lw",
+        "editable_size": "lwh",
         "conveyor_kind": "ball_transfer",
         "snap_ports": [
           {

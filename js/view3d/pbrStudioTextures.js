@@ -15,7 +15,7 @@ const _headlessPoolFlags = new WeakMap();
 
 function _tagShared(obj) {
   if (!obj) return obj;
-  obj.userData = { ...(obj.userData || {}), _sharedCached: true };
+  obj.userData = { ...(obj.userData || {}), _sharedCached: true, _studioPbrShared: true };
   return obj;
 }
 
@@ -56,48 +56,111 @@ function _makeTex(THREE, canvas, opts = {}) {
 }
 
 /**
- * 1. Bộ map Nhôm định hình xước mịn + Sơn tĩnh điện Powder-Coat + Dải băng ESD nhám
+ * 1. Bộ map Nhôm định hình xước mịn + Sơn tĩnh điện Powder-Coat micro-grain + Dải băng ESD nhám
  */
 function buildMechanicalMaps(THREE) {
-  // Brushed anodized aluminum roughness + subtle color grain (256x256)
+  // Brushed anodized aluminum roughness + fine anisotropic hairline streaks + T-slot groove (256x256)
   const cAl = _mkCanvas(256, 256);
   const cAlBump = _mkCanvas(256, 256);
   if (cAl && cAlBump) {
     const ctx = cAl.getContext('2d');
     const bctx = cAlBump.getContext('2d');
     const rnd = _seededRand(4242);
-    ctx.fillStyle = '#c4c8cf';
+    ctx.fillStyle = '#c2c7cf';
     ctx.fillRect(0, 0, 256, 256);
     bctx.fillStyle = '#808080';
     bctx.fillRect(0, 0, 256, 256);
+
+    // Base horizontal extrusion tonal banding + anisotropic brushed-aluminum scanlines
     for (let y = 0; y < 256; y++) {
-      const v = Math.round(168 + rnd() * 68);
+      const wave = Math.sin(y * 0.19) * 8 + Math.sin(y * 0.67) * 5;
+      const v = Math.max(132, Math.min(242, Math.round(182 + wave + (rnd() - 0.5) * 46)));
       ctx.fillStyle = `rgb(${v},${v},${v})`;
       ctx.fillRect(0, y, 256, 1);
-      const bv = Math.round(108 + rnd() * 42);
+
+      const bv = Math.max(88, Math.min(168, Math.round(128 + wave * 0.7 + (rnd() - 0.5) * 38)));
       bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
       bctx.fillRect(0, y, 256, 1);
     }
-    // Nhấn nhẹ đường rãnh phay nhôm định hình ngang
-    ctx.fillStyle = 'rgba(30,41,59,0.28)';
-    ctx.fillRect(0, 124, 256, 8);
-    bctx.fillStyle = '#383838';
-    bctx.fillRect(0, 124, 256, 8);
+
+    // Crisp fine hairline anisotropic micro-scratches (segmented horizontal streaks)
+    for (let i = 0; i < 620; i++) {
+      const x = rnd() * 256;
+      const y = Math.floor(rnd() * 256);
+      const len = 18 + rnd() * 92;
+      const bright = rnd() > 0.46;
+      ctx.fillStyle = bright ? 'rgba(248,250,252,0.24)' : 'rgba(72,84,102,0.22)';
+      ctx.fillRect(x, y, len, 1);
+      if (x + len > 256) ctx.fillRect(0, y, (x + len) - 256, 1);
+
+      bctx.fillStyle = bright ? 'rgba(206,206,206,0.34)' : 'rgba(62,62,62,0.34)';
+      bctx.fillRect(x, y, len, 1);
+      if (x + len > 256) bctx.fillRect(0, y, (x + len) - 256, 1);
+    }
+
+    // Deeper recessed T-slot groove with chamfered specular upper/lower bevel lips
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(0, 121, 256, 2);
+    ctx.fillStyle = 'rgba(18,26,38,0.52)';
+    ctx.fillRect(0, 123, 256, 10);
+    ctx.fillStyle = 'rgba(8,14,24,0.62)';
+    ctx.fillRect(0, 125, 256, 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(0, 133, 256, 2);
+
+    bctx.fillStyle = '#c4c4c4';
+    bctx.fillRect(0, 121, 256, 2);
+    bctx.fillStyle = '#484848';
+    bctx.fillRect(0, 123, 256, 2);
+    bctx.fillStyle = '#141414';
+    bctx.fillRect(0, 125, 256, 6);
+    bctx.fillStyle = '#484848';
+    bctx.fillRect(0, 131, 256, 2);
+    bctx.fillStyle = '#bcbcbc';
+    bctx.fillRect(0, 133, 256, 2);
   }
 
-  // Powder-coat industrial metal micro-speckle roughness (256x256)
+  // Powder-coat industrial metal micro-speckle roughness + orange-peel micro-grain bump (256x256)
   const cPow = _mkCanvas(256, 256);
-  if (cPow) {
+  const cPowBump = _mkCanvas(256, 256);
+  if (cPow && cPowBump) {
     const ctx = cPow.getContext('2d');
+    const bctx = cPowBump.getContext('2d');
     const rnd = _seededRand(9191);
-    ctx.fillStyle = '#a4a4a4';
+    ctx.fillStyle = '#9e9e9e';
     ctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 3600; i++) {
+    bctx.fillStyle = '#808080';
+    bctx.fillRect(0, 0, 256, 256);
+
+    // Medium orange-peel powder-coat undulations (wrapped cleanly across tile edges)
+    for (let i = 0; i < 1100; i++) {
       const x = rnd() * 256;
       const y = rnd() * 256;
-      const v = Math.round(132 + rnd() * 76);
+      const r = 2.0 + rnd() * 3.2;
+      const isPeak = rnd() > 0.48;
+      const rv = isPeak ? Math.round(134 + rnd() * 30) : Math.round(166 + rnd() * 34);
+      ctx.fillStyle = `rgba(${rv},${rv},${rv},0.28)`;
+      ctx.fillRect(x, y, r, r);
+
+      const bv = isPeak ? Math.round(142 + rnd() * 26) : Math.round(92 + rnd() * 24);
+      bctx.fillStyle = `rgba(${bv},${bv},${bv},0.34)`;
+      bctx.fillRect(x, y, r, r);
+      if (x + r > 256) bctx.fillRect(x - 256, y, r, r);
+      if (y + r > 256) bctx.fillRect(x, y - 256, r, r);
+    }
+
+    // Crisp electrostatic powder-coat micro-grain speckles
+    for (let i = 0; i < 4800; i++) {
+      const x = rnd() * 256;
+      const y = rnd() * 256;
+      const sz = 1 + rnd() * 1.4;
+      const v = Math.round(122 + rnd() * 88);
       ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(x, y, 2, 2);
+      ctx.fillRect(x, y, sz, sz);
+
+      const bv = Math.round(96 + rnd() * 68);
+      bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      bctx.fillRect(x, y, sz, sz);
     }
   }
 
@@ -129,16 +192,17 @@ function buildMechanicalMaps(THREE) {
   }
 
   return {
-    brushedRoughMap: _makeTex(THREE, cAl, { repeat: [2, 2] }),
-    brushedBumpMap: _makeTex(THREE, cAlBump, { repeat: [2, 2] }),
-    powderRoughMap: _makeTex(THREE, cPow, { repeat: [3, 3] }),
+    brushedRoughMap: _makeTex(THREE, cAl, { linear: true, repeat: [2, 2] }),
+    brushedBumpMap: _makeTex(THREE, cAlBump, { linear: true, repeat: [2, 2] }),
+    powderRoughMap: _makeTex(THREE, cPow, { linear: true, repeat: [3, 3] }),
+    powderBumpMap: _makeTex(THREE, cPowBump, { linear: true, repeat: [3, 3] }),
     esdBeltColorMap: _makeTex(THREE, cBelt, { srgb: true, repeat: [4, 1] }),
-    esdBeltBumpMap: _makeTex(THREE, cBeltBump, { repeat: [4, 1] })
+    esdBeltBumpMap: _makeTex(THREE, cBeltBump, { linear: true, repeat: [4, 1] })
   };
 }
 
 /**
- * 2. Tường Panel Phòng Sạch EPS (khe ghép dọc 1.2m + dải chân tường AO mềm)
+ * 2. Tường Panel Phòng Sạch EPS (khe ghép dọc 1.2m + nẹp đỉnh + len chân tường công nghiệp & AO mềm)
  */
 function buildCleanroomWallMaps(THREE, isLight = true) {
   const c = _mkCanvas(512, 512);
@@ -146,44 +210,122 @@ function buildCleanroomWallMaps(THREE, isLight = true) {
   if (c && bc) {
     const ctx = c.getContext('2d');
     const bctx = bc.getContext('2d');
-    const baseHex = isLight ? '#f2f4f7' : '#d8e0ea';
+    const rnd = _seededRand(isLight ? 5511 : 5519);
+    const baseHex = isLight ? '#f1f4f8' : '#d6dfe9';
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, 512, 512);
 
-    // Chuyển sắc nhẹ tạo chiều sâu chiếu sáng phòng sạch (đỉnh sáng hơn, chân tường có bóng AO nhẹ)
+    // Architectural studio vertical luminance gradient (soft skylight top -> deeper floor-contact AO)
     const vGrad = ctx.createLinearGradient(0, 0, 0, 512);
-    vGrad.addColorStop(0.0, 'rgba(255,255,255,0.12)');
-    vGrad.addColorStop(0.75, 'rgba(0,0,0,0.00)');
-    vGrad.addColorStop(0.93, 'rgba(15,23,42,0.08)');
-    vGrad.addColorStop(1.0, 'rgba(15,23,42,0.22)');
+    vGrad.addColorStop(0.0, 'rgba(255,255,255,0.14)');
+    vGrad.addColorStop(0.06, 'rgba(255,255,255,0.04)');
+    vGrad.addColorStop(0.72, 'rgba(0,0,0,0.00)');
+    vGrad.addColorStop(0.86, 'rgba(15,23,42,0.06)');
+    vGrad.addColorStop(0.94, 'rgba(15,23,42,0.16)');
+    vGrad.addColorStop(1.0, 'rgba(15,23,42,0.28)');
     ctx.fillStyle = vGrad;
     ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle coated-steel panel micro-finish
+    for (let i = 0; i < 900; i++) {
+      const gx = rnd() * 512;
+      const gy = 18 + rnd() * 462;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.022)' : 'rgba(30,41,59,0.020)';
+      ctx.fillRect(gx, gy, 2, 2);
+    }
 
     bctx.fillStyle = '#848484';
     bctx.fillRect(0, 0, 512, 512);
 
-    // Khe ghép đứng giữa 2 tấm panel EPS (mỗi 256px = ~1.2m ngoài thực tế)
+    // Sharper vertical EPS panel seam joints (mỗi 256px = ~1.2m) with highlight/shadow edge bevel
     for (const sx of [0, 256]) {
-      ctx.fillStyle = isLight ? 'rgba(100,116,139,0.26)' : 'rgba(30,41,59,0.42)';
-      ctx.fillRect(sx, 0, 4, 512);
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.fillRect(sx + 4, 0, 2, 512);
+      // Left shadow bevel
+      if (sx > 0) {
+        ctx.fillStyle = isLight ? 'rgba(71,85,105,0.18)' : 'rgba(15,23,42,0.28)';
+        ctx.fillRect(sx - 2, 0, 2, 512);
+        bctx.fillStyle = '#606060';
+        bctx.fillRect(sx - 2, 0, 2, 512);
+      } else {
+        ctx.fillStyle = isLight ? 'rgba(71,85,105,0.18)' : 'rgba(15,23,42,0.28)';
+        ctx.fillRect(510, 0, 2, 512);
+        bctx.fillStyle = '#606060';
+        bctx.fillRect(510, 0, 2, 512);
+      }
+      // Deep center gasket groove
+      ctx.fillStyle = isLight ? 'rgba(51,65,85,0.38)' : 'rgba(15,23,42,0.56)';
+      ctx.fillRect(sx, 0, 3.5, 512);
+      // Crisp specular highlight edge bevel on adjacent panel shoulder
+      ctx.fillStyle = isLight ? 'rgba(255,255,255,0.72)' : 'rgba(241,245,249,0.52)';
+      ctx.fillRect(sx + 3.5, 0, 2.5, 512);
 
-      bctx.fillStyle = '#242424';
-      bctx.fillRect(sx, 0, 5, 512);
+      bctx.fillStyle = '#181818';
+      bctx.fillRect(sx, 0, 4, 512);
+      bctx.fillStyle = '#b4b4b4';
+      bctx.fillRect(sx + 4, 0, 2, 512);
     }
 
+    // Subtle top architectural cornice trim channel (top ~3% of wall)
+    ctx.fillStyle = isLight ? '#d5dde7' : '#aebbc9';
+    ctx.fillRect(0, 0, 512, 13);
+    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.55)' : 'rgba(241,245,249,0.35)';
+    ctx.fillRect(0, 11, 512, 2);
+    ctx.fillStyle = isLight ? 'rgba(30,41,59,0.26)' : 'rgba(15,23,42,0.42)';
+    ctx.fillRect(0, 13, 512, 3);
+    bctx.fillStyle = '#b6b6b6';
+    bctx.fillRect(0, 0, 512, 13);
+    bctx.fillStyle = '#2c2c2c';
+    bctx.fillRect(0, 13, 512, 3);
+
     // Đường nẹp ngang thanh nhôm bảo vệ ở cao độ ~1.05m
-    ctx.fillStyle = 'rgba(148,163,184,0.28)';
-    ctx.fillRect(0, 355, 512, 7);
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.fillRect(0, 353, 512, 2);
-    bctx.fillStyle = '#b4b4b4';
-    bctx.fillRect(0, 354, 512, 8);
+    ctx.fillStyle = isLight ? 'rgba(148,163,184,0.34)' : 'rgba(100,116,139,0.42)';
+    ctx.fillRect(0, 354, 512, 8);
+    ctx.fillStyle = 'rgba(255,255,255,0.58)';
+    ctx.fillRect(0, 352, 512, 2);
+    ctx.fillStyle = 'rgba(15,23,42,0.24)';
+    ctx.fillRect(0, 362, 512, 2.5);
+    bctx.fillStyle = '#bebebe';
+    bctx.fillRect(0, 353, 512, 9);
+    bctx.fillStyle = '#3c3c3c';
+    bctx.fillRect(0, 362, 512, 2);
+
+    // Industrial cleanroom baseboard skirting strip along bottom 6% (y = 481..512)
+    const skirtY = 481;
+    const skirtH = 512 - skirtY;
+    const skirtGrad = ctx.createLinearGradient(0, skirtY, 0, 512);
+    if (isLight) {
+      skirtGrad.addColorStop(0.0, '#c6d0dc');
+      skirtGrad.addColorStop(0.18, '#b4c0cf');
+      skirtGrad.addColorStop(0.76, '#9eabbc');
+      skirtGrad.addColorStop(1.0, '#6e7c90');
+    } else {
+      skirtGrad.addColorStop(0.0, '#96a5b7');
+      skirtGrad.addColorStop(0.18, '#8090a4');
+      skirtGrad.addColorStop(0.76, '#64748b');
+      skirtGrad.addColorStop(1.0, '#3e4c5e');
+    }
+    ctx.fillStyle = skirtGrad;
+    ctx.fillRect(0, skirtY, 512, skirtH);
+
+    // Crisp anodized trim shadow groove + specular top lip on baseboard skirting
+    ctx.fillStyle = isLight ? 'rgba(15,23,42,0.32)' : 'rgba(8,14,24,0.48)';
+    ctx.fillRect(0, skirtY - 3, 512, 3);
+    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.68)' : 'rgba(226,232,240,0.44)';
+    ctx.fillRect(0, skirtY, 512, 2);
+    // Floor-contact deep AO band at wall base
+    const baseAo = ctx.createLinearGradient(0, 500, 0, 512);
+    baseAo.addColorStop(0.0, 'rgba(8,14,24,0.00)');
+    baseAo.addColorStop(1.0, 'rgba(8,14,24,0.38)');
+    ctx.fillStyle = baseAo;
+    ctx.fillRect(0, 500, 512, 12);
+
+    bctx.fillStyle = '#242424';
+    bctx.fillRect(0, skirtY - 3, 512, 3);
+    bctx.fillStyle = '#c8c8c8';
+    bctx.fillRect(0, skirtY, 512, skirtH);
   }
   return {
     map: _makeTex(THREE, c, { srgb: true, repeat: [1, 1] }),
-    bumpMap: _makeTex(THREE, bc, { repeat: [1, 1] })
+    bumpMap: _makeTex(THREE, bc, { linear: true, repeat: [1, 1] })
   };
 }
 
@@ -283,7 +425,7 @@ function buildEsdCoatTexture(THREE, baseColor = '#4fa3e0', gridColor = '#28689e'
 }
 
 /**
- * 5. Mặt trên bo mạch PCB nguồn chi tiết (mạch đồng vàng, silkscreen, chân linh kiện)
+ * 5. Mặt trên bo mạch PCB nguồn & SMT chi tiết (mạch đồng, chân vàng ENIG, QFN/BGA, SMD & silkscreen fiducial)
  */
 function buildPcbTopTexture(THREE, variant = 'psu') {
   const c = _mkCanvas(256, 256);
@@ -302,58 +444,187 @@ function buildPcbTopTexture(THREE, variant = 'psu') {
       ctx.fillStyle = '#0f766e';
       ctx.fillRect(28, 66, 48, 6);
     } else {
-      // Nền mặt nạ hàn xanh lục PCB chuẩn SMT
-      ctx.fillStyle = variant === 'smt' ? '#14532d' : '#166534';
+      // Nền mặt nạ hàn xanh lục PCB chuẩn SMT/PSU với hiệu ứng chiều sâu FR-4
+      const maskGrad = ctx.createLinearGradient(0, 0, 256, 256);
+      if (variant === 'smt') {
+        maskGrad.addColorStop(0.0, '#145a32');
+        maskGrad.addColorStop(0.5, '#0f4726');
+        maskGrad.addColorStop(1.0, '#166534');
+      } else {
+        maskGrad.addColorStop(0.0, '#166b38');
+        maskGrad.addColorStop(0.5, '#13572e');
+        maskGrad.addColorStop(1.0, '#1a753f');
+      }
+      ctx.fillStyle = maskGrad;
       ctx.fillRect(0, 0, 256, 256);
 
-      // Viền khung silkscreen trắng & lỗ vít 4 góc mạ vàng
-      ctx.strokeStyle = 'rgba(241,245,249,0.55)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(10, 10, 236, 236);
-      for (const [gx, gy] of [[20, 20], [236, 20], [20, 236], [236, 236]]) {
-        ctx.fillStyle = '#eab308';
-        ctx.beginPath(); ctx.arc(gx, gy, 7, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#0f172a';
-        ctx.beginPath(); ctx.arc(gx, gy, 3.2, 0, Math.PI * 2); ctx.fill();
+      // Subtle FR-4 fiberglass copper-pour ground plane sheen
+      ctx.fillStyle = 'rgba(34,197,94,0.08)';
+      for (let gx = 16; gx < 240; gx += 8) {
+        ctx.fillRect(gx, 16, 1, 224);
+        ctx.fillRect(16, gx, 224, 1);
       }
 
-      // Đường mạch đồng xanh sáng + pad hàn vàng
+      // Crisp 45-degree routed copper bus traces + plated gold via holes
       ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       for (let i = 0; i < 12; i++) {
-        const y = 34 + i * 16;
+        const y = 30 + i * 15;
+        const bendX = 88 + (i % 3) * 16;
         ctx.beginPath();
-        ctx.moveTo(24, y);
-        ctx.lineTo(95 + (i % 3) * 18, y);
-        ctx.lineTo(118 + (i % 3) * 18, y + 10);
-        ctx.lineTo(228, y + 10);
+        ctx.moveTo(22, y);
+        ctx.lineTo(bendX, y);
+        ctx.lineTo(bendX + 18, y + 10);
+        ctx.lineTo(232, y + 10);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < 6; i++) {
+        const x = 36 + i * 32;
+        ctx.beginPath();
+        ctx.moveTo(x, 26);
+        ctx.lineTo(x, 114);
+        ctx.lineTo(x + 12, 126);
+        ctx.lineTo(x + 12, 214);
         ctx.stroke();
       }
 
-      // Các khối IC đen, chân mạ thiếc, tụ SMD
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(40, 42, 54, 48);
-      ctx.fillRect(142, 134, 62, 52);
-      ctx.fillStyle = '#cbd5e1';
-      for (let k = 0; k < 6; k++) {
-        ctx.fillRect(34, 46 + k * 7, 6, 3);
-        ctx.fillRect(94, 46 + k * 7, 6, 3);
-        ctx.fillRect(146 + k * 9, 128, 4, 6);
-        ctx.fillRect(146 + k * 9, 186, 4, 6);
+      // ENIG plated via holes along trace junctions
+      for (const [vx, vy] of [[106, 40], [122, 70], [104, 110], [128, 152], [218, 86], [218, 166], [34, 128], [116, 198]]) {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath(); ctx.arc(vx, vy, 3.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#090f1a';
+        ctx.beginPath(); ctx.arc(vx, vy, 1.3, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Đế khu biến áp vàng & chân connector mép
-      ctx.fillStyle = '#eab308';
-      for (let k = 0; k < 10; k++) {
-        ctx.fillRect(46 + k * 14, 224, 9, 16);
-      }
-      if (variant === 'psu') {
+      // Crisp white silkscreen border, courtyards & optical fiducial targets
+      ctx.strokeStyle = 'rgba(248,250,252,0.82)';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(9, 9, 238, 238);
+      ctx.strokeStyle = 'rgba(248,250,252,0.58)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(32, 34, 70, 64);
+      ctx.strokeRect(134, 124, 78, 70);
+
+      // 4 corner gold mounting holes + crisp white optical fiducials
+      for (const [gx, gy] of [[20, 20], [236, 20], [20, 236], [236, 236]]) {
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(138, 42, 68, 56);
-        ctx.strokeStyle = '#92400e';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(138, 42, 68, 56);
+        ctx.beginPath(); ctx.arc(gx, gy, 7.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath(); ctx.arc(gx - 1.5, gy - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0b1220';
+        ctx.beginPath(); ctx.arc(gx, gy, 3.4, 0, Math.PI * 2); ctx.fill();
       }
+      for (const [fx, fy] of [[34, 214], [222, 34]]) {
+        ctx.fillStyle = '#0f291a';
+        ctx.beginPath(); ctx.arc(fx, fy, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(fx, fy, 6.5, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#eab308';
+        ctx.beginPath(); ctx.arc(fx, fy, 2.8, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // QFN & BGA IC packages with high-contrast silver/tin pads & pin-1 silkscreen dots
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(40, 42, 54, 48);
+      ctx.fillRect(142, 134, 62, 52);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(42, 44, 50, 44);
+      ctx.strokeRect(144, 136, 58, 48);
+      // Pin-1 laser-etched markers & micro IC legend
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath(); ctx.arc(47, 49, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(149, 141, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(226,232,240,0.45)';
+      ctx.fillRect(50, 62, 32, 3);
+      ctx.fillRect(50, 68, 22, 2);
+      ctx.fillRect(156, 155, 36, 3);
+      ctx.fillRect(156, 161, 26, 2);
+
+      // High-contrast silver QFN/QFP IC leads & solder fillets
+      for (let k = 0; k < 7; k++) {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(33, 45 + k * 6.5, 7, 3.2);
+        ctx.fillRect(94, 45 + k * 6.5, 7, 3.2);
+        ctx.fillRect(45 + k * 6.5, 35, 3.2, 7);
+        ctx.fillRect(45 + k * 6.5, 90, 3.2, 7);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(34, 45 + k * 6.5, 4, 1.2);
+        ctx.fillRect(96, 45 + k * 6.5, 4, 1.2);
+      }
+      for (let k = 0; k < 8; k++) {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(146 + k * 7.2, 127, 3.8, 7);
+        ctx.fillRect(146 + k * 7.2, 186, 3.8, 7);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(146 + k * 7.2, 128, 3.8, 1.4);
+      }
+
+      // Surface-mount SMD passive components (ceramic caps & chip resistors with silver end caps)
+      const smdList = [
+        [42, 118, '#c89d54'], [62, 118, '#1e293b'], [82, 118, '#c89d54'],
+        [42, 140, '#1e293b'], [62, 140, '#c89d54'], [82, 140, '#1e293b'],
+        [42, 168, '#c89d54'], [66, 168, '#1e293b'], [92, 168, '#c89d54'],
+        [140, 108, '#c89d54'], [162, 108, '#1e293b'], [184, 108, '#c89d54']
+      ];
+      for (const [sx, sy, bodyCol] of smdList) {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(sx, sy, 14, 7);
+        ctx.fillStyle = bodyCol;
+        ctx.fillRect(sx + 3, sy, 8, 7);
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.fillRect(sx + 0.5, sy + 0.5, 2.2, 2);
+        ctx.fillRect(sx + 11.3, sy + 0.5, 2.2, 2);
+      }
+
+      // Crisp ENIG gold edge connector fingers along bottom edge
+      for (let k = 0; k < 11; k++) {
+        const fx = 42 + k * 15;
+        ctx.fillStyle = '#ca8a04';
+        ctx.fillRect(fx, 222, 10, 20);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(fx + 1, 223, 8, 18);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(fx + 2, 224, 3, 16);
+      }
+
+      if (variant === 'psu') {
+        // High-voltage transformer Kapton-taped bobbin + silkscreen caution outline
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(138, 40, 68, 56);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(142, 44, 60, 10);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(138, 63, 68, 8);
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(138, 40, 68, 56);
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(133, 35, 78, 66);
+      } else {
+        // SMT secondary BGA / RF shield frame with bright brushed tin cover
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(138, 42, 66, 52);
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(142, 46, 58, 12);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(138, 42, 66, 52);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(150, 68, 42, 4);
+      }
+
+      // Crisp white silkscreen reference labels
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 9px monospace';
+      ctx.fillText('U1', 42, 32);
+      ctx.fillText('U2', 140, 122);
+      ctx.fillText('J1', 210, 236);
+      ctx.fillText(variant === 'psu' ? 'T1' : 'RF1', 140, 32);
     }
   }
   return _makeTex(THREE, c, { srgb: true });

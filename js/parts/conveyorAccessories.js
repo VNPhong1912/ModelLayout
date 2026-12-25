@@ -224,6 +224,7 @@ export function isStraightConveyorPart(part) {
   if (aid.startsWith('JIG_LIFTER') || part.traits?.lifter) return false;
   return Boolean(
     part.moduleId === 'belt_conveyor_1m' ||
+    part.moduleId === 'roller_2m_conveyor' ||
     part.moduleId === 'pth_chain_conveyor' ||
     part.moduleId === 'wheel_manual_conveyor' ||
     part.moduleId === 'jig_return_horiz_conveyor' ||
@@ -416,17 +417,18 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       const depth = 0.06;
       const zIn = s * (outer + 0.035);
       const zc = zIn + s * troughW * 0.5;
-      const yTop = H - 0.012;
-      const yBot = yTop - depth;
+      const yTop = Math.max(0.06, H - 0.012);
+      const yBot = Math.max(0.030, yTop - depth);
+      const effDepth = Math.max(0.020, yTop - yBot);
       addBox(len, 0.003, troughW, xc, yBot, zc, mats.galvanizedSteel);
-      addBox(len, depth, 0.003, xc, yBot + depth * 0.5, zIn, mats.galvanizedSteel);
-      addBox(len, depth, 0.003, xc, yBot + depth * 0.5, zIn + s * troughW, mats.galvanizedSteel);
-      addBox(0.003, depth, troughW, xa, yBot + depth * 0.5, zc, mats.galvanizedSteel);
-      addBox(0.003, depth, troughW, xb, yBot + depth * 0.5, zc, mats.galvanizedSteel);
+      addBox(len, effDepth, 0.003, xc, yBot + effDepth * 0.5, zIn, mats.galvanizedSteel);
+      addBox(len, effDepth, 0.003, xc, yBot + effDepth * 0.5, zIn + s * troughW, mats.galvanizedSteel);
+      addBox(0.003, effDepth, troughW, xa, yBot + effDepth * 0.5, zc, mats.galvanizedSteel);
+      addBox(0.003, effDepth, troughW, xb, yBot + effDepth * 0.5, zc, mats.galvanizedSteel);
       addCylX(0.004, len, xc, yTop, zIn + s * troughW, mats.stainless);
       const span = 0.035 + troughW;
       for (const bx of bracketXs) {
-        addBox(0.03, 0.006, span, bx, yBot - 0.005, s * (outer + span * 0.5), mats.castAluminum);
+        addBox(0.03, 0.006, span, bx, Math.max(0.025, yBot - 0.005), s * (outer + span * 0.5), mats.castAluminum);
       }
     }
 
@@ -437,22 +439,27 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       const thick = 0.025;
       const zIn = s * (outer + 0.035 + (troughW ? troughW + 0.012 : 0));
       const zc = zIn + s * sw * 0.5;
-      const yTop = H - 0.025;
+      const yTop = Math.max(0.075, H - 0.025);
+      const underBeamY = Math.max(0.040, yTop - thick - 0.02);
       addBox(len, thick, sw, xc, yTop - thick * 0.5, zc, am.esdBoard);
-      // Nẹp nhôm mép trước + 2 thanh nhôm đỡ bụng
-      addBox(len, 0.035, 0.006, xc, yTop - 0.014, zIn + s * sw, mats.aluminum);
-      addBox(len, 0.04, 0.02, xc, yTop - thick - 0.02, zIn + s * 0.03, mats.aluminum);
-      addBox(len, 0.04, 0.02, xc, yTop - thick - 0.02, zIn + s * (sw - 0.03), mats.aluminum);
-      // Tay đỡ tam giác bắt vào sườn khung
+      // Nẹp nhôm mép trước + 2 thanh nhôm đỡ bụng (giới hạn >= 0.02m trên sàn)
+      addBox(len, 0.035, 0.006, xc, Math.max(0.038, yTop - 0.014), zIn + s * sw, mats.aluminum);
+      addBox(len, 0.04, 0.02, xc, underBeamY, zIn + s * 0.03, mats.aluminum);
+      addBox(len, 0.04, 0.02, xc, underBeamY, zIn + s * (sw - 0.03), mats.aluminum);
+      // Tay đỡ tam giác bắt vào sườn khung (giới hạn an toàn >= 0.02m khi băng tải hạ thấp 220–350mm)
       const armSpan = Math.abs(zIn + s * sw - s * outer);
       for (const bx of bracketXs) {
-        const armY = yTop - thick - 0.045;
+        const armY = Math.max(0.033, yTop - thick - 0.045);
         addBox(0.025, 0.025, armSpan, bx, armY, s * outer + s * armSpan * 0.5, mats.aluminum);
-        const z0 = s * outer, y0 = drumY - 0.12;
-        const z1 = zIn + s * sw * 0.75, y1 = armY;
-        const dz = z1 - z0, dy = y1 - y0;
-        const dl = Math.hypot(dz, dy);
-        boxRot(0.022, 0.022, dl, bx, (y0 + y1) * 0.5, (z0 + z1) * 0.5, Math.atan2(-dy, dz), mats.castAluminum);
+        const z0 = s * outer;
+        const y0 = Math.max(0.032, drumY - 0.12);
+        const z1 = zIn + s * sw * 0.75;
+        const y1 = armY;
+        if (y1 - y0 >= 0.015) {
+          const dz = z1 - z0, dy = y1 - y0;
+          const dl = Math.hypot(dz, dy);
+          boxRot(0.022, 0.022, dl, bx, (y0 + y1) * 0.5, (z0 + z1) * 0.5, Math.atan2(-dy, dz), mats.castAluminum);
+        }
       }
       shelfInfo[side] = { zIn, zc, sw, yTop, xa, xb };
     }
