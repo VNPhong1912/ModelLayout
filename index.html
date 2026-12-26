@@ -566,9 +566,18 @@
           <span>m</span>
           <button type="button" data-stretch="-500">-0.5</button>
           <button type="button" data-stretch="500">+0.5</button>
-          <span class="scrub-lbl" data-scrub-target="inpQuickHeightM" data-scrub-step="0.05" data-i18n="conv_height_short">Cao H</span>
-          <input type="number" id="inpQuickHeightM" step="0.05" min="0.22" max="1.8" style="width:54px;" />
+          <span id="lblQuickHeight" class="scrub-lbl" data-scrub-target="inpQuickHeightM" data-scrub-step="0.05" data-i18n="conv_height_short">Cao H</span>
+          <input type="number" id="inpQuickHeightM" step="0.05" min="0.20" max="1.8" style="width:54px;" />
           <span>m</span>
+          <span id="wrapQuickHeightEnd" class="sel-slope-end hidden">
+            <span>→</span>
+            <span class="scrub-lbl" data-scrub-target="inpQuickHeightEndM" data-scrub-step="0.05" data-i18n="conv_h_out">H cuối</span>
+            <input type="number" id="inpQuickHeightEndM" step="0.05" min="0.20" max="1.8" style="width:54px;" />
+            <span>m</span>
+            <button type="button" id="btnSwapConvSlope" class="sel-slope-swap" data-i18n-title="conv_slope_swap_tip" title="Hoán đổi chiều cao đầu vào H1 và đầu ra H2">⇄</button>
+            <span id="lblQuickSlopeDeg" class="sel-slope-deg"></span>
+          </span>
+          <button type="button" id="btnToggleConvSlope" class="sel-slope-btn hidden" data-i18n-title="conv_slope_toggle_tip" title="Bật/tắt chỉnh riêng chiều cao 2 đầu băng tải (lên/xuống dốc)">∠ <span data-i18n="conv_slope_toggle">Nghiêng</span></button>
           <button type="button" id="btnMatchUpperChain" class="sel-smart-btn" data-i18n-title="sel_btn_match_chain_tip" title="Tự khớp tổng chiều dài toàn bộ chuỗi băng tải + lò hàn + máy bên trên">📏 <span data-i18n="sel_btn_match_chain">Khớp tuyến</span></button>
           <button type="button" id="btnSpawnUpperDeck" class="sel-smart-btn" data-i18n-title="sel_btn_upper_deck" title="Tạo băng tải nằm tầng trên (hoặc hạ xuống sàn)">⬆ <span data-i18n="sel_btn_upper_deck">Phụ Trên/Dưới</span></button>
           <span class="sel-adv scrub-lbl" data-scrub-target="inpQuickWidM" data-scrub-step="0.05" data-i18n="width">Rộng</span>

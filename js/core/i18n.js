@@ -1168,6 +1168,14 @@ const DICT = {
     sel_batch_mode_height: 'Cao H',
     win_sill_z: 'Bệ Z',
     win_sill_z_tip: 'Cao độ bệ cửa sổ tính từ mặt sàn tầng (m)',
+    // Wave 57: Sloped / Dual-Height Conveyors
+    conv_slope_toggle: 'Nghiêng',
+    conv_slope_toggle_tip: 'Bật/tắt chỉnh riêng chiều cao 2 đầu băng tải (lên/xuống dốc)',
+    conv_h_in: 'H đầu',
+    conv_h_out: 'H cuối',
+    conv_slope_swap: 'Đảo dốc',
+    conv_slope_swap_tip: 'Hoán đổi chiều cao đầu vào H1 và đầu ra H2',
+    conv_slope_toast: 'Băng tải nghiêng: {h1} → {h2} m ({deg}°)',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Số chuyền',
     pres_headcount: 'Nhân lực',
@@ -2324,6 +2332,14 @@ const DICT = {
     sel_batch_mode_height: '高度 H',
     win_sill_z: '窗台 Z',
     win_sill_z_tip: '窗台距楼面高度 (m)',
+    // Wave 57: Sloped / Dual-Height Conveyors
+    conv_slope_toggle: '斜坡',
+    conv_slope_toggle_tip: '开关双端独立高度调节（爬坡/下坡）',
+    conv_h_in: '进端H',
+    conv_h_out: '出端H',
+    conv_slope_swap: '反向斜坡',
+    conv_slope_swap_tip: '互换进端 H1 与出端 H2 高度',
+    conv_slope_toast: '斜坡输送线：{h1} → {h2} m ({deg}°)',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: '产线数',
     pres_headcount: '人力',
@@ -3480,6 +3496,14 @@ const DICT = {
     sel_batch_mode_height: 'Height H',
     win_sill_z: 'Sill Z',
     win_sill_z_tip: 'Window sill height above floor level (m)',
+    // Wave 57: Sloped / Dual-Height Conveyors
+    conv_slope_toggle: 'Slope',
+    conv_slope_toggle_tip: 'Toggle independent inlet/outlet leg heights (incline/decline)',
+    conv_h_in: 'H1',
+    conv_h_out: 'H2',
+    conv_slope_swap: 'Flip Slope',
+    conv_slope_swap_tip: 'Swap inlet H1 and outlet H2 heights',
+    conv_slope_toast: 'Sloped conveyor: {h1} → {h2} m ({deg}°)',
     // Wave 44: Presentation KPI Metrics & Compact Studio Switcher
     pres_lines_count: 'Lines',
     pres_headcount: 'Headcount',

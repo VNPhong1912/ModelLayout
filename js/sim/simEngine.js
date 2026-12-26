@@ -39,7 +39,7 @@ import {
   isOpPartContract
 } from '../core/assetContract.js';
 import { degToRad, getPartWorldPorts, worldToPartLocal2D, partLocalToWorld2D, getConveyorSideOverhangMm, isTrashChutePart, resolveTrashChuteSpan, computeChuteSlideTrajectoryMm, evaluateChuteJamRisk } from '../core/snap.js';
-import { normalizeAccessories, LINE_JIG_BY_ID } from '../parts/conveyorAccessories.js';
+import { normalizeAccessories, LINE_JIG_BY_ID, getConveyorSlopeMetrics } from '../parts/conveyorAccessories.js';
 import { getStudioPbrTextures } from '../view3d/pbrStudioTextures.js';
 import {
   VehicleFlowCoordinator,
@@ -563,7 +563,8 @@ export class FactorySimEngine {
       const perp = Math.hypot(wxM - px, wzM - pz);
       if (perp < bestPerp) {
         bestPerp = perp;
-        bestDist = node.cum[i - 1] + t * segL;
+        const seg3DLen = (node.cum[i] ?? (node.cum[i - 1] + segL)) - node.cum[i - 1];
+        bestDist = node.cum[i - 1] + t * seg3DLen;
         bestPx = px;
         bestPz = pz;
         bestTx = dx / segL;
@@ -930,6 +931,7 @@ export class FactorySimEngine {
         const isInlineMachine = !isLoader && !isUnloader && !isLifter && !hasStopper && !isReturnConveyor &&
           (aid.startsWith('MCH_') || part.shape === 'machine' || part.shape === 'oven' || (part.shape === 'robot' && Boolean(traits.conveyor_path)));
         const pitchSpec = getConveyorPitchSpec(part, traits);
+        const slopeSpec = getConveyorSlopeMetrics(partForGeo);
         const prevN = prevNodes.get(part.id);
 
         this.nodes.set(part.id, {
@@ -942,6 +944,7 @@ export class FactorySimEngine {
           worldPts,
           cum,
           lengthM: total,
+          slopeAngleRad: slopeSpec.isSloped ? slopeSpec.slopeAngleRad : 0,
           pitchSpec,
           speedM_s: isManualPush ? 0 : pitchSpec.speedM_s,
           beltScrollM: prevN?.beltScrollM || 0,
@@ -1491,6 +1494,23 @@ export class FactorySimEngine {
       const isCorrupt = nd.isHorizontalReturn && (p.deckPos === 'upper' || p.deckPos === 'lower' || p.upperDeck) && (p.h || 800) <= 220;
       return lvElevMm + (isCorrupt ? 800 : ((p.z || 0) + (p.h || 800)));
     };
+    const getNodeTopZSpanMm = (nd, lvElevMm) => {
+      const p = nd.part;
+      const isCorrupt = nd.isHorizontalReturn && (p.deckPos === 'upper' || p.deckPos === 'lower' || p.upperDeck) && (p.h || 800) <= 220;
+      if (isCorrupt) return { minZ: lvElevMm + 800, maxZ: lvElevMm + 800 };
+      const sm = getConveyorSlopeMetrics(p);
+      const z0 = lvElevMm + (p.z || 0);
+      if (sm.isSloped) {
+        return { minZ: z0 + Math.min(sm.hStartMm, sm.hEndMm), maxZ: z0 + Math.max(sm.hStartMm, sm.hEndMm) };
+      }
+      const top = z0 + (p.h || 800);
+      return { minZ: top, maxZ: top };
+    };
+    const nodesTopZOverlapMm = (ndA, ndB, lvElevMm, tolMm = 240) => {
+      const sA = getNodeTopZSpanMm(ndA, lvElevMm);
+      const sB = getNodeTopZSpanMm(ndB, lvElevMm);
+      return !(sA.maxZ + tolMm < sB.minZ || sB.maxZ + tolMm < sA.minZ);
+    };
 
     // 2b2. Horizontal Jig Return & Cross-Transfer Pre-Link Hardening (Wave 37):
     // (a) Inherit 5S simLineKey if snapped physically onto a line whose tight 5S box clipped the cross/return center.
@@ -1520,8 +1540,7 @@ export class FactorySimEngine {
           if ((donor.part.levelId || 'lv-1') !== lvIdH) continue;
           const deckD = getDeckTier(donor.part);
           if ((deckH !== 'floor' || deckD !== 'floor') && deckH !== deckD) continue;
-          const topZD = getNodeTopZMm(donor, lvElevH);
-          if (Math.abs(topZD - topZH) > 240) continue;
+          if (!nodesTopZOverlapMm(donor, hNode, lvElevH, 240)) continue;
           const dp0 = donor.worldPts[0];
           const dp1 = donor.worldPts[donor.worldPts.length - 1];
           const dMin = Math.min(
@@ -1608,8 +1627,7 @@ export class FactorySimEngine {
         if ((mainN.simLineKey || '') !== (crossNode.simLineKey || '')) continue;
         const deckM = getDeckTier(mainN.part);
         if ((deckC !== 'floor' || deckM !== 'floor') && deckC !== deckM) continue;
-        const topZM = getNodeTopZMm(mainN, lvElevC);
-        if (Math.abs(topZM - topZC) > 240) continue;
+        if (!nodesTopZOverlapMm(mainN, crossNode, lvElevC, 240)) continue;
 
         const projIn = this._closestDistOnNodeXZ(mainN, pIn.x, pIn.z, 0.0);
         const projOut = this._closestDistOnNodeXZ(mainN, pOut.x, pOut.z, 0.0);
@@ -1686,8 +1704,7 @@ export class FactorySimEngine {
         if ((cand.simLineKey || '') !== (retNode.simLineKey || '')) continue;
         const deckO = getDeckTier(cand.part);
         if ((deckR !== 'floor' || deckO !== 'floor') && deckR !== deckO) continue;
-        const topZO = getNodeTopZMm(cand, lvElevR);
-        if (Math.abs(topZO - topZR) > 240) continue;
+        if (!nodesTopZOverlapMm(cand, retNode, lvElevR, 240)) continue;
 
         if (cand.isLifter) continue;
 
@@ -1821,12 +1838,14 @@ export class FactorySimEngine {
             if (!bIsConv) continue;
             if ((nodeB.part.levelId || 'lv-1') !== lvIdA) continue;
             const lvElevB = this._getRealLevelElevMm(nodeB.part.levelId || 'lv-1');
-            const bTopZ = getNodeTopZMm(nodeB, lvElevB);
+            const shelfPadM = this._getConvSideOverhangM(nodeA.part) + this._getConvSideOverhangM(nodeB.part);
+            const proj = this._closestDistOnNodeXZ(nodeB, outWX, outWZ, 0.0);
+            const bTopZ = Math.abs(nodeB.slopeAngleRad || 0) > 1e-4
+              ? this._sampleSpline(nodeB.worldPts, nodeB.cum, proj.distAlong).y * 1000
+              : getNodeTopZMm(nodeB, lvElevB);
             const maxDZ90 = (deckA !== 'floor' || deckB !== 'floor') ? 85 : 240;
             if (Math.abs(bTopZ - outP.z) > maxDZ90) continue;
 
-            const shelfPadM = this._getConvSideOverhangM(nodeA.part) + this._getConvSideOverhangM(nodeB.part);
-            const proj = this._closestDistOnNodeXZ(nodeB, outWX, outWZ, 0.0);
             const maxSideDistM = (nodeB.part.w || 600) * 0.0005 + 0.42 + shelfPadM;
 
             // Arrangement A: L-corner / T-entry where nodeA's outlet faces straight into nodeB's rail
@@ -2409,7 +2428,7 @@ export class FactorySimEngine {
         const locOp = worldToPartLocal2D(cPart, part.x, part.y);
         const opSide = locOp.lz < 0 ? 'left' : 'right';
         const sideSign = opSide === 'left' ? -1 : 1;
-        const hasShelfOnSide = Boolean(acc.shelf?.[opSide]);
+        const hasShelfOnSide = Boolean(acc.shelf?.[opSide]) && !getConveyorSlopeMetrics(cPart).isSloped;
         if (hasShelfOnSide) {
           const outerMm = (cPart.w || 600) * 0.5;
           const troughW = acc.trough?.[opSide] ? Math.min(250, Math.max(60, Number(acc.trough.width) || 100)) : 0;
@@ -11489,10 +11508,10 @@ export class FactorySimEngine {
     if (!this._visEntryPool) this._visEntryPool = [];
     const entryPool = this._visEntryPool;
     let entryCount = 0;
-    const pushVisEntry = (levelId, geo, mat, px, py, pz, rotY, sx = 1, sy = 1, sz = 1, castShadow = true) => {
+    const pushVisEntry = (levelId, geo, mat, px, py, pz, rotY, sx = 1, sy = 1, sz = 1, castShadow = true, rotZ = 0) => {
       let rec = entryPool[entryCount];
       if (!rec) {
-        rec = { levelId: 'lv-1', geo: null, mat: null, px: 0, py: 0, pz: 0, rotY: 0, sx: 1, sy: 1, sz: 1, castShadow: true };
+        rec = { levelId: 'lv-1', geo: null, mat: null, px: 0, py: 0, pz: 0, rotY: 0, rotZ: 0, sx: 1, sy: 1, sz: 1, castShadow: true };
         entryPool[entryCount] = rec;
       }
       rec.levelId = levelId;
@@ -11502,6 +11521,7 @@ export class FactorySimEngine {
       rec.py = py;
       rec.pz = pz;
       rec.rotY = rotY;
+      rec.rotZ = rotZ || 0;
       rec.sx = sx;
       rec.sy = sy;
       rec.sz = sz;
@@ -11509,16 +11529,28 @@ export class FactorySimEngine {
       entryCount += 1;
     };
 
-    const pushJigVisual = (jType, px, baseY, pz, rotY, isBlocked = false) => {
+    const pushJigVisual = (jType, px, baseY, pz, rotY, isBlocked = false, rotZ = 0) => {
       const key = this._jigTypeGeos[jType] ? jType : 'JIG_CARRIER_01';
       const jGeo = this._jigTypeGeos[key] || this._jigGeo;
       const jH = jGeo.parameters?.height || 0.030;
       const jMat = isBlocked ? this._blockedMat : (this._jigTypeMats[key] || this._getStageMaterial('JIG'));
-      pushVisEntry(curVisLvId, jGeo, jMat, px, baseY + jH * 0.5, pz, rotY, 1, 1, 1, true);
+      const tilted = Math.abs(rotZ) > 1e-4;
+      let nx = 0, ny = 1, nz = 0;
+      if (tilted) {
+        const cy = Math.cos(rotY);
+        const sy = Math.sin(rotY);
+        const cz = Math.cos(rotZ);
+        const sz = Math.sin(rotZ);
+        nx = -cy * sz;
+        ny = cz;
+        nz = sy * sz;
+      }
+      pushVisEntry(curVisLvId, jGeo, jMat, px + nx * (jH * 0.5), baseY + ny * (jH * 0.5), pz + nz * (jH * 0.5), rotY, 1, 1, 1, true, rotZ);
       const accGeo = this._jigTypeAccentGeos[key];
       const accMat = this._jigTypeAccentMats[key];
       if (accGeo && accMat) {
-        pushVisEntry(curVisLvId, accGeo, accMat, px, baseY + jH + 0.002, pz, rotY, 1, 1, 1, true);
+        const accUp = jH + 0.002;
+        pushVisEntry(curVisLvId, accGeo, accMat, px + nx * accUp, baseY + ny * accUp, pz + nz * accUp, rotY, 1, 1, 1, true, rotZ);
       }
       return jH;
     };
@@ -11526,11 +11558,31 @@ export class FactorySimEngine {
     const prodStyle = this.store.productVisualStyle || 'pcb_psu';
     const richPcbComponents = !this.store.ecoMode && (prodStyle === 'pcb_psu' || prodStyle === 'pcb_smt');
     const camPos = this.scene3d?.camera?.position || null;
-    const pushProductVisual = (px, baseY, pz, rotY, stage) => {
+    const pushProductVisual = (px, baseY, pz, rotY, stage, _unused = false, rotZ = 0, extraUpM = 0) => {
       const isBox = prodStyle === 'box_finished';
       const geo = isBox ? this._boxItemGeo : this._itemGeo;
       const bodyH = isBox ? 0.076 : 0.020;
-      pushVisEntry(curVisLvId, geo, this._getStageMaterial(stage), px, baseY + bodyH * 0.5, pz, rotY, 1, 1, 1, true);
+      const tilted = Math.abs(rotZ) > 1e-4;
+      const cy = Math.cos(rotY);
+      const sy = Math.sin(rotY);
+      const cz = tilted ? Math.cos(rotZ) : 1;
+      const sz = tilted ? Math.sin(rotZ) : 0;
+      const nx = -cy * sz;
+      const ny = cz;
+      const nz = sy * sz;
+      const bodyUp = extraUpM + bodyH * 0.5;
+      pushVisEntry(
+        curVisLvId,
+        geo,
+        this._getStageMaterial(stage),
+        px + nx * bodyUp,
+        baseY + ny * bodyUp,
+        pz + nz * bodyUp,
+        rotY,
+        1, 1, 1,
+        true,
+        rotZ
+      );
       if (!richPcbComponents || isBox) return;
       if (camPos) {
         const cdx = px - camPos.x;
@@ -11539,19 +11591,22 @@ export class FactorySimEngine {
         // Ẩn linh kiện SMD 1-2cm khi camera ở xa > 26m (< 0.8 pixel trên màn hình), giữ nguyên khi zoom cận cảnh!
         if (cdx * cdx + cdy * cdy + cdz * cdz > 676) return;
       }
-      const cosR = Math.cos(-rotY);
-      const sinR = Math.sin(-rotY);
+      const x0 = cy * cz;
+      const x1 = sz;
+      const x2 = -sy * cz;
       const putSub = (lx, dy, lz, subGeo, subMat) => {
+        const ly = extraUpM + bodyH + dy;
         pushVisEntry(
           curVisLvId,
           subGeo,
           subMat,
-          px + lx * cosR - lz * sinR,
-          baseY + bodyH + dy,
-          pz + lx * sinR + lz * cosR,
+          px + x0 * lx + nx * ly + sy * lz,
+          baseY + x1 * lx + ny * ly,
+          pz + x2 * lx + nz * ly + cy * lz,
           rotY,
           1, 1, 1,
-          false
+          false,
+          rotZ
         );
       };
       if (prodStyle === 'pcb_psu') {
@@ -11572,7 +11627,7 @@ export class FactorySimEngine {
       const it = this.items[ii];
       curVisLvId = this._resolveItemLevelId(it);
       if (!useInstSimBatch && !this._isLevelShownInView(curVisLvId)) continue;
-      let px = 0, py = 0, pz = 0, rotY = 0;
+      let px = 0, py = 0, pz = 0, rotY = 0, rotZ = 0;
       if (it.location !== 'flow' && it.worldOverride) {
         px = it.worldOverride.x;
         py = it.worldOverride.y;
@@ -11586,15 +11641,16 @@ export class FactorySimEngine {
         py = pos.y;
         pz = pos.z;
         rotY = -degToRad(node.part.rotDeg || 0);
+        rotZ = node.slopeAngleRad || 0;
       }
 
       if (it.kind === 'product' && it.onJig) {
-        const jH = pushJigVisual(it.jigType || 'JIG_CARRIER_01', px, py, pz, rotY, false);
-        pushProductVisual(px, py + jH + 0.002, pz, rotY, it.stage, Boolean(it.waiting));
+        const jH = pushJigVisual(it.jigType || 'JIG_CARRIER_01', px, py, pz, rotY, false, rotZ);
+        pushProductVisual(px, py, pz, rotY, it.stage, Boolean(it.waiting), rotZ, jH + 0.002);
       } else if (it.kind === 'jig') {
-        pushJigVisual(it.jigType || 'JIG_CARRIER_01', px, py, pz, rotY, Boolean(it.waiting));
+        pushJigVisual(it.jigType || 'JIG_CARRIER_01', px, py, pz, rotY, Boolean(it.waiting), rotZ);
       } else {
-        pushProductVisual(px, py + 0.006, pz, rotY, it.stage, Boolean(it.waiting));
+        pushProductVisual(px, py, pz, rotY, it.stage, Boolean(it.waiting), rotZ, 0.006);
       }
     }
 
@@ -11847,19 +11903,37 @@ export class FactorySimEngine {
             const e = list[k];
             const c = Math.cos(e.rotY);
             const s = Math.sin(e.rotY);
+            const rz = e.rotZ || 0;
             const o = k * 16;
-            arr[o] = c * e.sx;
-            arr[o + 1] = 0;
-            arr[o + 2] = -s * e.sx;
-            arr[o + 3] = 0;
-            arr[o + 4] = 0;
-            arr[o + 5] = e.sy;
-            arr[o + 6] = 0;
-            arr[o + 7] = 0;
-            arr[o + 8] = s * e.sz;
-            arr[o + 9] = 0;
-            arr[o + 10] = c * e.sz;
-            arr[o + 11] = 0;
+            if (Math.abs(rz) < 1e-4) {
+              arr[o] = c * e.sx;
+              arr[o + 1] = 0;
+              arr[o + 2] = -s * e.sx;
+              arr[o + 3] = 0;
+              arr[o + 4] = 0;
+              arr[o + 5] = e.sy;
+              arr[o + 6] = 0;
+              arr[o + 7] = 0;
+              arr[o + 8] = s * e.sz;
+              arr[o + 9] = 0;
+              arr[o + 10] = c * e.sz;
+              arr[o + 11] = 0;
+            } else {
+              const cz = Math.cos(rz);
+              const sz = Math.sin(rz);
+              arr[o] = c * cz * e.sx;
+              arr[o + 1] = sz * e.sx;
+              arr[o + 2] = -s * cz * e.sx;
+              arr[o + 3] = 0;
+              arr[o + 4] = -c * sz * e.sy;
+              arr[o + 5] = cz * e.sy;
+              arr[o + 6] = s * sz * e.sy;
+              arr[o + 7] = 0;
+              arr[o + 8] = s * e.sz;
+              arr[o + 9] = 0;
+              arr[o + 10] = c * e.sz;
+              arr[o + 11] = 0;
+            }
             arr[o + 12] = e.px;
             arr[o + 13] = e.py;
             arr[o + 14] = e.pz;
@@ -11898,7 +11972,8 @@ export class FactorySimEngine {
         mesh.geometry = ent.geo;
         mesh.material = ent.mat;
         mesh.position.set(ent.px + spOff.dx * 0.001, ent.py + spOff.dy * 0.001, ent.pz + spOff.dz * 0.001);
-        mesh.rotation.y = ent.rotY;
+        mesh.rotation.order = 'YXZ';
+        mesh.rotation.set(0, ent.rotY, ent.rotZ || 0);
         mesh.scale.set(ent.sx, ent.sy, ent.sz);
         mesh.castShadow = !this.store.ecoMode && ent.castShadow !== false;
         mesh.visible = ptMode !== 'hidden';

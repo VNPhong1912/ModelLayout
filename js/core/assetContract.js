@@ -3,7 +3,7 @@
 // ==========================================================================
 
 import { degToRad } from './snap.js';
-import { normalizeAccessories, LINE_JIG_BY_ID } from '../parts/conveyorAccessories.js';
+import { normalizeAccessories, LINE_JIG_BY_ID, getConveyorSlopeMetrics } from '../parts/conveyorAccessories.js';
 import { computeCurvedConveyorSpec } from '../parts/specializedConveyors.js';
 import {
   t,
@@ -2506,7 +2506,7 @@ function _buildEffContractSig(part) {
     : '0';
   return (
     `${part.assetId || ''}|${part.tplId || ''}|${part.moduleId || ''}|${part.shape || ''}|${part.groupId || ''}|` +
-    `${part.l || 0}|${part.w || 0}|${part.h || 0}|${part.color || ''}|${part.meshUrl || ''}|` +
+    `${part.l || 0}|${part.w || 0}|${part.h || 0}|${part.hEnd ?? ''}|${part.color || ''}|${part.meshUrl || ''}|` +
     `${part.pitchCm ?? ''}|${part.pitchSec ?? ''}|${part.speedM_s ?? ''}|` +
     `${part.curveAngleDeg ?? ''}|${part.curveRadiusMm ?? ''}|${part.curveDir ?? ''}|${part.manualPush ?? ''}|` +
     `${part.hasInOutPorts ?? ''}|${part.cycle ?? ''}|${part.cycleTimeSec ?? ''}|${part.inputCycleSec ?? ''}|` +
@@ -2557,14 +2557,20 @@ function _computeEffectiveContractUncached(part) {
   const isHorizReturn = isCrossReturn || part.assetId === 'CNV_JIG_RETURN_HORIZ_01' || (Boolean(base?.traits?.is_return_conveyor) && base?.traits?.return_style === 'horizontal');
   const isReturnConveyor = part.assetId === 'CNV_JIG_RETURN_01' || isHorizReturn || Boolean(base?.traits?.is_return_conveyor);
   if (isReturnConveyor) {
-    const retHm = isHorizReturn ? Math.max(0.22, (part.h || 800) * 0.001) : Math.max(0.20, (part.h || 250) * 0.001);
+    const retBaseHm = isHorizReturn ? Math.max(0.22, (part.h || 800) * 0.001) : Math.max(0.20, (part.h || 250) * 0.001);
+    const slope = !isCrossReturn
+      ? getConveyorSlopeMetrics({ ...part, h: Math.round(retBaseHm * 1000) })
+      : null;
+    const h1M = slope ? slope.h1M : retBaseHm;
+    const h2M = slope ? slope.h2M : retBaseHm;
+    const maxHM = slope ? slope.maxHM : retBaseHm;
     const { pitchCm, pitchSec, speedM_s } = getConveyorPitchSpec(part, base?.traits);
     const fallbackAid = isCrossReturn ? 'CNV_JIG_XFER_CROSS_01' : (isHorizReturn ? 'CNV_JIG_RETURN_HORIZ_01' : 'CNV_JIG_RETURN_01');
     return {
       asset_id: part.assetId || base?.asset_id || fallbackAid,
       group_id: 5,
       mesh_url: part.meshUrl || base?.mesh_url || `./assets/glb/${fallbackAid}.glb`,
-      placeholder: { shape: 'box', dimensions_m: [Lm, retHm, Wm], color: part.color || (isCrossReturn ? '#ea580c' : (isHorizReturn ? '#f59e0b' : '#0d7a5f')) },
+      placeholder: { shape: 'box', dimensions_m: [Lm, maxHM, Wm], color: part.color || (isCrossReturn ? '#ea580c' : (isHorizReturn ? '#f59e0b' : '#0d7a5f')) },
       clearance_m: isHorizReturn ? { front: 0.25, back: 0.25, left: 0, right: 0 } : { front: 0, back: 0, left: 0, right: 0 },
       movable_nodes: base?.movable_nodes || ['roller_group'],
       traits: {
@@ -2573,11 +2579,11 @@ function _computeEffectiveContractUncached(part) {
         is_return_conveyor: true,
         return_style: isCrossReturn ? 'cross_90' : (isHorizReturn ? 'horizontal' : 'underbelt'),
         snap_ports: [
-          { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, retHm, 0], dir: [-1, 0, 0] },
-          { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, retHm, 0], dir: [1, 0, 0] }
+          { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, h1M, 0], dir: [-1, 0, 0] },
+          { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, h2M, 0], dir: [1, 0, 0] }
         ],
         conveyor_path: {
-          waypoints_m: [[-Lm * 0.5, retHm, 0], [Lm * 0.5, retHm, 0]],
+          waypoints_m: [[-Lm * 0.5, h1M, 0], [Lm * 0.5, h2M, 0]],
           speed_m_s: speedM_s,
           pitch_cm: pitchCm,
           pitch_sec: pitchSec
@@ -2627,9 +2633,13 @@ function _computeEffectiveContractUncached(part) {
     const { pitchCm, pitchSec, speedM_s } = getConveyorPitchSpec(part, base?.traits);
     const isBall = aidCur === 'CNV_BALL_TRANSFER_01';
     const isManual = isManualPushConveyor(part, base);
+    const slope = !isBall ? getConveyorSlopeMetrics(part) : null;
+    const h1M = slope ? slope.h1M : Hm;
+    const h2M = slope ? slope.h2M : Hm;
+    const maxHM = slope ? slope.maxHM : Hm;
     const ports = [
-      { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, Hm, 0], dir: [-1, 0, 0] },
-      { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, Hm, 0], dir: [1, 0, 0] },
+      { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, h1M, 0], dir: [-1, 0, 0] },
+      { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, h2M, 0], dir: [1, 0, 0] },
       ...(isBall ? [
         { id: 'side_1', type: 'bidirectional', pos_m: [0, Hm, Wm * 0.5], dir: [0, 0, 1] },
         { id: 'side_2', type: 'bidirectional', pos_m: [0, Hm, -Wm * 0.5], dir: [0, 0, -1] }
@@ -2639,7 +2649,7 @@ function _computeEffectiveContractUncached(part) {
       asset_id: aidCur,
       group_id: 5,
       mesh_url: part.meshUrl || base?.mesh_url || `./assets/glb/${aidCur}.glb`,
-      placeholder: { shape: 'box', dimensions_m: [Lm, Hm, Wm], color: part.color || '#0284c7' },
+      placeholder: { shape: 'box', dimensions_m: [Lm, maxHM, Wm], color: part.color || '#0284c7' },
       clearance_m: base?.clearance_m || { front: 0.45, back: 0.45, left: 0, right: 0 },
       movable_nodes: base?.movable_nodes || (aidCur === 'CNV_PTH_CHAIN_01' || aidCur === 'CNV_ROLLER_2M_01' ? ['roller_group'] : []),
       traits: {
@@ -2649,7 +2659,7 @@ function _computeEffectiveContractUncached(part) {
         ...(isBall ? { editable_size: 'lwh' } : {}),
         snap_ports: ports,
         conveyor_path: {
-          waypoints_m: [[-Lm * 0.5, Hm, 0], [Lm * 0.5, Hm, 0]],
+          waypoints_m: [[-Lm * 0.5, h1M, 0], [Lm * 0.5, h2M, 0]],
           speed_m_s: speedM_s,
           pitch_cm: pitchCm,
           pitch_sec: pitchSec
@@ -2660,16 +2670,22 @@ function _computeEffectiveContractUncached(part) {
 
   const isStretchConveyor = part.moduleId === 'belt_conveyor_1m' || (part.shape === 'conveyor' && !part.assetId);
   if (isStretchConveyor) {
+    const slope = getConveyorSlopeMetrics(part);
+    const h1M = slope.isSlimAux ? Hm : slope.h1M;
+    const h2M = slope.isSlimAux ? Hm : slope.h2M;
+    const maxHM = slope.isSlimAux ? Hm : slope.maxHM;
     const clr = base?.clearance_m
       ? { ...base.clearance_m }
       : { front: 0.35, back: 0.35, left: 0.0, right: 0.0 };
 
     if (part.accessories) {
       const acc = normalizeAccessories(part.accessories, false);
-      if (acc.shelf?.right || acc.bins?.right) {
+      const hasRightShelf = !slope.isSloped && Boolean(acc.shelf?.right);
+      const hasLeftShelf = !slope.isSloped && Boolean(acc.shelf?.left);
+      if (hasRightShelf || acc.bins?.right) {
         clr.front = Math.max(clr.front, 0.85);
       }
-      if (acc.shelf?.left || acc.bins?.left) {
+      if (hasLeftShelf || acc.bins?.left) {
         clr.back = Math.max(clr.back, 0.85);
       }
     }
@@ -2681,7 +2697,7 @@ function _computeEffectiveContractUncached(part) {
       mesh_url: part.meshUrl || base?.mesh_url || null,
       placeholder: {
         shape: 'box',
-        dimensions_m: [Lm, Hm, Wm],
+        dimensions_m: [Lm, maxHM, Wm],
         color: part.color || '#0d7a5f'
       },
       clearance_m: clr,
@@ -2689,11 +2705,11 @@ function _computeEffectiveContractUncached(part) {
       traits: {
         ...(base?.traits || {}),
         snap_ports: [
-          { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, Hm, 0], dir: [-1, 0, 0] },
-          { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, Hm, 0], dir: [1, 0, 0] }
+          { id: 'in_1', type: 'inlet', pos_m: [-Lm * 0.5, h1M, 0], dir: [-1, 0, 0] },
+          { id: 'out_1', type: 'outlet', pos_m: [Lm * 0.5, h2M, 0], dir: [1, 0, 0] }
         ],
         conveyor_path: {
-          waypoints_m: [[-Lm * 0.5, Hm, 0], [Lm * 0.5, Hm, 0]],
+          waypoints_m: [[-Lm * 0.5, h1M, 0], [Lm * 0.5, h2M, 0]],
           speed_m_s: speedM_s,
           pitch_cm: pitchCm,
           pitch_sec: pitchSec

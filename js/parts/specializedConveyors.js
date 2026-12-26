@@ -14,6 +14,7 @@
 import { getMechanicalMaterials } from './materials.js';
 import {
   normalizeAccessories,
+  getConveyorSlopeMetrics,
   buildConveyorAccessories2D,
   buildConveyorAccessoriesStandalone
 } from './conveyorAccessories.js';
@@ -172,6 +173,29 @@ function addProportionalCurvedLegPair(THREE, arcGroup, angleRad, rInLeg, rOutLeg
   return { footStemH, postH, tieY, upperTieY, hasLowerBrace, hasUpperBrace };
 }
 
+function createDeckContext(THREE, g, slope, flatLm, flatHm) {
+  if (!slope?.isSloped) {
+    return { deck: g, deckL: flatLm, deckTopY: flatHm, isSloped: false };
+  }
+  const deck = new THREE.Group();
+  deck.name = 'conveyor_sloped_deck';
+  deck.position.set(0, slope.midHM, 0);
+  deck.rotation.z = slope.slopeAngleRad;
+  g.add(deck);
+  return { deck, deckL: slope.slopeLenM, deckTopY: 0, isSloped: true };
+}
+
+function clampSlopedUnderY(slope, localX, localY, clearanceBelowCenter, maxLocalY) {
+  if (!slope?.isSloped) return Math.max(0.065, localY);
+  const sinA = Math.sin(slope.slopeAngleRad);
+  const cosA = Math.max(0.85, Math.cos(slope.slopeAngleRad));
+  const deckWorldY = slope.midHM + localX * sinA;
+  const minCenterWorldY = 0.055 + clearanceBelowCenter;
+  const curWorldY = deckWorldY + localY * cosA;
+  if (curWorldY >= minCenterWorldY) return localY;
+  return Math.min(maxLocalY, (minCenterWorldY - deckWorldY) / cosA);
+}
+
 function buildStraightLegBays(THREE, group, Lm, railZ, hTopM, mats, part = null, opts = {}) {
   const spacing = opts.baySpacing ?? 1.45;
   const bayCount = Math.max(2, Math.min(12, Math.round(Lm / spacing) + 1));
@@ -203,11 +227,17 @@ function buildStraightLegBays(THREE, group, Lm, railZ, hTopM, mats, part = null,
     return null;
   }
 
-  const legTopY = Math.max(0.062, opts.legTopY ?? (hTopM - 0.090));
+  const slope = opts.slope;
+  const isSloped = Boolean(slope?.isSloped);
+  const cosA = isSloped ? Math.max(0.85, Math.cos(slope.slopeAngleRad)) : 1;
+  const frameDropPerp = opts.frameDropPerp ?? 0.090;
   let lastInfo = null;
   for (let i = 0; i < bayCount; i++) {
     const t = bayCount === 1 ? 0.5 : i / (bayCount - 1);
     const lx = -span * 0.5 + span * t;
+    const legTopY = isSloped
+      ? Math.max(0.062, slope.heightAtLocalXM(lx) - frameDropPerp / cosA)
+      : Math.max(0.062, opts.legTopY ?? (hTopM - frameDropPerp));
     lastInfo = addProportionalConveyorLegPair(THREE, group, lx, railZ, legTopY, mats, {
       matPost,
       matFoot: opts.matFoot || mats.rubberBlack,
@@ -298,42 +328,47 @@ export const PTH_CHAIN_MODULE = {
   build3D(THREE, part) {
     const mats = getMechanicalMaterials(THREE);
     const g = new THREE.Group();
-    const deckPos = _deckSig(part);
-    const isSlimAux = deckPos === 'upper' || deckPos === 'lower';
+    const slope = getConveyorSlopeMetrics(part);
+    const deckPos = slope.deckPos;
+    const isSlimAux = slope.isSlimAux;
     const Lm = Math.max(0.5, (part.l || 1500) * MM);
     const Wm = Math.max(0.32, (part.w || 560) * MM);
     const Hm = isSlimAux
       ? Math.max(0.10, (part.h || 110) * MM)
-      : Math.max(0.22, (part.h || 800) * MM);
+      : (slope.isSloped ? slope.h1M : Math.max(0.22, (part.h || 800) * MM));
     const railZ = Wm * 0.5 - 0.032;
 
     buildStraightLegBays(THREE, g, Lm, railZ, Hm, mats, part, {
       legTopY: Hm - 0.090,
+      frameDropPerp: 0.090,
+      slope,
       matPost: mats.aluminum,
       matCross: mats.galvanizedSteel,
       postW: 0.040
     });
 
+    const { deck, deckL, deckTopY, isSloped } = createDeckContext(THREE, g, slope, Lm, Hm);
+
     // 2 thanh ray nhôm hở giữa (để chân linh kiện cắm xuyên lỗ PTH không vướng) + rãnh T-slot
     for (const s of [-1, 1]) {
-      addBox(THREE, g, Lm, 0.072, 0.056, 0, Hm - 0.054, s * railZ, mats.aluminum);
-      addBox(THREE, g, Lm - 0.02, 0.012, 0.006, 0, Hm - 0.054, s * (railZ + 0.029), mats.tSlot);
+      addBox(THREE, deck, deckL, 0.072, 0.056, 0, deckTopY - 0.054, s * railZ, mats.aluminum);
+      addBox(THREE, deck, deckL - 0.02, 0.012, 0.006, 0, deckTopY - 0.054, s * (railZ + 0.029), mats.tSlot);
       // Dải máng dẫn dây xích thép đen
-      addBox(THREE, g, Lm - 0.03, 0.016, 0.026, 0, Hm - 0.010, s * (railZ - 0.020), mats.bearingCast);
+      addBox(THREE, deck, deckL - 0.03, 0.016, 0.026, 0, deckTopY - 0.010, s * (railZ - 0.020), mats.bearingCast);
     }
 
     // Mắt xích thép rải đều 1:1 dọc cả 2 dải xích (không bị kéo méo khi tăng chiều dài!)
     const linkGeo = new THREE.BoxGeometry(0.032, 0.012, 0.028);
     const step = 0.095;
-    const nLinks = Math.max(4, Math.floor((Lm - 0.14) / step));
+    const nLinks = Math.max(4, Math.floor((deckL - 0.14) / step));
     const startX = -((nLinks - 1) * step) * 0.5;
     for (let i = 0; i < nLinks; i++) {
       const lx = startX + i * step;
       for (const s of [-1, 1]) {
         const m = new THREE.Mesh(linkGeo, mats.chainSteel);
-        m.position.set(lx, Hm - 0.006, s * (railZ - 0.020));
+        m.position.set(lx, deckTopY - 0.006, s * (railZ - 0.020));
         m.castShadow = true;
-        g.add(m);
+        deck.add(m);
       }
     }
 
@@ -341,33 +376,45 @@ export const PTH_CHAIN_MODULE = {
     const rg = new THREE.Group();
     rg.name = 'roller_group';
     rg.userData.localAxlePivot = false;
-    for (const ex of [-Lm * 0.5 + 0.04, Lm * 0.5 - 0.04]) {
-      addCyl(THREE, rg, 0.013, Wm - 0.04, ex, Hm - 0.038, 0, mats.stainless, 'z', 12);
+    for (const ex of [-deckL * 0.5 + 0.04, deckL * 0.5 - 0.04]) {
+      addCyl(THREE, rg, 0.013, Wm - 0.04, ex, deckTopY - 0.038, 0, mats.stainless, 'z', 12);
       for (const s of [-1, 1]) {
-        addCyl(THREE, rg, 0.036, 0.022, ex, Hm - 0.038, s * (railZ - 0.020), mats.galvanizedSteel, 'z', 14);
+        addCyl(THREE, rg, 0.036, 0.022, ex, deckTopY - 0.038, s * (railZ - 0.020), mats.galvanizedSteel, 'z', 14);
       }
     }
-    g.add(rg);
+    deck.add(rg);
 
-    // Thanh vít me chỉnh độ rộng + tay quay mặt trước + động cơ dưới gầm (giới hạn an toàn >= 0.065m trên sàn)
-    const crankX = -Math.min(Lm * 0.36, 0.65);
-    const crankY = isSlimAux ? Math.max(0.042, Hm - 0.072) : Math.max(0.065, Hm - 0.12);
-    addCyl(THREE, g, 0.011, Wm - 0.02, crankX, crankY, 0, mats.stainless, 'z', 10);
-    addCyl(THREE, g, 0.042, 0.018, crankX, crankY, Wm * 0.5 + 0.015, mats.plasticBlack, 'z', 14);
+    // Thanh vít me chỉnh độ rộng + tay quay mặt trước + động cơ dưới gầm (giới hạn an toàn >= 0.055m trên sàn)
+    const highSign = isSloped ? (slope.h2M >= slope.h1M ? 1 : -1) : 1;
+    const crankX = -highSign * Math.min(deckL * 0.34, 0.60);
+    const crankY = isSlimAux
+      ? Math.max(0.042, deckTopY - 0.072)
+      : isSloped
+        ? clampSlopedUnderY(slope, crankX, deckTopY - 0.12, 0.044, deckTopY - 0.068)
+        : Math.max(0.065, deckTopY - 0.12);
+    addCyl(THREE, deck, 0.011, Wm - 0.02, crankX, crankY, 0, mats.stainless, 'z', 10);
+    addCyl(THREE, deck, 0.042, 0.018, crankX, crankY, Wm * 0.5 + 0.015, mats.plasticBlack, 'z', 14);
 
-    const motX = Math.min(Lm * 0.28, 0.48);
-    const isLowPth = !isSlimAux && Hm < 0.45;
+    const motX = highSign * Math.min(deckL * 0.28, 0.48);
+    const isLowPth = !isSlimAux && (isSloped ? slope.minHM : Hm) < 0.45;
     const motR = (isSlimAux || isLowPth) ? 0.032 : 0.056;
     const motLen = (isSlimAux || isLowPth) ? 0.14 : 0.21;
-    const motPlateY = isSlimAux ? 0.042 : Math.max(0.100, Hm - 0.120);
-    const motY = isSlimAux
-      ? 0.032
-      : Math.max(0.065, Math.min(motPlateY - motR - 0.008, Hm - 0.180));
-    addBox(THREE, g, 0.11, 0.018, railZ * 2 + 0.02, motX, motPlateY, 0, mats.bearingCast);
-    addCyl(THREE, g, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 16);
+    let motPlateY;
+    let motY;
+    if (isSloped) {
+      motPlateY = clampSlopedUnderY(slope, motX, deckTopY - 0.116, motR + 0.026, deckTopY - 0.090);
+      motY = clampSlopedUnderY(slope, motX, Math.min(motPlateY - motR - 0.008, deckTopY - 0.175), motR + 0.008, motPlateY - motR - 0.006);
+    } else {
+      motPlateY = isSlimAux ? 0.042 : Math.max(0.100, Hm - 0.120);
+      motY = isSlimAux
+        ? 0.032
+        : Math.max(0.065, Math.min(motPlateY - motR - 0.008, Hm - 0.180));
+    }
+    addBox(THREE, deck, 0.11, 0.018, railZ * 2 + 0.02, motX, motPlateY, 0, mats.bearingCast);
+    addCyl(THREE, deck, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 16);
     const pthPart = part?.moduleId ? part : { ...part, moduleId: 'pth_chain_conveyor' };
     g.add(buildConveyorAccessoriesStandalone(THREE, pthPart));
-    const cacheSig = `pth_chain|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${deckPos}|${buildConveyorStaticAccSig(pthPart, isAccReturnPart(pthPart))}`;
+    const cacheSig = `pth_chain|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${slope.hStartMm}|${slope.hEndMm}|${deckPos}|${buildConveyorStaticAccSig(pthPart, isAccReturnPart(pthPart))}`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   },
@@ -386,35 +433,40 @@ export const WHEEL_MANUAL_MODULE = {
   build3D(THREE, part) {
     const mats = getMechanicalMaterials(THREE);
     const g = new THREE.Group();
-    const deckPos = _deckSig(part);
-    const isSlimAux = deckPos === 'upper' || deckPos === 'lower';
+    const slope = getConveyorSlopeMetrics(part);
+    const deckPos = slope.deckPos;
+    const isSlimAux = slope.isSlimAux;
     const Lm = Math.max(0.5, (part.l || 1500) * MM);
     const Wm = Math.max(0.32, (part.w || 560) * MM);
     const Hm = isSlimAux
       ? Math.max(0.10, (part.h || 110) * MM)
-      : Math.max(0.22, (part.h || 800) * MM);
+      : (slope.isSloped ? slope.h1M : Math.max(0.22, (part.h || 800) * MM));
     const railZ = Wm * 0.5 - 0.028;
 
     buildStraightLegBays(THREE, g, Lm, railZ, Hm, mats, part, {
       legTopY: Hm - 0.090,
+      frameDropPerp: 0.090,
+      slope,
       matPost: mats.aluminum,
       matCross: mats.castAluminum,
       postW: 0.038
     });
 
+    const { deck, deckL, deckTopY } = createDeckContext(THREE, g, slope, Lm, Hm);
+
     // 2 thanh ray U nhôm định hình song song + rãnh T-slot (hở giữa, không có motor)
     for (const s of [-1, 1]) {
-      addBox(THREE, g, Lm, 0.064, 0.046, 0, Hm - 0.058, s * railZ, mats.aluminum);
-      addBox(THREE, g, Lm - 0.02, 0.011, 0.005, 0, Hm - 0.058, s * (railZ + 0.024), mats.tSlot);
+      addBox(THREE, deck, deckL, 0.064, 0.046, 0, deckTopY - 0.058, s * railZ, mats.aluminum);
+      addBox(THREE, deck, deckL - 0.02, 0.011, 0.005, 0, deckTopY - 0.058, s * (railZ + 0.024), mats.tSlot);
     }
 
-    // Dãy bánh xe nhựa đen nhỏ (r=22mm, đỉnh ngang đúng Hm) + trục thép sáng
+    // Dãy bánh xe nhựa đen nhỏ (r=22mm, đỉnh ngang đúng mặt băng) + trục thép sáng
     const whGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.018, 14);
     whGeo.rotateX(Math.PI / 2);
     const hubGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.026, 8);
     hubGeo.rotateX(Math.PI / 2);
     const pitch = 0.095;
-    const nWh = Math.max(4, Math.floor((Lm - 0.08) / pitch));
+    const nWh = Math.max(4, Math.floor((deckL - 0.08) / pitch));
     const x0 = -((nWh - 1) * pitch) * 0.5;
     const whZ = railZ - 0.018;
 
@@ -422,16 +474,16 @@ export const WHEEL_MANUAL_MODULE = {
       const wx = x0 + i * pitch;
       for (const s of [-1, 1]) {
         const w = new THREE.Mesh(whGeo, mats.plasticBlack);
-        w.position.set(wx, Hm - 0.022, s * whZ);
+        w.position.set(wx, deckTopY - 0.022, s * whZ);
         w.castShadow = true;
-        g.add(w);
+        deck.add(w);
         const h = new THREE.Mesh(hubGeo, mats.stainless);
-        h.position.set(wx, Hm - 0.022, s * whZ);
-        g.add(h);
+        h.position.set(wx, deckTopY - 0.022, s * whZ);
+        deck.add(h);
       }
     }
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    const cacheSig = `wheel_manual|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${deckPos}|${buildConveyorStaticAccSig(part, isAccReturnPart(part))}`;
+    const cacheSig = `wheel_manual|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${slope.hStartMm}|${slope.hEndMm}|${deckPos}|${buildConveyorStaticAccSig(part, isAccReturnPart(part))}`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   },
@@ -481,51 +533,65 @@ export const JIG_RETURN_HORIZ_MODULE = {
   build3D(THREE, part) {
     const mats = getMechanicalMaterials(THREE);
     const g = new THREE.Group();
-    const deckPos = _deckSig(part);
-    const isSlimAux = deckPos === 'upper' || deckPos === 'lower';
+    const slope = getConveyorSlopeMetrics(part);
+    const deckPos = slope.deckPos;
+    const isSlimAux = slope.isSlimAux;
     const Lm = Math.max(0.5, (part.l || 1500) * MM);
     const Wm = Math.max(0.28, (part.w || 420) * MM);
     const Hm = isSlimAux
       ? Math.max(0.10, (part.h || 110) * MM)
-      : Math.max(0.22, (part.h || 800) * MM);
+      : (slope.isSloped ? slope.h1M : Math.max(0.22, (part.h || 800) * MM));
     const railZ = Wm * 0.5 - 0.024;
 
     buildStraightLegBays(THREE, g, Lm, railZ, Hm, mats, part, {
       legTopY: Hm - 0.090,
+      frameDropPerp: 0.090,
+      slope,
       matPost: mats.aluminum,
       matCross: mats.castAluminum,
       postW: 0.038
     });
 
+    const { deck, deckL, deckTopY, isSloped } = createDeckContext(THREE, g, slope, Lm, Hm);
+
     for (const s of [-1, 1]) {
-      addBox(THREE, g, Lm, 0.072, 0.044, 0, Hm - 0.054, s * railZ, mats.aluminum);
+      addBox(THREE, deck, deckL, 0.072, 0.044, 0, deckTopY - 0.054, s * railZ, mats.aluminum);
       // Dải viền cam nhận diện luồng hồi Jig dọc SMT
-      addBox(THREE, g, Lm - 0.04, 0.022, 0.008, 0, Hm - 0.054, s * (railZ + 0.024), mats.amberTrim);
-      // Dải dây đai ESD xanh lục mảnh 2 bên mặt trên đúng cao độ Hm
-      addBox(THREE, g, Lm - 0.03, 0.014, 0.032, 0, Hm - 0.007, s * (railZ - 0.028), mats.pvcBeltGreen);
+      addBox(THREE, deck, deckL - 0.04, 0.022, 0.008, 0, deckTopY - 0.054, s * (railZ + 0.024), mats.amberTrim);
+      // Dải dây đai ESD xanh lục mảnh 2 bên mặt trên đúng cao độ mặt băng
+      addBox(THREE, deck, deckL - 0.03, 0.014, 0.032, 0, deckTopY - 0.007, s * (railZ - 0.028), mats.pvcBeltGreen);
     }
 
     const rg = new THREE.Group();
     rg.name = 'roller_group';
     rg.userData.localAxlePivot = false;
-    for (const ex of [-Lm * 0.5 + 0.036, Lm * 0.5 - 0.036]) {
-      addCyl(THREE, rg, 0.028, Wm - 0.06, ex, Hm - 0.032, 0, mats.galvanizedSteel, 'z', 14);
+    for (const ex of [-deckL * 0.5 + 0.036, deckL * 0.5 - 0.036]) {
+      addCyl(THREE, rg, 0.028, Wm - 0.06, ex, deckTopY - 0.032, 0, mats.galvanizedSteel, 'z', 14);
     }
-    g.add(rg);
+    deck.add(rg);
 
-    const motX = -Math.min(Lm * 0.26, 0.42);
-    const isLowJigH = !isSlimAux && Hm < 0.45;
+    const motX = isSloped
+      ? ((slope.h2M >= slope.h1M ? 1 : -1) * Math.min(deckL * 0.26, 0.42))
+      : -Math.min(Lm * 0.26, 0.42);
+    const isLowJigH = !isSlimAux && (isSloped ? slope.minHM : Hm) < 0.45;
     const motR = (isSlimAux || isLowJigH) ? 0.032 : 0.048;
     const motLen = (isSlimAux || isLowJigH) ? 0.14 : 0.18;
-    const motPlateY = isSlimAux ? Math.max(0.042, Hm - 0.068) : Math.max(0.102, Hm - 0.118);
-    const motY = isSlimAux
-      ? Math.max(0.032, Hm - 0.078)
-      : Math.max(0.065, Math.min(motPlateY - motR - 0.008, Hm - 0.172));
-    addBox(THREE, g, 0.12, 0.020, railZ * 2 + 0.02, motX, motPlateY, 0, mats.bearingCast);
-    addCyl(THREE, g, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 14);
-    addFlowChevrons(THREE, g, Lm, Wm, Hm, mats.amberTrim);
+    let motPlateY;
+    let motY;
+    if (isSloped) {
+      motPlateY = clampSlopedUnderY(slope, motX, deckTopY - 0.114, motR + 0.024, deckTopY - 0.090);
+      motY = clampSlopedUnderY(slope, motX, Math.min(motPlateY - motR - 0.008, deckTopY - 0.168), motR + 0.008, motPlateY - motR - 0.006);
+    } else {
+      motPlateY = isSlimAux ? Math.max(0.042, Hm - 0.068) : Math.max(0.102, Hm - 0.118);
+      motY = isSlimAux
+        ? Math.max(0.032, Hm - 0.078)
+        : Math.max(0.065, Math.min(motPlateY - motR - 0.008, Hm - 0.172));
+    }
+    addBox(THREE, deck, 0.12, 0.020, railZ * 2 + 0.02, motX, motPlateY, 0, mats.bearingCast);
+    addCyl(THREE, deck, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 14);
+    addFlowChevrons(THREE, deck, deckL, Wm, deckTopY, mats.amberTrim);
     g.add(buildConveyorAccessoriesStandalone(THREE, part));
-    const cacheSig = `jig_ret_h|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${deckPos}|${buildConveyorStaticAccSig(part, isAccReturnPart(part))}|v2dir`;
+    const cacheSig = `jig_ret_h|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${slope.hStartMm}|${slope.hEndMm}|${deckPos}|${buildConveyorStaticAccSig(part, isAccReturnPart(part))}|v2dir`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   },
@@ -934,18 +1000,21 @@ export const ROLLER_2M_MODULE = {
     const mats = getMechanicalMaterials(THREE);
     const specMats = getSpecializedMats(THREE);
     const g = new THREE.Group();
-    const deckPos = _deckSig(part);
-    const isSlimAux = deckPos === 'upper' || deckPos === 'lower';
+    const slope = getConveyorSlopeMetrics(part);
+    const deckPos = slope.deckPos;
+    const isSlimAux = slope.isSlimAux;
     const Lm = Math.max(0.5, (part.l || 2000) * MM);
     const Wm = Math.max(0.32, (part.w || 794) * MM);
     const Hm = isSlimAux
       ? Math.max(0.10, (part.h || 110) * MM)
-      : Math.max(0.22, (part.h || 800) * MM);
+      : (slope.isSloped ? slope.h1M : Math.max(0.22, (part.h || 800) * MM));
+
+    const { deck, deckL, deckTopY, isSloped } = createDeckContext(THREE, g, slope, Lm, Hm);
 
     const frameH = 0.095;
     const railThk = 0.044;
-    const drumY = Hm - 0.048;
-    const legTopY = Math.max(0.062, drumY - 0.048);
+    const drumY = deckTopY - 0.048;
+    const flatLegTopY = Math.max(0.062, Hm - 0.096);
     const railZ = Wm * 0.5 - railThk * 0.5;
     const rollerR = 0.024;
     const rollerW = Math.max(0.18, Wm - railThk * 2 - 0.010);
@@ -954,38 +1023,38 @@ export const ROLLER_2M_MODULE = {
     for (const s of [-1, 1]) {
       const rz = s * railZ;
       // Thân máng thép chữ C màu xanh teal công nghiệp
-      addBox(THREE, g, Lm - 0.024, frameH, railThk - 0.010, 0, drumY, rz, specMats.rollerTeal);
+      addBox(THREE, deck, deckL - 0.024, frameH, railThk - 0.010, 0, drumY, rz, specMats.rollerTeal);
       // Cánh bẻ trên & dưới của thép hình C
-      addBox(THREE, g, Lm - 0.020, 0.010, railThk, 0, drumY + frameH * 0.5 - 0.005, rz, specMats.rollerTeal);
-      addBox(THREE, g, Lm - 0.020, 0.010, railThk, 0, drumY - frameH * 0.5 + 0.005, rz, specMats.rollerTeal);
+      addBox(THREE, deck, deckL - 0.020, 0.010, railThk, 0, drumY + frameH * 0.5 - 0.005, rz, specMats.rollerTeal);
+      addBox(THREE, deck, deckL - 0.020, 0.010, railThk, 0, drumY - frameH * 0.5 + 0.005, rz, specMats.rollerTeal);
       // Gân nhôm định hình chạy dọc mép ngoài khung
-      addBox(THREE, g, Lm - 0.036, 0.022, 0.006, 0, drumY, rz + s * (railThk * 0.5 + 0.002), mats.aluminum);
-      addBox(THREE, g, Lm - 0.036, 0.006, 0.004, 0, drumY, rz + s * (railThk * 0.5 + 0.005), mats.tSlot);
+      addBox(THREE, deck, deckL - 0.036, 0.022, 0.006, 0, drumY, rz + s * (railThk * 0.5 + 0.002), mats.aluminum);
+      addBox(THREE, deck, deckL - 0.036, 0.006, 0.004, 0, drumY, rz + s * (railThk * 0.5 + 0.005), mats.tSlot);
     }
 
     // Nắp bịt đầu khung nhôm đúc hai đầu (-X / +X) + thanh giằng bụng khung
-    for (const ex of [-Lm * 0.5 + 0.008, Lm * 0.5 - 0.008]) {
-      addBox(THREE, g, 0.016, frameH, Wm, ex, drumY, 0, mats.castAluminum);
+    for (const ex of [-deckL * 0.5 + 0.008, deckL * 0.5 - 0.008]) {
+      addBox(THREE, deck, 0.016, frameH, Wm, ex, drumY, 0, mats.castAluminum);
     }
-    const crossCount = Math.max(2, Math.floor(Lm / 0.90) + 1);
-    const crossSpan = Math.max(0.24, Lm - 0.24);
+    const crossCount = Math.max(2, Math.floor(deckL / 0.90) + 1);
+    const crossSpan = Math.max(0.24, deckL - 0.24);
     for (let i = 0; i < crossCount; i++) {
       const cx = crossCount === 1 ? 0 : -crossSpan * 0.5 + (crossSpan * i) / (crossCount - 1);
-      addBox(THREE, g, 0.034, 0.028, Wm - railThk * 2, cx, drumY - 0.028, 0, mats.galvanizedSteel);
+      addBox(THREE, deck, 0.034, 0.028, Wm - railThk * 2, cx, drumY - 0.028, 0, mats.galvanizedSteel);
     }
 
-    // 2. Dãy con lăn thép mạ kẽm (r = 0.024m, bước chia động ~0.11m theo Lm, đỉnh chạm đúng Hm)
+    // 2. Dãy con lăn thép mạ kẽm (r = 0.024m, bước chia động ~0.11m theo deckL, đỉnh chạm đúng mặt băng)
     const rg = new THREE.Group();
     rg.name = 'roller_group';
     rg.userData.localAxlePivot = false;
     const pitch = 0.11;
-    const nRollers = Math.max(4, Math.floor((Lm - 0.10) / pitch) + 1);
-    const spanR = nRollers > 1 ? Math.min(Lm - 0.10, (nRollers - 1) * pitch) : 0;
+    const nRollers = Math.max(4, Math.floor((deckL - 0.10) / pitch) + 1);
+    const spanR = nRollers > 1 ? Math.min(deckL - 0.10, (nRollers - 1) * pitch) : 0;
     const rolGeo = new THREE.CylinderGeometry(rollerR, rollerR, rollerW, 16);
     rolGeo.rotateX(Math.PI / 2);
     const axleGeo = new THREE.CylinderGeometry(0.008, 0.008, Wm - railThk * 0.6, 8);
     axleGeo.rotateX(Math.PI / 2);
-    const rollerY = Hm - rollerR;
+    const rollerY = deckTopY - rollerR;
 
     for (let i = 0; i < nRollers; i++) {
       const rx = nRollers === 1 ? 0 : -spanR * 0.5 + (spanR * i) / (nRollers - 1);
@@ -998,31 +1067,41 @@ export const ROLLER_2M_MODULE = {
       axMesh.position.set(rx, rollerY, 0);
       rg.add(axMesh);
     }
-    g.add(rg);
+    deck.add(rg);
 
-    // 3. Động cơ truyền động treo dưới khung (giới hạn an toàn >= 0.065m trên sàn)
-    const motX = Math.min(Lm * 0.28, 0.52);
-    const isLowRoller = !isSlimAux && Hm < 0.45;
+    // 3. Động cơ truyền động treo dưới khung (giới hạn an toàn >= 0.055m trên sàn)
+    const highSign = isSloped ? (slope.h2M >= slope.h1M ? 1 : -1) : 1;
+    const motX = highSign * Math.min(deckL * 0.28, 0.52);
+    const isLowRoller = !isSlimAux && (isSloped ? slope.minHM : Hm) < 0.45;
     const motR = (isSlimAux || isLowRoller) ? 0.032 : 0.052;
     const motLen = (isSlimAux || isLowRoller) ? 0.15 : 0.22;
-    const motPlateY = isSlimAux ? Math.max(0.042, legTopY - 0.008) : Math.max(0.102, legTopY - 0.012);
-    const motY = isSlimAux
-      ? Math.max(0.032, legTopY - 0.035)
-      : Math.max(0.065, Math.min(motPlateY - motR - 0.008, legTopY - 0.072));
-    addBox(THREE, g, 0.13, 0.018, railZ * 2 - 0.02, motX, motPlateY, 0, mats.bearingCast);
-    addCyl(THREE, g, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 16);
-    addBox(THREE, g, 0.092, motR * 1.75, 0.092, motX + 0.05, motY, -0.045, mats.gearbox);
+    let motPlateY;
+    let motY;
+    if (isSloped) {
+      motPlateY = clampSlopedUnderY(slope, motX, deckTopY - 0.108, motR + 0.025, deckTopY - 0.092);
+      motY = clampSlopedUnderY(slope, motX, Math.min(motPlateY - motR - 0.008, deckTopY - 0.168), motR + 0.008, motPlateY - motR - 0.006);
+    } else {
+      motPlateY = isSlimAux ? Math.max(0.042, flatLegTopY - 0.008) : Math.max(0.102, flatLegTopY - 0.012);
+      motY = isSlimAux
+        ? Math.max(0.032, flatLegTopY - 0.035)
+        : Math.max(0.065, Math.min(motPlateY - motR - 0.008, flatLegTopY - 0.072));
+    }
+    addBox(THREE, deck, 0.13, 0.018, railZ * 2 - 0.02, motX, motPlateY, 0, mats.bearingCast);
+    addCyl(THREE, deck, motR, motLen, motX, motY, 0, mats.motorBody, 'z', 16);
+    addBox(THREE, deck, 0.092, motR * 1.75, 0.092, motX + 0.05, motY, -0.045, mats.gearbox);
     // Hộp che xích truyền động nối motor lên trục con lăn
     if (!isSlimAux) {
       const guardH = Math.max(0.06, drumY - motY + 0.02);
-      addBox(THREE, g, 0.064, guardH, 0.028, motX + 0.05, (drumY + motY) * 0.5, -(railZ - 0.028), mats.darkCharcoal);
+      addBox(THREE, deck, 0.064, guardH, 0.028, motX + 0.05, (drumY + motY) * 0.5, -(railZ - 0.028), mats.darkCharcoal);
     }
 
-    // 4. Hệ chân ống lồng tăng chỉnh mỗi ~1.5m
+    // 4. Hệ chân ống lồng tăng chỉnh mỗi ~1.5m (tuyệt đối đứng thẳng trong g!)
     buildStraightLegBays(THREE, g, Lm, railZ, Hm, mats, part, {
       baySpacing: 1.50,
       endInset: Math.min(0.40, Lm * 0.32),
-      legTopY,
+      legTopY: flatLegTopY,
+      frameDropPerp: 0.096,
+      slope,
       matPost: mats.aluminum,
       matCross: mats.galvanizedSteel,
       postW: 0.040
@@ -1032,7 +1111,7 @@ export const ROLLER_2M_MODULE = {
     const rollerPart = part?.moduleId ? part : { ...part, moduleId: 'roller_2m_conveyor' };
     g.add(buildConveyorAccessoriesStandalone(THREE, rollerPart));
 
-    const cacheSig = `roller_2m|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${Math.round(Hm * 1000)}|${deckPos}|${buildConveyorStaticAccSig(rollerPart, isAccReturnPart(rollerPart))}`;
+    const cacheSig = `roller_2m|${Math.round(Lm * 1000)}|${Math.round(Wm * 1000)}|${slope.hStartMm}|${slope.hEndMm}|${deckPos}|${buildConveyorStaticAccSig(rollerPart, isAccReturnPart(rollerPart))}`;
     mergeConveyorStaticMeshes(THREE, g, cacheSig);
     return g;
   },

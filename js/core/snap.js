@@ -3,7 +3,12 @@
 // ==========================================================================
 
 import { getEffectiveContract, isTrueWorkbenchPart, isChairPart } from './assetContract.js';
-import { normalizeAccessories, computeConveyorDims, isStraightConveyorPart } from '../parts/conveyorAccessories.js';
+import {
+  normalizeAccessories,
+  computeConveyorDims,
+  isStraightConveyorPart,
+  getConveyorSlopeMetrics
+} from '../parts/conveyorAccessories.js';
 
 export function degToRad(d) {
   return (d * Math.PI) / 180;
@@ -263,6 +268,7 @@ export function getStairGeometryMetrics(part) {
 
 export function getConveyorSideOverhangMm(part, side = 'any') {
   if (!part) return 0;
+  if (getConveyorSlopeMetrics(part).isSloped) return 0;
   const acc = normalizeAccessories(part?.accessories, false);
   const calcSide = (s) => {
     const troughOn = Boolean(
@@ -302,8 +308,11 @@ export function getPartWorldPorts(part) {
     const lx = Number(sp.pos_m?.[0] || 0);
     const ly = Number(sp.pos_m?.[1] || 0);
     const lz = Number(sp.pos_m?.[2] || 0);
-    const dx = Number(sp.dir?.[0] ?? 1);
-    const dz = Number(sp.dir?.[2] ?? 0);
+    const rawDx = Number(sp.dir?.[0] ?? 1);
+    const rawDz = Number(sp.dir?.[2] ?? 0);
+    const dLen2D = Math.hypot(rawDx, rawDz);
+    const dx = dLen2D > 1e-6 ? rawDx / dLen2D : rawDx;
+    const dz = dLen2D > 1e-6 ? rawDz / dLen2D : rawDz;
 
     const wdx = dx * cos - dz * sin;
     const wdy = dx * sin + dz * cos;
@@ -478,12 +487,12 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
         const cosO = Math.cos(radO), sinO = Math.sin(radO);
         const halfLO = (other.l || 1000) * 0.5;
         const halfWO = (other.w || 600) * 0.5;
-        const otherTopZ = (other.z || 0) + (other.h || 800);
+        const sm = getConveyorSlopeMetrics(other);
+        const otherHStart = sm.isSloped ? sm.hStartMm : (other.h || 800);
+        const otherHEnd = sm.isSloped ? sm.hEndMm : otherHStart;
 
         for (const mp of myPorts) {
           if (mp.kind !== 'out' && mp.kind !== 'in') continue;
-          const elevDiffMm = Math.abs(otherTopZ - mp.z);
-          if (elevDiffMm > 220) continue;
 
           // Chuyển tọa độ hiện tại của mp sang hệ trục cục bộ của băng other
           const dx = mp.x - other.x;
@@ -492,6 +501,10 @@ export function findMagneticPortSnap(candidatePart, allParts, excludeIds = new S
           const localSide = -dx * sinO + dy * cosO;
 
           if (Math.abs(localAlong) > (candIsHorizJig ? halfLO + 120 : halfLO - 60)) continue;
+          const uAlong = halfLO > 0 ? Math.max(0, Math.min(1, (localAlong + halfLO) / (halfLO * 2))) : 0.5;
+          const otherTopZ = (other.z || 0) + otherHStart + (otherHEnd - otherHStart) * uAlong;
+          const elevDiffMm = Math.abs(otherTopZ - mp.z);
+          if (elevDiffMm > 220) continue;
           const sideSign = localSide >= 0 ? 1 : -1;
           const sideKey = sideSign > 0 ? 'right' : 'left';
           const effectiveHalfWO = halfWO + getConveyorSideOverhangMm(other, sideKey);
@@ -576,6 +589,7 @@ export function getPartSupportSurfaces(part, candidatePart = null) {
 
   // 1. Băng tải thẳng: Thái bản / Rãnh 10cm dọc 2 bên + Tầng trên cho Băng tải nằm trên băng tải chính!
   if (isConfigurableConv) {
+    if (getConveyorSlopeMetrics(part).isSloped) return surfaces;
     const isRet = isReturnOrCrossConveyorPart(part);
     const acc = normalizeAccessories(part.accessories, isRet);
     const d = computeConveyorDims(part);

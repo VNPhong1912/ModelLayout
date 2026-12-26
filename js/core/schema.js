@@ -74,6 +74,15 @@ export function createPartFromTemplate(tpl, overrides = {}) {
   const seqNum = overrides.seqNum || Math.floor(10 + Math.random() * 89);
   const cleanMoiRef = sanitizeMoiRef(overrides.moiRef ?? tpl?.moiRef);
   const cleanChutePath = sanitizeChutePath(overrides.chutePath ?? tpl?.chutePath);
+  const rawHEnd = overrides.hEnd !== undefined ? overrides.hEnd : tpl?.hEnd;
+  const hEndNum =
+    rawHEnd !== undefined && rawHEnd !== null && rawHEnd !== '' && typeof rawHEnd !== 'boolean'
+      ? Number(rawHEnd)
+      : NaN;
+  const cleanHEnd =
+    Number.isFinite(hEndNum) && hEndNum >= 200
+      ? Math.max(200, Math.min(1800, Math.round(hEndNum)))
+      : null;
   return {
     id,
     tplId: tpl.tplId || 'custom',
@@ -91,6 +100,7 @@ export function createPartFromTemplate(tpl, overrides = {}) {
     l: overrides.l ?? tpl.l ?? 2000,
     w: overrides.w ?? tpl.w ?? 1200,
     h: overrides.h ?? tpl.h ?? 1500,
+    ...(cleanHEnd !== null ? { hEnd: cleanHEnd } : {}),
     rotDeg: overrides.rotDeg ?? 0,
     hasInOutPorts: overrides.hasInOutPorts ?? tpl.hasInOutPorts ?? false,
     moduleId: overrides.moduleId ?? tpl.moduleId ?? null,
@@ -408,6 +418,18 @@ export function ensureMultiFloorSchema(project) {
       const cleanMoi = sanitizeMoiRef(p.moiRef);
       if (cleanMoi) p.moiRef = cleanMoi;
       else delete p.moiRef;
+    }
+    if (p.hEnd !== undefined) {
+      if (
+        p.hEnd === null ||
+        p.hEnd === '' ||
+        typeof p.hEnd === 'boolean' ||
+        !Number.isFinite(Number(p.hEnd))
+      ) {
+        delete p.hEnd;
+      } else {
+        p.hEnd = Math.max(200, Math.min(1800, Math.round(Number(p.hEnd))));
+      }
     }
     if (
       p.shape === 'trash_chute' ||

@@ -47,7 +47,7 @@ import { buildUnderlayObject3D, disposeUnderlayObject3D } from './blueprintUnder
 import { getStudioPbrTextures } from './pbrStudioTextures.js';
 import { getParametricModuleForPart } from '../parts/registry.js';
 import { BELT_CONVEYOR_1M_MODULE, mergeConveyorStaticMeshes } from '../parts/beltConveyor1m.js';
-import { isStraightConveyorPart, buildConveyorAccessoriesStandalone } from '../parts/conveyorAccessories.js';
+import { isStraightConveyorPart, buildConveyorAccessoriesStandalone, getConveyorSlopeMetrics } from '../parts/conveyorAccessories.js';
 import { FLOOR_MARKING_BY_ID, FLOOR_MARKING_TYPES, isPalletLikePart } from '../sim/vehicleFlow.js';
 import { formatLineLabel, getLang, t } from '../core/i18n.js';
 
@@ -7361,11 +7361,13 @@ export class FactoryScene3D {
         }
       });
       g.add(built);
+      const slopeM = isStraightConveyorPart(part) ? getConveyorSlopeMetrics(part) : null;
+      const effH = slopeM ? Math.max(0.25, H, slopeM.maxHM) : Math.max(0.25, H);
       if (canPick && !isHollowPickPart) {
-        this._attachPartPickProxy(THREE, g, L, Math.max(0.25, H), W, part);
+        this._attachPartPickProxy(THREE, g, L, effH, W, part);
       }
       this._attachContactShadow(THREE, g, L, W, part);
-      this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, H, built, state);
+      this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, effH, built, state);
       if (part.id !== '__ghost__') this.partGroups.set(part.id, { group: g, movableNodes, part });
       if (isSel && part.id !== '__ghost__') {
         const bb = new THREE.Box3().setFromObject(built);
@@ -7918,8 +7920,9 @@ export class FactoryScene3D {
     const rimMat = new THREE.MeshBasicMaterial({ color: 0x0f766e });
     const knobMat = new THREE.MeshBasicMaterial({ color: 0x2dd4bf });
     const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.001, depthWrite: false });
-    const hy = H + 0.055;
+    const slopeM = getConveyorSlopeMetrics(part);
     for (const endSign of [-1, 1]) {
+      const hy = (slopeM.isSloped ? (endSign < 0 ? slopeM.h1M : slopeM.h2M) : H) + 0.055;
       const hx = endSign * (L * 0.5 + 0.06);
       const rim = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.044, 0.24), rimMat);
       rim.position.set(hx, hy, 0);

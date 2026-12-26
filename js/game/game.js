@@ -167,7 +167,9 @@ import {
   normalizeAccessories,
   estimateOperators,
   isStraightConveyorPart,
-  supportsFullStraightAccessories
+  supportsFullStraightAccessories,
+  supportsSlopedConveyorPart,
+  getConveyorSlopeMetrics
 } from '../parts/conveyorAccessories.js';
 
 // Quạt ion nhỏ đã chuyển thành phụ kiện kéo trượt trực tiếp trên băng tải -> bỏ khỏi menu danh mục!
@@ -4067,12 +4069,37 @@ function updateSelToolbar() {
       inpW.value = (p.w / 1000).toFixed(2).replace(/\.?0+$/, '');
     }
     const inpH = document.getElementById('inpQuickHeightM');
+    const lblH = document.getElementById('lblQuickHeight');
     const isSlimAuxDeck = p.deckPos === 'upper' || p.deckPos === 'lower' || Boolean(p.upperDeck);
+    const slopeM = getConveyorSlopeMetrics(p);
+    const canSlope = supportsSlopedConveyorPart(p);
+    if (lblH) {
+      lblH.textContent = slopeM.isSloped ? t('conv_h_in') : t('conv_height_short');
+    }
     if (inpH) {
       inpH.disabled = isSlimAuxDeck;
       if (document.activeElement !== inpH) {
         inpH.value = ((Number(p.h) || 800) / 1000).toFixed(2).replace(/\.?0+$/, '');
       }
+    }
+    const btnSlope = document.getElementById('btnToggleConvSlope');
+    const wrapHEnd = document.getElementById('wrapQuickHeightEnd');
+    const inpHEnd = document.getElementById('inpQuickHeightEndM');
+    const lblDeg = document.getElementById('lblQuickSlopeDeg');
+    if (btnSlope) {
+      btnSlope.classList.toggle('hidden', !canSlope);
+      btnSlope.classList.toggle('active', slopeM.isSloped);
+    }
+    if (wrapHEnd) {
+      wrapHEnd.classList.toggle('hidden', !slopeM.isSloped);
+    }
+    if (inpHEnd && slopeM.isSloped && document.activeElement !== inpHEnd) {
+      inpHEnd.value = (slopeM.hEndMm / 1000).toFixed(2).replace(/\.?0+$/, '');
+    }
+    if (lblDeg) {
+      lblDeg.textContent = slopeM.isSloped
+        ? `${slopeM.slopeDeg >= 0 ? '+' : ''}${Math.round(slopeM.slopeDeg)}°`
+        : '';
     }
     const btnMatch = document.getElementById('btnMatchUpperChain');
     if (btnMatch) {
@@ -4987,18 +5014,24 @@ function stretchPartLengthMm(part, newLenMm) {
   const rad = degToRad(part.rotDeg || 0);
   const tailAnchoredX = Math.round(part.x + Math.cos(rad) * deltaHalf);
   const tailAnchoredY = Math.round(part.y + Math.sin(rad) * deltaHalf);
+  const slopePatch = part.hEnd != null
+    ? (() => {
+        const ns = getConveyorSlopeMetrics({ ...part, l: clampedL });
+        return { hEnd: ns.isSloped ? ns.hEndMm : null };
+      })()
+    : {};
 
-  const candTail = { ...part, l: clampedL, x: tailAnchoredX, y: tailAnchoredY };
+  const candTail = { ...part, l: clampedL, x: tailAnchoredX, y: tailAnchoredY, ...slopePatch };
   if (!findBlocker(candTail, new Set([part.id]))) {
-    store.updatePart(part.id, { l: clampedL, x: tailAnchoredX, y: tailAnchoredY }, true);
+    store.updatePart(part.id, { l: clampedL, x: tailAnchoredX, y: tailAnchoredY, ...slopePatch }, true);
     toast(`Đã kéo dài đoạn giữa thành ${fmtM(clampedL)} m (2 đầu động cơ giữ nguyên tỷ lệ)`);
     return;
   }
 
   // Nếu phía trước vướng máy -> thử giãn đều từ tâm
-  const candCenter = { ...part, l: clampedL };
+  const candCenter = { ...part, l: clampedL, ...slopePatch };
   if (!findBlocker(candCenter, new Set([part.id]))) {
-    store.updatePart(part.id, { l: clampedL }, true);
+    store.updatePart(part.id, { l: clampedL, ...slopePatch }, true);
     toast(`Đã đổi chiều dài thành ${fmtM(clampedL)} m`);
     return;
   }
@@ -5006,14 +5039,14 @@ function stretchPartLengthMm(part, newLenMm) {
 }
 
 /**
- * Điều chỉnh chiều cao chân băng tải linh hoạt (220 mm .. 1800 mm) cho toàn bộ 12 loại CNV_*.
+ * Điều chỉnh chiều cao chân băng tải linh hoạt (200 mm .. 1800 mm) phẳng đều 2 đầu cho toàn bộ 12 loại CNV_*.
  */
 function setConveyorHeightMm(part, nextHMm) {
   if (!part) return;
   if (part.deckPos === 'upper' || part.deckPos === 'lower' || Boolean(part.upperDeck)) return;
-  const clampedH = Math.max(220, Math.min(1800, Math.round(Number(nextHMm) || 800)));
-  if (Math.round(Number(part.h) || 800) === clampedH) return;
-  store.updatePart(part.id, { h: clampedH }, true);
+  const clampedH = Math.max(200, Math.min(1800, Math.round(Number(nextHMm) || 800)));
+  if (Math.round(Number(part.h) || 800) === clampedH && part.hEnd == null) return;
+  store.updatePart(part.id, { h: clampedH, hEnd: null }, true);
   if (workspaceMode === 'sim' || simEngine.simTime > 0) {
     simEngine.rebuildNetwork();
   }
@@ -5026,12 +5059,61 @@ function setConveyorHeightMm(part, nextHMm) {
 }
 
 /**
+ * Điều chỉnh riêng chiều cao đầu vào H1 (-X) và đầu ra H2 (+X) cho băng tải nghiêng (tối đa ~28°).
+ */
+function setConveyorSlopeHeightsMm(part, nextH1Mm, nextH2Mm) {
+  if (!part || !supportsSlopedConveyorPart(part)) return;
+  const h1 = Math.max(200, Math.min(1800, Math.round(Number(nextH1Mm) || 800)));
+  const h2Raw = Math.max(200, Math.min(1800, Math.round(Number(nextH2Mm) || h1)));
+  const metrics = getConveyorSlopeMetrics({ ...part, h: h1, hEnd: h2Raw });
+  const finalH1 = metrics.hStartMm;
+  const finalH2 = metrics.hEndMm;
+  const isSloped = Math.abs(finalH2 - finalH1) >= 5;
+  store.updatePart(part.id, { h: finalH1, hEnd: isSloped ? finalH2 : null }, true);
+  if (workspaceMode === 'sim' || simEngine.simTime > 0) {
+    simEngine.rebuildNetwork();
+  }
+  updateSelToolbar();
+  if (!accPanel.classList.contains('hidden')) {
+    const fresh = store.getPart(part.id);
+    if (fresh) renderAccPanel(fresh);
+  }
+  if (isSloped) {
+    const degStr = `${metrics.slopeDeg >= 0 ? '+' : ''}${Math.round(metrics.slopeDeg)}`;
+    toast(t('conv_slope_toast', { h1: fmtM(finalH1), h2: fmtM(finalH2), deg: degStr }));
+  } else {
+    toast(t('conv_height_toast', { m: fmtM(finalH1) }));
+  }
+}
+
+function toggleConveyorSlope(part) {
+  if (!part || !supportsSlopedConveyorPart(part)) return;
+  const cur = getConveyorSlopeMetrics(part);
+  if (cur.isSloped) {
+    setConveyorHeightMm(part, cur.hStartMm);
+    return;
+  }
+  const stepMm = Math.max(50, Math.min(cur.maxDeltaMm, 300));
+  const nextH2 = (cur.hStartMm + stepMm <= 1800)
+    ? (cur.hStartMm + stepMm)
+    : Math.max(200, cur.hStartMm - stepMm);
+  setConveyorSlopeHeightsMm(part, cur.hStartMm, nextH2);
+}
+
+function swapConveyorSlope(part) {
+  if (!part || !supportsSlopedConveyorPart(part)) return;
+  const cur = getConveyorSlopeMetrics(part);
+  if (!cur.isSloped) return;
+  setConveyorSlopeHeightsMm(part, cur.hEndMm, cur.hStartMm);
+}
+
+/**
  * Đồng bộ chiều cao chân (H) của băng tải hiện tại sang toàn bộ các băng tải nối liền cùng chuỗi trên cùng tầng.
  */
 function syncConnectedConveyorChainHeight(rootPart) {
   if (!rootPart) return;
   if (rootPart.deckPos === 'upper' || rootPart.deckPos === 'lower' || Boolean(rootPart.upperDeck)) return;
-  const targetH = Math.max(220, Math.min(1800, Math.round(Number(rootPart.h) || 800)));
+  const targetH = Math.max(200, Math.min(1800, Math.round(Number(rootPart.h) || 800)));
   const lvId = rootPart.levelId || 'lv-1';
   const rootDeck = rootPart.deckPos || (rootPart.upperDeck ? 'upper' : 'floor');
   const candidates = (store.factory.parts || []).filter(p => {
@@ -5081,7 +5163,7 @@ function syncConnectedConveyorChainHeight(rootPart) {
 
   store.snapshot();
   for (const cp of chain) {
-    store.updatePart(cp.id, { h: targetH }, false);
+    store.updatePart(cp.id, { h: targetH, hEnd: null }, false);
   }
   store.emit('geometry');
   if (workspaceMode === 'sim' || simEngine.simTime > 0) {
@@ -5365,15 +5447,15 @@ function setConveyorDeckPos(targetPart, nextDeckPos = 'upper') {
     : null;
   const baseTopZ = host ? ((host.z || 0) + (host.h || 800)) : 800;
   if (nextDeckPos === 'floor') {
-    store.updatePart(targetPart.id, { deckPos: 'floor', upperDeck: false, z: 0, h: 800, supportPartId: null }, true);
+    store.updatePart(targetPart.id, { deckPos: 'floor', upperDeck: false, z: 0, h: 800, hEnd: null, supportPartId: null }, true);
     toast(`⬇ Đã đưa "${targetPart.name}" về cao độ sàn (0.80m)`);
   } else if (nextDeckPos === 'lower') {
     const zLow = Math.max(250, baseTopZ - 220);
-    store.updatePart(targetPart.id, { deckPos: 'lower', upperDeck: false, z: zLow, h: 110 }, true);
+    store.updatePart(targetPart.id, { deckPos: 'lower', upperDeck: false, z: zLow, h: 110, hEnd: null }, true);
     toast(`⬇ Đã đặt "${targetPart.name}" ở DƯỚI (-11cm · mặt băng ${fmtM(zLow + 110)}m)`);
   } else {
     const zUp = baseTopZ;
-    store.updatePart(targetPart.id, { deckPos: 'upper', upperDeck: true, z: zUp, h: 110 }, true);
+    store.updatePart(targetPart.id, { deckPos: 'upper', upperDeck: true, z: zUp, h: 110, hEnd: null }, true);
     toast(`⬆ Đã đặt "${targetPart.name}" ở TRÊN (+11cm · mặt băng ${fmtM(zUp + 110)}m)`);
   }
   if (workspaceMode === 'sim') {
@@ -5510,11 +5592,11 @@ document.getElementById('btnApplyBatch').addEventListener('click', () => {
     for (const p of sel) store.updatePart(p.id, { cycleTimeSec: ct }, false);
     toast(`Đã đặt C.T = ${ct}s cho ${sel.length} OP`);
   } else if (kind === 'conv_height') {
-    const hMm = Math.max(220, Math.min(1800, val >= 150 ? Math.round(val) : Math.round(val * 1000)));
+    const hMm = Math.max(200, Math.min(1800, val >= 150 ? Math.round(val) : Math.round(val * 1000)));
     let updatedN = 0;
     for (const p of sel) {
       if (p.deckPos === 'upper' || p.deckPos === 'lower' || Boolean(p.upperDeck)) continue;
-      store.updatePart(p.id, { h: hMm }, false);
+      store.updatePart(p.id, { h: hMm, hEnd: null }, false);
       updatedN++;
     }
     toast(t('conv_sync_chain_toast', { m: fmtM(hMm), n: updatedN }));
@@ -7695,7 +7777,23 @@ stage.addEventListener('pointerdown', (e) => {
         st.convEndDrag = {
           partId: hostConv.id,
           endSign: convEndHit.endSign,
-          orig: { x: hostConv.x, y: hostConv.y, l: hostConv.l || 1000, w: hostConv.w || 600, z: hostConv.z || 0, h: hostConv.h || 800, rotDeg: hostConv.rotDeg || 0, levelId: hostConv.levelId || 'lv-1' }
+          orig: {
+            x: hostConv.x,
+            y: hostConv.y,
+            l: hostConv.l || 1000,
+            w: hostConv.w || 600,
+            z: hostConv.z || 0,
+            h: hostConv.h || 800,
+            hEnd: hostConv.hEnd,
+            rotDeg: hostConv.rotDeg || 0,
+            levelId: hostConv.levelId || 'lv-1',
+            assetId: hostConv.assetId,
+            moduleId: hostConv.moduleId,
+            shape: hostConv.shape,
+            deckPos: hostConv.deckPos,
+            upperDeck: hostConv.upperDeck,
+            traits: hostConv.traits
+          }
         };
         hideSelToolbar();
         hint(`↔ Đang kéo đầu băng tải "${hostConv.name}" — tự hít mép băng tải / lò hàn / máy gần đó (Giữ Alt: kéo tự do)`);
@@ -7723,7 +7821,11 @@ stage.addEventListener('pointerdown', (e) => {
         const gp0 = groundPointAt(e.clientX, e.clientY);
         if (gp0) {
           const visElev = store.getLevelElevationMm(hostConv.levelId || store.activeLevelId);
-          const dragElevMm = visElev + (hostConv.z || 0) + (hostConv.h || 800) + Math.round(elevOffM * 1000);
+          const hostSlope0 = getConveyorSlopeMetrics(hostConv);
+          const initSurfaceHMm = hostSlope0.isSloped
+            ? Math.round(hostSlope0.heightAtFracM(curFrac) * 1000)
+            : (hostConv.h || 800);
+          const dragElevMm = visElev + (hostConv.z || 0) + initSurfaceHMm + Math.round(elevOffM * 1000);
           const ep0 = scene3d.raycaster?.ray ? intersectRayAtElevMm(scene3d.raycaster.ray, dragElevMm) : null;
           const loc0 = worldToPartLocal2D(hostConv, (ep0 || gp0).x, (ep0 || gp0).y);
           const spanMm0 = Math.max(200, (hostConv.l || 1000) - 120);
@@ -7743,6 +7845,7 @@ stage.addEventListener('pointerdown', (e) => {
           sided: railHit.sided !== false,
           elevOffsetM: elevOffM,
           fracOffset,
+          lastFrac: curFrac,
           label: devLabel,
           lastPosM: initPosM,
           lastPct: initPct
@@ -8134,9 +8237,13 @@ window.addEventListener('pointermove', (e) => {
     const hostConv = store.factory.parts.find(p => p.id === cd.partId);
     if (!hostConv) return;
     const visElev = store.getLevelElevationMm(cd.orig.levelId || 'lv-1');
+    const origSlope = getConveyorSlopeMetrics(cd.orig);
+    const dragEndHMm = origSlope.isSloped
+      ? (cd.endSign > 0 ? origSlope.hEndMm : origSlope.hStartMm)
+      : (cd.orig.h || 800);
     const gp = groundPointAt(e.clientX, e.clientY);
     const liveRay = scene3d.raycaster?.ray || null;
-    const elevHit = intersectRayAtElevMm(liveRay, visElev + (cd.orig.z || 0) + (cd.orig.h || 800));
+    const elevHit = intersectRayAtElevMm(liveRay, visElev + (cd.orig.z || 0) + dragEndHMm);
     const pt = elevHit || gp;
     if (!pt) return;
 
@@ -8178,9 +8285,16 @@ window.addEventListener('pointermove', (e) => {
     const newX = Math.round(cd.orig.x + midU * ux);
     const newY = Math.round(cd.orig.y + midU * uy);
 
-    scene3d.setAlignmentGuides(snapGuide, visElev + (cd.orig.z || 0) + (cd.orig.h || 800));
-    store.updatePart(hostConv.id, { x: newX, y: newY, l: clampedLen }, false);
-    const dimElev = visElev + (cd.orig.z || 0) + (cd.orig.h || 800);
+    const slopePatch = cd.orig.hEnd != null
+      ? (() => {
+          const ns = getConveyorSlopeMetrics({ ...cd.orig, l: clampedLen });
+          return { hEnd: ns.isSloped ? ns.hEndMm : null };
+        })()
+      : {};
+
+    const dimElev = visElev + (cd.orig.z || 0) + dragEndHMm;
+    scene3d.setAlignmentGuides(snapGuide, dimElev);
+    store.updatePart(hostConv.id, { x: newX, y: newY, l: clampedLen, ...slopePatch }, false);
     const aX = cd.orig.x + fixedEndU * ux, aY = cd.orig.y + fixedEndU * uy;
     const bX = cd.orig.x + finalEndU * ux, bY = cd.orig.y + finalEndU * uy;
     renderCadDimensions({
@@ -8202,13 +8316,18 @@ window.addEventListener('pointermove', (e) => {
     const hostConv = store.factory.parts.find(p => p.id === st.railDrag.partId);
     if (!gpGround || !hostConv) return;
     const visElev = store.getLevelElevationMm(hostConv.levelId || store.activeLevelId);
-    const dragElevMm = visElev + (hostConv.z || 0) + (hostConv.h || 800) + Math.round((st.railDrag.elevOffsetM || 0) * 1000);
+    const hostSlope = getConveyorSlopeMetrics(hostConv);
+    const curSurfaceHMm = hostSlope.isSloped
+      ? Math.round(hostSlope.heightAtFracM(st.railDrag.lastFrac ?? 0.5) * 1000)
+      : (hostConv.h || 800);
+    const dragElevMm = visElev + (hostConv.z || 0) + curSurfaceHMm + Math.round((st.railDrag.elevOffsetM || 0) * 1000);
     const elevPt = scene3d.raycaster?.ray ? intersectRayAtElevMm(scene3d.raycaster.ray, dragElevMm) : null;
     const gp = elevPt || gpGround;
     const local = worldToPartLocal2D(hostConv, gp.x, gp.y);
     const spanMm = Math.max(200, (hostConv.l || 1000) - 120);
     const rawFrac = (local.lx + spanMm * 0.5) / spanMm + (st.railDrag.fracOffset || 0);
     const clampedFrac = Math.max(0.05, Math.min(0.95, Math.round(rawFrac * 200) / 200));
+    st.railDrag.lastFrac = clampedFrac;
     const isRet = hostConv.assetId === 'CNV_JIG_RETURN_01' || Boolean(hostConv.traits?.is_return_conveyor);
     const nextAcc = normalizeAccessories(hostConv.accessories, isRet);
 
@@ -9888,7 +10007,7 @@ function renderLineResourceBoard(simMetrics = null, isLiveTick = false) {
   if (!lineResBoardEl || lineResBoardEl.classList.contains('hidden')) return;
   if (isLiveTick) {
     if (_cpPointerHeld) return;
-    if (activeCpTab === 'conveyor' || activeCpTab === 'machine') return;
+    if (activeControlPanelTab === 'conveyor' || activeControlPanelTab === 'machine') return;
     const activeEl = document.activeElement;
     if (activeEl && lineResBoardEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName)) {
       return;
@@ -11328,7 +11447,35 @@ document.getElementById('inpQuickHeightM')?.addEventListener('change', (e) => {
   const raw = parseFloat(String(e.target.value).replace(',', '.'));
   if (!raw || raw <= 0) return;
   const newMm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
-  setConveyorHeightMm(sel[0], newMm);
+  const p = sel[0];
+  const slopeM = getConveyorSlopeMetrics(p);
+  if (slopeM.isSloped) {
+    setConveyorSlopeHeightsMm(p, newMm, slopeM.hEndMm);
+  } else {
+    setConveyorHeightMm(p, newMm);
+  }
+});
+
+document.getElementById('inpQuickHeightEndM')?.addEventListener('change', (e) => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  const raw = parseFloat(String(e.target.value).replace(',', '.'));
+  if (!raw || raw <= 0) return;
+  const newMm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
+  const p = sel[0];
+  setConveyorSlopeHeightsMm(p, Number(p.h) || 800, newMm);
+});
+
+document.getElementById('btnToggleConvSlope')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  toggleConveyorSlope(sel[0]);
+});
+
+document.getElementById('btnSwapConvSlope')?.addEventListener('click', () => {
+  const sel = store.getSelectedParts();
+  if (sel.length !== 1) return;
+  swapConveyorSlope(sel[0]);
 });
 
 document.getElementById('inpFixedConvHM')?.addEventListener('change', (e) => {
@@ -13332,15 +13479,19 @@ function renderAccPanel(part) {
     box.appendChild(chipBar);
   }
 
+  const slopeAcc = getConveyorSlopeMetrics(part);
+  const canSlopeAcc = supportsSlopedConveyorPart(part);
+
   if (fullBeltAcc) {
     const sideGrid = document.createElement('div');
     sideGrid.className = 'acc-compact-grid';
     const sideRows = ACCESSORY_ROWS.filter(r => r.sides);
     for (const row of sideRows) {
       const state = acc[row.key] || {};
-      const isAny = Boolean(state.left || state.right);
+      const blockedBySlope = slopeAcc.isSloped && (row.key === 'shelf' || row.key === 'trough');
+      const isAny = !blockedBySlope && Boolean(state.left || state.right);
       const cell = document.createElement('div');
-      cell.className = `acc-compact-cell${isAny ? ' on' : ''}`;
+      cell.className = `acc-compact-cell${isAny ? ' on' : ''}${blockedBySlope ? ' disabled-slope' : ''}`;
 
       const lbl = document.createElement('span');
       lbl.className = 'acc-cell-lbl';
@@ -13358,6 +13509,7 @@ function renderAccPanel(part) {
         inp.max = String(row.num.max);
         inp.step = '1';
         inp.value = String(Math.round((state[row.num.field] || 0) / row.num.scale));
+        inp.disabled = blockedBySlope;
         inp.title = `${t('width')} (${row.num.min}–${row.num.max} ${row.num.unit})`;
         inp.addEventListener('change', () => {
           const v = Math.max(row.num.min, Math.min(row.num.max, Math.round(Number(inp.value) || 0)));
@@ -13378,6 +13530,7 @@ function renderAccPanel(part) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `acc-side-btn sm${state[sideKey] ? ' on' : ''}`;
+        b.disabled = blockedBySlope;
         b.textContent = sideLabel;
         b.addEventListener('click', () => {
           const nextAcc = normalizeAccessories(part.accessories, isReturn);
@@ -13457,14 +13610,17 @@ function renderAccPanel(part) {
 
     const specCell = document.createElement('div');
     specCell.className = 'acc-compact-cell acc-spec-cell';
-    const topM = ((part.z || 0) + (part.h || 800)) * 0.001;
-    specCell.innerHTML = `<span class="acc-spec-txt">${fmtM(part.l)}×${fmtM(part.w)}m · H ${topM.toFixed(2)}m</span><span class="acc-spec-op">${_escRes(t('acc_drag_3d'))}</span>`;
+    const zBaseM = (part.z || 0) * 0.001;
+    const hSpecTxt = slopeAcc.isSloped
+      ? `H ${(zBaseM + slopeAcc.h1M).toFixed(2)}→${(zBaseM + slopeAcc.h2M).toFixed(2)}m (${slopeAcc.slopeDeg >= 0 ? '+' : ''}${Math.round(slopeAcc.slopeDeg)}°)`
+      : `H ${(zBaseM + (part.h || 800) * 0.001).toFixed(2)}m`;
+    specCell.innerHTML = `<span class="acc-spec-txt">${fmtM(part.l)}×${fmtM(part.w)}m · ${hSpecTxt}</span><span class="acc-spec-op">${_escRes(t('acc_drag_3d'))}</span>`;
     mountedGrid.appendChild(specCell);
 
     box.appendChild(mountedGrid);
   }
 
-  // Hàng chỉnh chiều cao chân băng tải linh hoạt (220–1800 mm) + nút đồng bộ H cả chuyền cho mọi loại CNV_* (ẩn trên băng phụ tầng trên/dưới)
+  // Hàng chỉnh chiều cao chân băng tải linh hoạt (200–1800 mm), hỗ trợ nghiêng 2 đầu (H1 → H2) + nút đồng bộ H cả chuyền
   const isSlimAuxAcc = part.deckPos === 'upper' || part.deckPos === 'lower' || Boolean(part.upperDeck);
   if (!isSlimAuxAcc) {
     const hBar = document.createElement('div');
@@ -13472,12 +13628,12 @@ function renderAccPanel(part) {
     const curHMm = Math.round(Number(part.h) || 800);
     const hLbl = document.createElement('span');
     hLbl.className = 'acc-h-lbl';
-    hLbl.textContent = t('conv_height_short');
+    hLbl.textContent = slopeAcc.isSloped ? t('conv_h_in') : t('conv_height_short');
     const hInp = document.createElement('input');
     hInp.id = 'inpAccConvHeightM';
     hInp.type = 'number';
     hInp.className = 'acc-h-inp';
-    hInp.min = '0.22';
+    hInp.min = '0.20';
     hInp.max = '1.8';
     hInp.step = '0.05';
     hInp.value = (curHMm / 1000).toFixed(2).replace(/\.?0+$/, '');
@@ -13485,17 +13641,33 @@ function renderAccPanel(part) {
       const raw = parseFloat(String(hInp.value).replace(',', '.'));
       if (!raw || raw <= 0) return;
       const nextMm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
-      setConveyorHeightMm(part, nextMm);
+      if (slopeAcc.isSloped) {
+        setConveyorSlopeHeightsMm(part, nextMm, slopeAcc.hEndMm);
+      } else {
+        setConveyorHeightMm(part, nextMm);
+      }
     });
     hBar.appendChild(hLbl);
     hBar.appendChild(hInp);
-    for (const presetMm of [300, 720, 800, 900, 1100]) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `acc-h-chip${Math.abs(curHMm - presetMm) <= 10 ? ' active' : ''}`;
-      chip.textContent = (presetMm / 1000).toFixed(2);
-      chip.addEventListener('click', () => setConveyorHeightMm(part, presetMm));
-      hBar.appendChild(chip);
+    if (!slopeAcc.isSloped) {
+      for (const presetMm of [300, 720, 800, 900, 1100]) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `acc-h-chip${Math.abs(curHMm - presetMm) <= 10 ? ' active' : ''}`;
+        chip.textContent = (presetMm / 1000).toFixed(2);
+        chip.addEventListener('click', () => setConveyorHeightMm(part, presetMm));
+        hBar.appendChild(chip);
+      }
+    }
+    if (canSlopeAcc) {
+      const btnSlopeAcc = document.createElement('button');
+      btnSlopeAcc.type = 'button';
+      btnSlopeAcc.id = 'btnAccToggleConvSlope';
+      btnSlopeAcc.className = `acc-h-slope-btn${slopeAcc.isSloped ? ' active' : ''}`;
+      btnSlopeAcc.title = t('conv_slope_toggle_tip');
+      btnSlopeAcc.textContent = `∠ ${t('conv_slope_toggle')}`;
+      btnSlopeAcc.addEventListener('click', () => toggleConveyorSlope(part));
+      hBar.appendChild(btnSlopeAcc);
     }
     const btnSyncH = document.createElement('button');
     btnSyncH.type = 'button';
@@ -13505,6 +13677,43 @@ function renderAccPanel(part) {
     btnSyncH.textContent = `↕ ${t('conv_sync_chain_h')}`;
     btnSyncH.addEventListener('click', () => syncConnectedConveyorChainHeight(part));
     hBar.appendChild(btnSyncH);
+
+    if (canSlopeAcc && slopeAcc.isSloped) {
+      const sRow = document.createElement('div');
+      sRow.className = 'acc-slope-row';
+      const h2Lbl = document.createElement('span');
+      h2Lbl.className = 'acc-h-lbl';
+      h2Lbl.textContent = `→ ${t('conv_h_out')}`;
+      const h2Inp = document.createElement('input');
+      h2Inp.id = 'inpAccConvHeightEndM';
+      h2Inp.type = 'number';
+      h2Inp.className = 'acc-h-inp';
+      h2Inp.min = '0.20';
+      h2Inp.max = '1.8';
+      h2Inp.step = '0.05';
+      h2Inp.value = (slopeAcc.hEndMm / 1000).toFixed(2).replace(/\.?0+$/, '');
+      h2Inp.addEventListener('change', () => {
+        const raw = parseFloat(String(h2Inp.value).replace(',', '.'));
+        if (!raw || raw <= 0) return;
+        const nextMm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
+        setConveyorSlopeHeightsMm(part, curHMm, nextMm);
+      });
+      const btnSwapAcc = document.createElement('button');
+      btnSwapAcc.type = 'button';
+      btnSwapAcc.id = 'btnAccSwapConvSlope';
+      btnSwapAcc.className = 'acc-h-chip';
+      btnSwapAcc.title = t('conv_slope_swap_tip');
+      btnSwapAcc.textContent = `⇄ ${t('conv_slope_swap')}`;
+      btnSwapAcc.addEventListener('click', () => swapConveyorSlope(part));
+      const degSpan = document.createElement('span');
+      degSpan.className = 'acc-h-deg';
+      degSpan.textContent = `${slopeAcc.slopeDeg >= 0 ? '+' : ''}${Math.round(slopeAcc.slopeDeg)}°`;
+      sRow.appendChild(h2Lbl);
+      sRow.appendChild(h2Inp);
+      sRow.appendChild(btnSwapAcc);
+      sRow.appendChild(degSpan);
+      hBar.appendChild(sRow);
+    }
     box.appendChild(hBar);
   }
 

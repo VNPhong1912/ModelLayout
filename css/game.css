@@ -1080,6 +1080,7 @@ button, a { font-family: inherit; color: inherit; }
 .sel-stretch-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 5px 6px;
   margin-bottom: 6px;
@@ -1088,6 +1089,30 @@ button, a { font-family: inherit; color: inherit; }
   border: 1px solid rgba(16, 185, 129, 0.38);
   font-size: 12px;
   color: #a7f3d0;
+}
+
+.sel-slope-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sel-slope-end.hidden,
+.sel-slope-btn.hidden {
+  display: none;
+}
+
+.sel-stretch-row button.sel-slope-btn.active {
+  border-color: rgba(245, 158, 11, 0.75);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+
+.sel-slope-deg {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fcd34d;
+  white-space: nowrap;
 }
 
 .sel-stretch-row input {
@@ -6383,6 +6408,14 @@ html, body {
   border-color: rgba(15, 118, 110, 0.45);
   color: #0d5c56;
 }
+[data-theme="cream"] .sel-stretch-row button.sel-slope-btn.active {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #92400e;
+}
+[data-theme="cream"] .sel-slope-deg {
+  color: #b45309;
+}
 [data-theme="cream"] .sel-stretch-row,
 [data-theme="cream"] .sel-dim-row,
 [data-theme="cream"] .sel-curve-row,
@@ -7294,6 +7327,43 @@ html, body {
   background: rgba(14, 165, 233, 0.30);
   border-color: rgba(56, 189, 248, 0.75);
 }
+.acc-height-bar .acc-h-slope-btn {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.acc-height-bar .acc-h-slope-btn:hover,
+.acc-height-bar .acc-h-slope-btn.active {
+  border-color: rgba(245, 158, 11, 0.72);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+.acc-height-bar .acc-slope-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+}
+.acc-height-bar .acc-h-deg {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fcd34d;
+  white-space: nowrap;
+}
+.acc-compact-cell.disabled-slope {
+  opacity: 0.42;
+  pointer-events: none;
+}
 .batch-field-sel {
   height: 24px;
   padding: 0 4px;
@@ -7331,6 +7401,20 @@ html, body {
   background: rgba(2, 132, 199, 0.12);
   border-color: rgba(2, 132, 199, 0.38);
   color: #0369a1;
+}
+[data-theme="cream"] .acc-height-bar .acc-h-slope-btn {
+  background: rgba(255, 255, 255, 0.86);
+  color: #334155;
+  border-color: rgba(148, 163, 184, 0.38);
+}
+[data-theme="cream"] .acc-height-bar .acc-h-slope-btn:hover,
+[data-theme="cream"] .acc-height-bar .acc-h-slope-btn.active {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #92400e;
+}
+[data-theme="cream"] .acc-height-bar .acc-h-deg {
+  color: #b45309;
 }
 [data-theme="cream"] .batch-field-sel {
   background: #ffffff;

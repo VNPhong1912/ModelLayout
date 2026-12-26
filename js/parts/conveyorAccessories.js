@@ -235,6 +235,113 @@ export function isStraightConveyorPart(part) {
   );
 }
 
+const NON_SLOPED_CNV_ASSET_IDS = new Set([
+  'CNV_BALL_TRANSFER_01',
+  'CNV_TRANSFER_T_01',
+  'CNV_GATE_PASS_01',
+  'CNV_JIG_XFER_CROSS_01',
+  'CNV_CURVE_90_01',
+  'CNV_CURVE_180_01'
+]);
+
+const NON_SLOPED_CNV_MODULE_IDS = new Set([
+  'curved_conveyor',
+  'ball_transfer_table',
+  'gate_pass_conveyor',
+  'transfer_t_conveyor',
+  'jig_xfer_cross_conveyor'
+]);
+
+const SLOPED_CNV_ASSET_IDS = new Set([
+  'CNV_BELT_1M_01',
+  'CNV_JIG_RETURN_01',
+  'CNV_ROLLER_2M_01',
+  'CNV_PTH_CHAIN_01',
+  'CNV_WHEEL_MANUAL_01',
+  'CNV_JIG_RETURN_HORIZ_01'
+]);
+
+const SLOPED_CNV_MODULE_IDS = new Set([
+  'belt_conveyor_1m',
+  'roller_2m_conveyor',
+  'pth_chain_conveyor',
+  'wheel_manual_conveyor',
+  'jig_return_horiz_conveyor'
+]);
+
+/**
+ * Kiểm tra băng tải có hỗ trợ chế độ nghiêng 2 đầu (part.h tại -X và part.hEnd tại +X, tối đa ~28°) hay không.
+ */
+export function supportsSlopedConveyorPart(part) {
+  if (!part) return false;
+  if (part.deckPos === 'upper' || part.deckPos === 'lower' || Boolean(part.upperDeck)) return false;
+  const aid = String(part.assetId || '');
+  const mid = String(part.moduleId || '');
+  if (aid.startsWith('JIG_LIFTER') || Boolean(part.traits?.lifter)) return false;
+  if (NON_SLOPED_CNV_ASSET_IDS.has(aid) || NON_SLOPED_CNV_MODULE_IDS.has(mid)) return false;
+  return Boolean(
+    SLOPED_CNV_ASSET_IDS.has(aid) ||
+    SLOPED_CNV_MODULE_IDS.has(mid) ||
+    (part.shape === 'conveyor' && !aid)
+  );
+}
+
+/**
+ * Tính toán đầy đủ thông số hình học băng tải nghiêng 2 đầu (hStartMm tại -X, hEndMm tại +X, giới hạn độ dốc ~28°).
+ */
+export function getConveyorSlopeMetrics(part) {
+  const Lmm = Math.max(450, Number(part?.l) || 1000);
+  const deckPos = part?.deckPos || (part?.upperDeck ? 'upper' : 'floor');
+  const isSlimAux = deckPos === 'upper' || deckPos === 'lower';
+  const baseH = isSlimAux
+    ? Math.max(90, Math.round(Number(part?.h) || 110))
+    : Math.max(200, Math.min(1800, Math.round(Number(part?.h) || 800)));
+  const canSlope = supportsSlopedConveyorPart(part);
+  const rawEnd = (canSlope && part?.hEnd != null && part.hEnd !== '' && typeof part.hEnd !== 'boolean' && Number.isFinite(Number(part.hEnd)))
+    ? Math.max(200, Math.min(1800, Math.round(Number(part.hEnd))))
+    : baseH;
+  const maxDeltaMm = Math.round(Lmm * 0.53);
+  const clampedDeltaMm = Math.max(-maxDeltaMm, Math.min(maxDeltaMm, rawEnd - baseH));
+  const hStartMm = baseH;
+  const hEndMm = baseH + clampedDeltaMm;
+  const isSloped = canSlope && Math.abs(hEndMm - hStartMm) >= 5;
+  const h1M = hStartMm * 0.001;
+  const h2M = hEndMm * 0.001;
+  const Lm = Lmm * 0.001;
+  const dHM = h2M - h1M;
+  const slopeAngleRad = isSloped ? Math.atan2(dHM, Lm) : 0;
+  const slopeDeg = (slopeAngleRad * 180) / Math.PI;
+  const slopeLenM = isSloped ? Math.hypot(Lm, dHM) : Lm;
+  const midHM = (h1M + h2M) * 0.5;
+  const maxHM = Math.max(h1M, h2M);
+  const minHM = Math.min(h1M, h2M);
+  const heightAtFracM = (frac) => h1M + dHM * Math.max(0, Math.min(1, Number(frac) || 0));
+  const heightAtLocalXM = (lxM) => heightAtFracM((lxM + Lm * 0.5) / Math.max(0.05, Lm));
+  return {
+    Lmm,
+    Lm,
+    deckPos,
+    isSlimAux,
+    canSlope,
+    hStartMm,
+    hEndMm,
+    maxDeltaMm,
+    clampedDeltaMm,
+    isSloped,
+    h1M,
+    h2M,
+    dHM,
+    slopeAngleRad,
+    slopeDeg,
+    slopeLenM,
+    midHM,
+    maxHM,
+    minHM,
+    heightAtFracM,
+    heightAtLocalXM
+  };
+}
+
 /**
  * Toàn bộ băng tải dạng thẳng đều hỗ trợ đầy đủ phụ kiện (Thái bản, Rãnh 10cm, Thanh treo SOP/Đèn/Vít/Hộp ESD, Cảm biến, Bộ Jig, Nút START trượt).
  * Riêng băng tải hồi Jig chạy thấp sát sàn dưới gầm (<45cm & z<40cm) giữ bộ phụ kiện gọn tránh cấn khung trên.
@@ -285,7 +392,9 @@ export function computeConveyorDims(part) {
   const L = Math.max(450, part.l || 1000);
   const W = Math.max(280, part.w || 600);
   const H = Math.max(90, part.h || 800);
-  const isLow = H < 450 || part.assetId === 'CNV_JIG_RETURN_01' || Boolean(part.traits?.is_return_conveyor);
+  const slope = getConveyorSlopeMetrics(part);
+  const effMaxH = slope.isSloped ? Math.max(H, slope.hEndMm) : H;
+  const isLow = effMaxH < 450 || part.assetId === 'CNV_JIG_RETURN_01' || Boolean(part.traits?.is_return_conveyor);
   const endMargin = isLow ? 42 : 62;
   const frameT = isLow ? 28 : 36;
   const drumSpan = Math.max(200, L - endMargin * 2);
@@ -387,10 +496,13 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   const mats = getMechanicalMaterials(THREE);
   const am = accessoryMaterials(THREE);
   const d = computeConveyorDims(part);
+  const slope = getConveyorSlopeMetrics(part);
+  const isSloped = slope.isSloped;
   const H = d.H * MM;
   const railZ = d.railZ * MM;
   const outer = d.outer * MM;
-  const drumY = H - (d.isLow ? 0.031 : 0.054);
+  const drumDrop = d.isLow ? 0.031 : 0.054;
+  const drumY = H - drumDrop;
   const { addBox, addCylX, addCylZ, root, geos } = h;
 
   const boxRot = (sx, sy, sz, px, py, pz, rotX, mat, parent = root) => {
@@ -410,9 +522,9 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
     const xc = (xa + xb) * 0.5;
     const bracketXs = spread(Math.max(2, Math.round(len / 0.8)), xa, xb);
 
-    // ---------------- RÃNH HỘP DỌC BĂNG (U-channel ~10cm) ----------------
+    // ---------------- RÃNH HỘP DỌC BĂNG (U-channel ~10cm) — ẩn khi băng tải đang đặt nghiêng ----------------
     let troughW = 0;
-    if (acc.trough[side]) {
+    if (!isSloped && acc.trough[side]) {
       troughW = Math.min(250, Math.max(60, acc.trough.width)) * MM;
       const depth = 0.06;
       const zIn = s * (outer + 0.035);
@@ -432,8 +544,8 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       }
     }
 
-    // ---------------- THÁI BẢN THAO TÁC (~30cm) ----------------
-    const shelfOn = Boolean(acc.shelf?.[side]);
+    // ---------------- THÁI BẢN THAO TÁC (~30cm) — ẩn khi băng tải đang đặt nghiêng ----------------
+    const shelfOn = !isSloped && Boolean(acc.shelf?.[side]);
     if (shelfOn) {
       const sw = Math.min(600, Math.max(150, Number(acc.shelf.width) || 300)) * MM;
       const thick = 0.025;
@@ -466,11 +578,21 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 
     // ---------------- THANH CHẮN DẪN HƯỚNG BÊN SƯỜN (cho băng tải PTH / Con lăn / Bánh xe / Bi lăn / Hồi Jig) ----------------
     if (!h.hasOwnGuide && acc.guide?.[side]) {
-      const guideY = H + 0.044;
       const guideZ = s * (outer - 0.018);
-      addCylX(0.006, len, xc, guideY, guideZ, mats.stainless);
-      for (const bx of bracketXs) {
-        addBox(0.024, 0.056, 0.016, bx, H + 0.016, s * (outer - 0.004), mats.plasticBlack);
+      if (isSloped) {
+        const guideLen = Math.max(0.24, slope.slopeLenM - 0.08);
+        const rail = addCylX(0.006, guideLen, 0, slope.midHM + 0.046, guideZ, mats.stainless);
+        rail.rotation.z = Math.PI * 0.5 + slope.slopeAngleRad;
+        for (const bx of bracketXs) {
+          const by = slope.heightAtLocalXM(bx);
+          addBox(0.024, 0.056, 0.016, bx, by + 0.016, s * (outer - 0.004), mats.plasticBlack);
+        }
+      } else {
+        const guideY = H + 0.044;
+        addCylX(0.006, len, xc, guideY, guideZ, mats.stainless);
+        for (const bx of bracketXs) {
+          addBox(0.024, 0.056, 0.016, bx, H + 0.016, s * (outer - 0.004), mats.plasticBlack);
+        }
       }
     }
   }
@@ -478,10 +600,12 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   // ---------------- CẢM BIẾN DỪNG CUỐI BĂNG (Mặc định BẬT ở đầu +X) ----------------
   if (acc.endSensor?.on) {
     const sx = d.halfSpan * MM - 0.055;
-    const sy = H + 0.042;
+    const endRefH = isSloped ? slope.h2M : H;
+    const endDrumY = endRefH - drumDrop;
+    const sy = endRefH + 0.042;
     for (const s of [-1, 1]) {
       const sz = s * (outer - 0.012);
-      addBox(0.014, 0.052, 0.008, sx, drumY + 0.042, s * (outer - 0.004), mats.stainless);
+      addBox(0.014, 0.052, 0.008, sx, endDrumY + 0.042, s * (outer - 0.004), mats.stainless);
       addBox(0.026, 0.028, 0.024, sx, sy, sz, am.sensorBody);
     }
     const ledMat = am.endSensorLedBase.clone();
@@ -512,28 +636,30 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
     const xStartM = -d.halfSpan * MM;
     for (const dev of railDevs) {
       const dx = xStartM + dev.posFrac * spanM;
+      const devY = isSloped ? slope.heightAtLocalXM(dx) : H;
+      const devDrumY = devY - drumDrop;
       const sideSign = dev.side === 'left' ? -1 : 1;
       const zSide = sideSign * (outer + 0.036);
 
       if (dev.kind === 'start_button') {
         // Hộp nút ấn START công nghiệp trượt trên ray (vỏ vàng an toàn + nút bấm xanh lá phát sáng!)
-        tagRailMesh(addBox(0.064, 0.048, 0.056, dx, H - 0.015, zSide, mats.safetyYellow), dev);
-        tagRailMesh(addBox(0.022, 0.028, 0.044, dx, H - 0.025, sideSign * (outer + 0.008), mats.aluminum), dev);
+        tagRailMesh(addBox(0.064, 0.048, 0.056, dx, devY - 0.015, zSide, mats.safetyYellow), dev);
+        tagRailMesh(addBox(0.022, 0.028, 0.044, dx, devY - 0.025, sideSign * (outer + 0.008), mats.aluminum), dev);
         const capMat = startBtnMat.clone();
         capMat.userData = { ...(capMat.userData || {}), _sharedCached: false };
-        const cap = addBox(0.036, 0.020, 0.036, dx, H + 0.019, zSide, capMat);
+        const cap = addBox(0.036, 0.020, 0.036, dx, devY + 0.019, zSide, capMat);
         cap.name = `rail_dev_led_${dev.id}`;
         tagRailMesh(cap, dev);
         // Vùng kéo trượt lớn dễ nắm chuột trên 3D
-        const hit = addBox(0.18, 0.16, 0.18, dx, H + 0.02, zSide, hitMat);
+        const hit = addBox(0.18, 0.16, 0.18, dx, devY + 0.02, zSide, hitMat);
         hit.name = `rail_dev_hit_${dev.id}`;
         tagRailMesh(hit, dev);
       } else {
         // Cụm cảm biến quang (Dừng: đỏ | Kích chạy: xanh cyan) trượt dọc ray + tia laser cắt ngang băng
-        const sy = H + 0.044;
+        const sy = devY + 0.044;
         const isTrig = dev.kind === 'trigger_sensor';
         for (const s of [-1, 1]) {
-          tagRailMesh(addBox(0.016, 0.056, 0.010, dx, drumY + 0.044, s * (outer - 0.004), mats.stainless), dev);
+          tagRailMesh(addBox(0.016, 0.056, 0.010, dx, devDrumY + 0.044, s * (outer - 0.004), mats.stainless), dev);
           tagRailMesh(addBox(0.030, 0.032, 0.028, dx, sy, s * (outer - 0.012), am.sensorBody), dev);
         }
         const ledDevMat = (isTrig ? trigLedMat : stopLedMat).clone();
@@ -580,6 +706,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   for (const item of mountedList) {
     if (item.kind !== 'tray' && item.kind !== 'ionizer_mini') continue;
     const ix = xStartAll + item.posFrac * spanMAll;
+    const itemH = isSloped ? slope.heightAtLocalXM(ix) : H;
     const side = item.side === 'left' ? 'left' : 'right';
     const s = side === 'left' ? -1 : 1;
     const sh = shelfInfo[side];
@@ -588,7 +715,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       const tz = sh ? Math.min(0.22, sh.sw - 0.03) : 0.20;
       const tx = 0.30, ty = 0.048, wt = 0.005;
       const zc = sh ? sh.zc : s * (outer + 0.035 + tz * 0.5);
-      const yBase = sh ? sh.yTop : (H - 0.022);
+      const yBase = sh ? sh.yTop : (itemH - 0.022);
       if (!sh) {
         // Kẹp bát nhôm gọn gắn riêng 1 khay vào sườn băng tải
         tagMountedMesh(addBox(0.22, 0.012, tz + 0.04, ix, yBase - 0.006, s * (outer + tz * 0.5 + 0.015), mats.aluminum), item);
@@ -604,7 +731,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
     } else if (item.kind === 'ionizer_mini') {
       // Quạt Ion khử tĩnh điện loại nhỏ gắn kẹp cạnh băng tải / thái bản (nghiêng hướng vào vùng thao tác!)
       const zc = sh ? (sh.zIn + s * 0.085) : s * (outer + 0.095);
-      const yBase = sh ? sh.yTop : (H - 0.018);
+      const yBase = sh ? sh.yTop : (itemH - 0.018);
       // Chân đế chữ U + kẹp vào sườn băng
       tagMountedMesh(addBox(0.16, 0.014, 0.12, ix, yBase + 0.007, zc, mats.castAluminum), item);
       if (!sh) {
@@ -634,7 +761,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   // Đặt độc lập trên trụ nhôm 40x40 của riêng giàn quạt (không phụ thuộc khung treo đèn Gantry!)
   const isPthChain = part?.assetId === 'CNV_PTH_CHAIN_01' || part?.moduleId === 'pth_chain_conveyor';
   if (isPthChain && acc.coolingFan?.on) {
-    buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root);
+    buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root, slope);
   }
 
   // ---------------- KHUNG TREO TRÊN ĐẦU (đèn LED, andon đỏ, SOP, và phụ kiện treo trượt: Ion dài, Máy vít, Hộp ESD) ----------------
@@ -643,20 +770,20 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   const needTop = Boolean(acc.lamp?.on || acc.andon?.on || anySide('sop') || needGantryForMounted);
   if (!needTop) return;
 
-  const topY = H + 1.24;
-  const postBase = drumY + 0.04;
+  const topY = isSloped ? (slope.maxHM + 1.02) : (H + 1.24);
   let postXs = d.standXs.map(x => x * MM);
   if (postXs.length < 2) postXs = [-d.halfSpan * MM + 0.06, d.halfSpan * MM - 0.06];
   const px0 = postXs[0];
   const px1 = postXs[postXs.length - 1];
   const pspan = px1 - px0;
   const pxc = (px0 + px1) * 0.5;
-  const postH = topY - postBase;
 
   for (const x of postXs) {
+    const postBase = isSloped ? Math.max(0.05, slope.heightAtLocalXM(x) - 0.05) : (drumY + 0.04);
+    const postH = Math.max(0.24, topY - postBase);
     for (const s of [-1, 1]) {
       addBox(0.04, postH, 0.04, x, postBase + postH * 0.5, s * railZ, mats.aluminum);
-      addBox(0.006, postH - 0.04, 0.003, x, postBase + postH * 0.5, s * (railZ + 0.021), mats.tSlot);
+      addBox(0.006, Math.max(0.04, postH - 0.04), 0.003, x, postBase + postH * 0.5, s * (railZ + 0.021), mats.tSlot);
     }
     addBox(0.04, 0.04, railZ * 2 + 0.04, x, topY - 0.02, 0, mats.aluminum);
   }
@@ -668,7 +795,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   const estopSide = (acc.sop?.left || acc.shelf?.left) ? -1 : 1;
   for (const x of postXs) {
     const ez = estopSide * (railZ + 0.036);
-    const ey = H + 0.42;
+    const ey = isSloped ? Math.min(topY - 0.16, slope.heightAtLocalXM(x) + 0.42) : (H + 0.42);
     addBox(0.062, 0.068, 0.046, x, ey, ez, am.estopOrange);
     addCylZ(0.015, 0.016, x, ey, ez + estopSide * 0.028, mats.estopRed);
   }
@@ -756,7 +883,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 
   // Thanh nhôm ngang tầm mắt treo phiếu hướng dẫn công việc SOP
   if (anySide('sop')) {
-    const sopY = H + 0.68;
+    const sopY = isSloped ? Math.min(topY - 0.28, slope.maxHM + 0.56) : (H + 0.68);
     for (const [side, s] of SIDES) {
       if (!acc.sop[side]) continue;
       const beamZ = s * (railZ - 0.008);
@@ -779,10 +906,11 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
   for (const item of mountedList) {
     if (item.kind === 'esd_bin') hasAnyEsdBinSide[item.side === 'left' ? 'left' : 'right'] = true;
   }
+  const esdRailY = isSloped ? (slope.maxHM + 0.30) : (H + 0.36);
   // Thanh ray trượt nhôm mảnh chạy dọc phía có Hộp ESD (không tạo kệ bản lớn che băng!)
   for (const [side, s] of SIDES) {
     if (!hasAnyEsdBinSide[side]) continue;
-    addBox(pspan, 0.024, 0.024, pxc, H + 0.36, s * railZ, mats.aluminum);
+    addBox(pspan, 0.024, 0.024, pxc, esdRailY, s * railZ, mats.aluminum);
   }
 
   for (const item of mountedList) {
@@ -791,7 +919,7 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 
     if (item.kind === 'ionizer_bar') {
       // Quạt Ion dài (3 quạt treo giữa băng tải + dải ruy-băng xanh báo gió + đèn LED xanh)
-      const ionY = H + 0.86;
+      const ionY = isSloped ? (topY - 0.18) : (H + 0.86);
       const barLen = Math.min(0.78, Math.max(0.46, pspan * 0.72));
       tagMountedMesh(addBox(0.024, 0.024, railZ * 1.9, ix, ionY + 0.09, 0, mats.aluminum), item);
       tagMountedMesh(addCylX(0.010, 0.12, ix - barLen * 0.32, ionY + 0.055, 0, mats.stainless), item);
@@ -813,12 +941,13 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
       // Máy bắt vít treo đơn lẻ (Balancer đỏ-đen + dây cáp + súng bắn vít điện)
       const bz = s * (railZ + 0.045);
       const balY = topY - 0.11;
+      const screwRefH = isSloped ? slope.heightAtLocalXM(ix) : H;
       tagMountedMesh(addBox(0.026, 0.026, 0.068, ix, topY - 0.03, s * (railZ + 0.02), mats.aluminum), item);
       tagMountedMesh(addCylZ(0.068, 0.042, ix, balY, bz, am.balancerRed), item);
       tagMountedMesh(addCylZ(0.046, 0.048, ix, balY, bz, am.balancerTrim), item);
 
       const cableTop = balY - 0.065;
-      const cableBot = H + 0.44;
+      const cableBot = screwRefH + 0.44;
       const cab = new THREE.Mesh(geos.unitCylX, am.cable);
       cab.scale.set(0.003, Math.max(0.08, cableTop - cableBot), 0.003);
       cab.position.set(ix, (cableTop + cableBot) * 0.5, bz);
@@ -827,22 +956,22 @@ export function buildConveyorAccessories3D(THREE, part, acc, h) {
 
       const body = new THREE.Mesh(geos.unitCylX, mats.motorBody);
       body.scale.set(0.034, 0.16, 0.034);
-      body.position.set(ix, H + 0.36, bz);
+      body.position.set(ix, screwRefH + 0.36, bz);
       root.add(body);
       tagMountedMesh(body, item);
-      tagMountedMesh(addBox(0.024, 0.055, 0.024, ix, H + 0.39, bz + s * 0.022, am.driverYellow), item);
+      tagMountedMesh(addBox(0.024, 0.055, 0.024, ix, screwRefH + 0.39, bz + s * 0.022, am.driverYellow), item);
       const bit = new THREE.Mesh(geos.unitCylX, mats.stainless);
       bit.scale.set(0.005, 0.065, 0.005);
-      bit.position.set(ix, H + 0.255, bz);
+      bit.position.set(ix, screwRefH + 0.255, bz);
       root.add(bit);
       tagMountedMesh(bit, item);
-      const hitScrew = addBox(0.32, 0.96, 0.32, ix, H + 0.68, bz, hitMatMounted);
+      const hitScrew = addBox(0.32, 0.96, 0.32, ix, screwRefH + 0.68, bz, hitMatMounted);
       hitScrew.name = `rail_dev_hit_${item.id}`;
       tagMountedMesh(hitScrew, item);
     } else if (item.kind === 'esd_bin') {
       // Hộp linh kiện ESD đơn lẻ có kẹp bát trượt trên thanh ray ngang (kéo di chuyển tự do!)
       const bx = 0.16, by = 0.095, bz = 0.22;
-      const binY = H + 0.39;
+      const binY = esdRailY + 0.03;
       const binZc = s * (railZ + 0.03 + bz * 0.42);
       const binG = new THREE.Group();
       binG.position.set(ix, binY, binZc);
@@ -874,13 +1003,14 @@ function getPthFanShared(THREE) {
   return _pthFanCache;
 }
 
-function buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root) {
+function buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root, slope = null) {
   const sh = getPthFanShared(THREE);
+  const isSloped = Boolean(slope?.isSloped);
   const Lm = d.L * 0.001;
   const Wm = d.W * 0.001;
   const hoodLen = Math.max(0.46, Lm - 0.08);
   const hoodDepth = Math.max(0.44, Wm + 0.02);
-  const hoodCy = H + 0.43;
+  const hoodCy = (isSloped ? slope.maxHM : H) + 0.43;
   const tiltRad = 8.5 * Math.PI / 180; // Gentle forward tilt toward +Z operator view
   const halfD = hoodDepth * 0.5;
   const sinT = Math.sin(tiltRad);
@@ -891,11 +1021,12 @@ function buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root) 
   for (let i = 0; i < bayCount; i++) {
     const t = bayCount === 1 ? 0.5 : i / (bayCount - 1);
     const px = -postSpan * 0.5 + postSpan * t;
+    const basePostY = (isSloped ? slope.heightAtLocalXM(px) : H) - 0.01;
     for (const s of [-1, 1]) {
       // s = -1 is rear (-Z, higher), s = +1 is front (+Z, slightly lower)
       const topPostY = hoodCy - s * railZ * sinT;
-      const postH = Math.max(0.24, topPostY - (H - 0.01));
-      addBox(0.038, postH, 0.038, px, (H - 0.01) + postH * 0.5, s * railZ, mats.aluminum, root);
+      const postH = Math.max(0.24, topPostY - basePostY);
+      addBox(0.038, postH, 0.038, px, basePostY + postH * 0.5, s * railZ, mats.aluminum, root);
     }
   }
 
@@ -964,24 +1095,27 @@ function buildPthCoolingFanHood3D(THREE, d, H, railZ, mats, geos, addBox, root) 
  */
 export function buildConveyorAccessories2D(part, acc) {
   const d = computeConveyorDims(part);
+  const slope = getConveyorSlopeMetrics(part);
   const polylines = [];
   const circles = [];
   const rect = (x0, y0, x1, y1) => polylines.push({ pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true });
 
-  for (const [side, s] of SIDES) {
-    const range = sideRangeMm(d, side);
-    if (!range) continue;
-    const [xa, xb] = range;
-    let tw = 0;
-    if (acc.trough?.[side]) {
-      tw = Math.min(250, Math.max(60, acc.trough.width));
-      const y0 = s * (d.outer + 35);
-      rect(xa, y0, xb, y0 + s * tw);
-    }
-    if (acc.shelf?.[side]) {
-      const sw = Math.min(600, Math.max(150, acc.shelf.width));
-      const y0 = s * (d.outer + 35 + (tw ? tw + 12 : 0));
-      rect(xa, y0, xb, y0 + s * sw);
+  if (!slope.isSloped) {
+    for (const [side, s] of SIDES) {
+      const range = sideRangeMm(d, side);
+      if (!range) continue;
+      const [xa, xb] = range;
+      let tw = 0;
+      if (acc.trough?.[side]) {
+        tw = Math.min(250, Math.max(60, acc.trough.width));
+        const y0 = s * (d.outer + 35);
+        rect(xa, y0, xb, y0 + s * tw);
+      }
+      if (acc.shelf?.[side]) {
+        const sw = Math.min(600, Math.max(150, acc.shelf.width));
+        const y0 = s * (d.outer + 35 + (tw ? tw + 12 : 0));
+        rect(xa, y0, xb, y0 + s * sw);
+      }
     }
   }
 
