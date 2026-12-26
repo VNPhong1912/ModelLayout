@@ -16,9 +16,10 @@ export const ASSET_NAMES_I18N = {
   CNT_SMT_MAGAZINE_01:   { vi: 'Khay Magazine đựng PCB SMT (50 khe)', zh: 'SMT PCB 上下料架 (50槽)', en: 'SMT PCB Magazine Rack (50 Slots)', s_vi: 'Khay Magazine SMT', s_zh: 'SMT 料架', s_en: 'SMT Magazine' },
   CNT_TOTE_KLT_01:       { vi: 'Thùng nhựa KLT tiêu chuẩn', zh: '标准 KLT 塑料周转箱', en: 'Standard KLT Plastic Tote', s_vi: 'Thùng nhựa KLT', s_zh: 'KLT 周转箱', s_en: 'KLT Tote' },
 
-  // --- CNV (12) ---
+  // --- CNV (13) ---
   CNV_BALL_TRANSFER_01:    { vi: 'Bàn băng tải bi lăn thủ công (Ball Transfer)', zh: '手动万向滚珠输送台', en: 'Manual Ball Transfer Table', s_vi: 'Bàn bi lăn', s_zh: '万向滚珠台', s_en: 'Ball Transfer' },
   CNV_BELT_1M_01:          { vi: 'Băng tải PVC 1M (Kéo giãn + Phụ kiện)', zh: '1M PVC 皮带输送线 (可伸缩+配件)', en: 'PVC Belt Conveyor 1m (Stretchable + Acc.)', s_vi: 'Băng tải PVC', s_zh: 'PVC 皮带线', s_en: 'PVC Belt Conv.' },
+  CNV_CHAIN_TRACK_01:      { vi: 'Máng băng tải xích kẹp biên viền vàng', zh: '金边双链条输送导槽', en: 'Gold-Rim Dual-Chain Conveyor Track', s_vi: 'Máng xích viền vàng', s_zh: '金边链槽', s_en: 'Chain Track' },
   CNV_CURVE_180_01:        { vi: 'Băng tải cong chữ U 180°', zh: '180° U型转弯输送机', en: '180° U-Turn Curved Conveyor', s_vi: 'Băng cong 180°', s_zh: '180° 转弯线', s_en: '180° Curve Conv.' },
   CNV_CURVE_90_01:         { vi: 'Băng tải cong 90°', zh: '90° 转弯输送机', en: '90° Curved Conveyor', s_vi: 'Băng cong 90°', s_zh: '90° 转弯线', s_en: '90° Curve Conv.' },
   CNV_GATE_PASS_01:        { vi: 'Cổng gập băng tải cho OP đi qua (Gate)', zh: '人员通行翻板输送门', en: 'Hinged Walk-Through Gate Conveyor', s_vi: 'Cổng gập OP', s_zh: '翻板通行门', s_en: 'Pass-Thru Gate' },
@@ -30,10 +31,13 @@ export const ASSET_NAMES_I18N = {
   CNV_TRANSFER_T_01:       { vi: 'Bàn chuyển hướng chữ T (Diverter 90°)', zh: 'T型 90° 分流移栽机', en: 'T-Junction 90° Diverter Table', s_vi: 'Chuyển hướng T', s_zh: 'T型分流台', s_en: 'T-Diverter' },
   CNV_WHEEL_MANUAL_01:     { vi: 'Băng tải bánh xe đen thủ công (OP đẩy tay)', zh: '手动黑色滚轮滑轨线 (手推)', en: 'Manual Black-Wheel Gravity Conveyor', s_vi: 'Băng bánh xe đen', s_zh: '手动滚轮线', s_en: 'Manual Wheel Conv.' },
 
-  // --- FAC (13) ---
+  // --- FAC (17) ---
   FAC_AIR_COMPRESSOR_01:      { vi: 'Cụm máy nén khí trục vít + Bình tích áp', zh: '螺杆空压机与储气罐机组', en: 'Screw Air Compressor & Receiver Tank', s_vi: 'Máy nén khí', s_zh: '螺杆空压机', s_en: 'Air Compressor' },
   FAC_AIR_SHOWER_01:          { vi: 'Buồng thổi bụi phòng sạch (Air Shower)', zh: '洁净室风淋室', en: 'Cleanroom Air Shower Booth', s_vi: 'Buồng Air Shower', s_zh: '风淋室', s_en: 'Air Shower' },
   FAC_DOCK_LEVELER_01:        { vi: 'Cửa Dock xuất nhập hàng + Đệm chắn xe', zh: '装卸货月台与门封', en: 'Loading Dock Leveler & Shelter', s_vi: 'Cửa Dock hàng', s_zh: '装卸货月台', s_en: 'Dock Leveler' },
+  FAC_DOOR_GLASS_FROST_DBL_01: { vi: 'Cửa kính mờ khung Inox 2 cánh', zh: '不锈钢框双开磨砂玻璃门', en: 'Double Frosted Glass Inox Door', s_vi: 'Cửa kính mờ 2C', s_zh: '双开磨砂门', s_en: 'Frosted Dbl Door' },
+  FAC_DOOR_STEEL_DBL_01:      { vi: 'Cửa thép công nghiệp 2 cánh có ô kính', zh: '双开带视窗工业钢门', en: 'Double Steel Door w/ Vision Windows', s_vi: 'Cửa thép 2 cánh', s_zh: '双开钢门', s_en: 'Steel Dbl Door' },
+  FAC_DOOR_WOOD_SIDELITE_01:  { vi: 'Cửa gỗ văn phòng kèm ô kính bên', zh: '带侧窗木质办公门', en: 'Oak Office Door w/ Glass Sidelight', s_vi: 'Cửa gỗ ô kính', s_zh: '带窗木门', s_en: 'Oak Sidelight Door' },
   FAC_ESD_TURNSTILE_01:       { vi: 'Cổng kiểm tra tĩnh điện ESD (Turnstile)', zh: 'ESD 静电测试三辊闸', en: 'ESD Access Control Turnstile', s_vi: 'Cổng test ESD', s_zh: 'ESD 测试闸机', s_en: 'ESD Turnstile' },
   FAC_FREIGHT_ELEVATOR_01:    { vi: 'Thang máy chở hàng & Xe nâng đa tầng', zh: '跨层重载货运电梯 (支持叉车/AGV)', en: 'Multi-Floor Freight & Forklift Elevator', s_vi: 'Thang máy đa tầng', s_zh: '跨层货梯', s_en: 'Freight Elevator' },
   FAC_HIGHSPEED_DOOR_01:      { vi: 'Cửa cuốn nhanh phòng sạch (High-Speed Door)', zh: '洁净室快速卷帘门', en: 'Cleanroom High-Speed Roll-Up Door', s_vi: 'Cửa cuốn nhanh', s_zh: '快速卷帘门', s_en: 'High-Speed Door' },
@@ -44,6 +48,7 @@ export const ASSET_NAMES_I18N = {
   FAC_OFFICE_MEETING_01:      { vi: 'Bàn họp 6 người', s_vi: 'Bàn họp 6P', zh: '6人会议桌', s_zh: '会议桌', en: 'Conference Table (6P)', s_en: 'Meeting Table' },
   FAC_OFFICE_PC_01:           { vi: 'Bộ máy tính để bàn (PC)', s_vi: 'Bộ PC', zh: '台式电脑套装', s_zh: '台式PC', en: 'Desktop PC Set', s_en: 'Desktop PC' },
   FAC_OFFICE_DUAL_PC_01:      { vi: 'Bộ 2 màn hình & Laptop', s_vi: '2 Màn & Lap', zh: '双屏与笔记本套装', s_zh: '双屏PC', en: 'Dual Monitor & Laptop', s_en: 'Dual PC' },
+  FAC_WINDOW_ALU_DARK_01:     { vi: 'Cửa sổ khung nhôm kính tối màu', zh: '铝框深色工业窗', en: 'Dark Glass Aluminum Window', s_vi: 'Cửa sổ nhôm kính', s_zh: '铝框暗窗', s_en: 'Dark Alu Window' },
 
   // --- JIG (6) ---
   JIG_ASM_TRAY_01:     { vi: 'Khay đen lắp ráp ESD (Jig Khay Lắp Ráp)', zh: '黑色 ESD 装配托盘治具', en: 'Black ESD Assembly Carrier Tray', s_vi: 'Khay lắp ráp ESD', s_zh: 'ESD 装配托盘', s_en: 'ESD Asm Tray' },
@@ -65,9 +70,10 @@ export const ASSET_NAMES_I18N = {
   LGC_TRASH_OP_01:      { vi: 'Thùng rác OP', zh: 'ESD脚踏垃圾桶', en: 'OP Trash Bin', s_vi: 'Thùng rác OP', s_zh: 'ESD脚踏垃圾桶', s_en: 'OP Trash Bin' },
   LGC_WAYPOINT_PIN_01:  { vi: 'Ghim định vị điểm đến (Phạm vi bán kính m)', zh: '定位图钉目标点 (可调半径范围)', en: 'Location Waypoint Pin (Radius Zone)', s_vi: 'Ghim định vị', s_zh: '定位图钉', s_en: 'Location Pin' },
 
-  // --- MCH (37) ---
+  // --- MCH (40) ---
   MCH_AOI_INLINE_01:       { vi: 'Máy kiểm tra quang học AOI', zh: '在线 3D AOI 光学检测机', en: 'Inline 3D AOI Inspection Machine', s_vi: 'Máy AOI 3D', s_zh: 'AOI 检测机', s_en: 'Inline AOI' },
   MCH_ATE_RACK_STATION_01: { vi: 'Trạm test ATE', zh: 'ATE电源测试工位', en: 'ATE Power Station', s_vi: 'Trạm test ATE', s_zh: 'ATE电源测试工位', s_en: 'ATE Power Station' },
+  MCH_AUTO_TEST_CELL_01:   { vi: 'Máy Test tự động 2 khoang kính xanh (Inline FCT)', zh: '双腔蓝窗在线自动测试机 (FCT)', en: 'Dual-Bay Inline Auto Test Cell (FCT)', s_vi: 'Máy Test 2 khoang', s_zh: '双腔测试机', s_en: 'Dual-Bay Test Cell' },
   MCH_BUFFER_NG_01:        { vi: 'Bộ đệm & Phân loại NG (Buffer)', zh: '在线缓存与 NG 分拣机', en: 'Inline Buffer & NG Diverter', s_vi: 'Bộ đệm NG', s_zh: 'NG 缓存分拣机', s_en: 'NG Buffer' },
   MCH_BURNIN_CHAMBER_01:   { vi: 'Buồng lão hóa nhiệt (Burn-in Chamber)', zh: '高温老化测试箱 (Burn-in)', en: 'Thermal Burn-In Test Chamber', s_vi: 'Buồng Burn-in', s_zh: '老化测试箱', s_en: 'Burn-In Chamber' },
   MCH_BURNIN_WALKIN_01:    { vi: 'Buồng Burn-In', zh: '步入式老化房', en: 'Walk-In Burn-In', s_vi: 'Buồng Burn-In', s_zh: '步入式老化房', s_en: 'Walk-In Burn-In' },
@@ -86,9 +92,11 @@ export const ASSET_NAMES_I18N = {
   MCH_LASER_MARK_01:       { vi: 'Máy khắc Laser QR tự động', zh: '在线全自动激光打标机', en: 'Automatic Inline QR Laser Marker', s_vi: 'Máy khắc Laser', s_zh: '激光打标机', s_en: 'Laser Marker' },
   MCH_LOADER_IN_01:        { vi: 'Máy cấp phôi Input tự động', zh: '全自动上板机 (Loader)', en: 'Automatic PCB Magazine Loader', s_vi: 'Máy cấp phôi', s_zh: '自动上板机', s_en: 'Auto Loader' },
   MCH_MANUAL_JIG_BENCH_01: { vi: 'Khuôn test ép', zh: '台式压合测试治具', en: 'Vertical Test Jig', s_vi: 'Khuôn test ép', s_zh: '台式压合测试治具', s_en: 'Vertical Test Jig' },
+  MCH_ODD_FORM_INSERTER_01: { vi: 'Máy cắm liệu tự động (có xe cấp liệu rời)', zh: '带独立供料车异形插件机', en: 'Auto Odd-Form Inserter w/ Feeder Cart', s_vi: 'Máy cắm liệu', s_zh: '异形插件机', s_en: 'Odd-Form Inserter' },
   MCH_PALLETIZER_01:       { vi: 'Robot 6 trục xếp Pallet (Palletizer)', zh: '六轴机械臂自动码垛机', en: '6-Axis Robotic Palletizer', s_vi: 'Robot xếp Pallet', s_zh: '码垛机器人', s_en: 'Palletizer Robot' },
   MCH_PALLET_WRAPPER_01:   { vi: 'Máy quấn màng Pallet tự động', zh: '全自动托盘缠绕包装机', en: 'Automatic Pallet Stretch Wrapper', s_vi: 'Máy quấn màng', s_zh: '托盘缠绕机', s_en: 'Pallet Wrapper' },
   MCH_PICK_PLACE_01:       { vi: 'Máy gắp linh kiện SMT (Pick & Place)', zh: '高速 SMT 贴片机', en: 'High-Speed SMT Pick & Place Machine', s_vi: 'Máy SMT P&P', s_zh: 'SMT 贴片机', s_en: 'SMT Pick & Place' },
+  MCH_PREFLUX_AOI_01:      { vi: 'Máy AOI Pre-Flux xuyên gầm băng tải', zh: '跨线式助焊剂前 AOI 检测机', en: 'Pre-Flux Straddle Conveyor AOI', s_vi: 'AOI Pre-Flux', s_zh: '跨线 AOI', s_en: 'Pre-Flux AOI' },
   MCH_PRESS_PNEU_01:       { vi: 'Máy ép khí nén để bàn', zh: '台式精密气动压机', en: 'Benchtop Pneumatic Press', s_vi: 'Máy ép khí nén', s_zh: '气动压机', s_en: 'Pneumatic Press' },
   MCH_REFLOW_OVEN_01:      { vi: 'Lò hàn đối lưu (Reflow Oven)', zh: '八温区回流焊炉 (Reflow)', en: '8-Zone Convection Reflow Oven', s_vi: 'Lò hàn Reflow', s_zh: '回流焊炉', s_en: 'Reflow Oven' },
   MCH_RF_SHIELD_BOX_01:    { vi: 'Hộp test RF', zh: '台式RF屏蔽箱', en: 'RF Shield Box', s_vi: 'Hộp test RF', s_zh: '台式RF屏蔽箱', s_en: 'RF Shield Box' },
@@ -118,19 +126,21 @@ export const ASSET_NAMES_I18N = {
   PRD_HOUSING_ASM_01:  { vi: 'Bán thành phẩm đã lắp vỏ nhôm', zh: '已装铝壳半成品', en: 'Aluminum-Housed Semi-Assembly', s_vi: 'BTP Vỏ nhôm', s_zh: '铝壳半成品', s_en: 'Housed Assembly' },
   PRD_PCBA_UNIT_01:    { vi: 'Bán thành phẩm PCBA', zh: 'PCBA 电路板组件', en: 'PCBA Electronic Module', s_vi: 'Mạch PCBA', s_zh: 'PCBA 模组', s_en: 'PCBA Unit' },
 
-  // --- STN (9) ---
+  // --- STN (12) ---
   STN_BENCH_ASM_01:     { vi: 'Bàn lắp ráp thao tác 1.5m', zh: '1.5m 工业装配操作台', en: '1.5m Assembly Workbench', s_vi: 'Bàn lắp ráp 1.5m', s_zh: '装配操作台', s_en: 'Assembly Bench' },
   STN_ESD_CHAIR_01:     { vi: 'Ghế xoay ESD có tựa lưng & Vòng chân', zh: '防静电靠背旋转椅', en: 'ESD Swivel Chair with Footring', s_vi: 'Ghế xoay ESD', s_zh: 'ESD 靠背椅', s_en: 'ESD Swivel Chair' },
   STN_ESD_STOOL_01:     { vi: 'Ghế ESD thao tác', zh: '防静电圆凳', en: 'ESD Workshop Stool', s_vi: 'Ghế đẩu ESD', s_zh: 'ESD 圆凳', s_en: 'ESD Stool' },
   STN_ESD_TABLE_01:     { vi: 'Bàn phụ ESD 2 tầng', zh: '双层防静电辅助台', en: '2-Tier ESD Auxiliary Table', s_vi: 'Bàn phụ ESD 2T', s_zh: '双层 ESD 桌', s_en: '2-Tier ESD Table' },
   STN_IONIZER_01:       { vi: 'Quạt khử tĩnh điện để bàn', zh: '台式离子风机', en: 'Benchtop Ionizer Blower', s_vi: 'Quạt Ion để bàn', s_zh: '台式离子风机', s_en: 'Bench Ionizer' },
   STN_LINE_LEADER_01:   { vi: 'Trạm điều hành Line Leader (PC MES)', zh: '线长 MES 中控工位', en: 'Line Leader MES Workstation', s_vi: 'Trạm MES', s_zh: 'MES 线长台', s_en: 'MES Station' },
+  STN_LOW_ESD_STAND_01: { vi: 'Đôn thấp Inox mặt gỗ phủ ESD', zh: '矮式不锈钢木芯 ESD 垫台', en: 'Low-Profile Stainless Plywood ESD Stand', s_vi: 'Đôn thấp ESD', s_zh: '矮式 ESD 台', s_en: 'Low ESD Stand' },
   STN_PACKING_BENCH_01:    { vi: 'Bàn đóng gói cuối chuyền (Full phụ kiện)', zh: '线尾全配包装工作台', en: 'End-of-Line Packing Workbench', s_vi: 'Bàn đóng gói', s_zh: '包装工作台', s_en: 'Packing Bench' },
   STN_QC_MICROSCOPE_01:    { vi: 'Bàn QC Kính hiển vi & Đèn lúp', zh: 'QC 显微镜检测台', en: 'QC Microscope Inspection Bench', s_vi: 'Bàn QC Hiển vi', s_zh: 'QC 显微镜台', s_en: 'QC Microscope' },
+  STN_SMALL_ESD_TABLE_01:  { vi: 'Bàn Inox nhỏ 2 tầng mặt ESD', zh: '不锈钢小型双层 ESD 桌', en: 'Compact 2-Tier Stainless ESD Table', s_vi: 'Bàn Inox 2T ESD', s_zh: '小型双层桌', s_en: 'Small 2-Tier ESD' },
   STN_SOLDER_FUME_HOOD_01: { vi: 'Chụp hút hàn', zh: '台式焊锡抽烟罩', en: 'Solder Fume Hood', s_vi: 'Chụp hút hàn', s_zh: '台式焊锡抽烟罩', s_en: 'Solder Fume Hood' },
   STN_SOLDER_HAND_01:      { vi: 'Trạm hàn tay có hút khói', zh: '带烟雾净化手工焊台', en: 'Manual Soldering Station w/ Fume Extractor', s_vi: 'Trạm hàn tay', s_zh: '手工焊台', s_en: 'Solder Station' },
 
-  // --- STR (11 + Parametric) ---
+  // --- STR (12 + Parametric) ---
   STR_BURNIN_CART_01:   { vi: 'Xe Burn-In', zh: '多层老化推车', en: 'Burn-In Cart', s_vi: 'Xe Burn-In', s_zh: '多层老化推车', s_en: 'Burn-In Cart' },
   STR_CHEM_FRIDGE_01:   { vi: 'Tủ hóa chất & kem', zh: '防爆柜与锡膏冷藏柜', en: 'Paste Fridge & Chem', s_vi: 'Tủ hóa chất & kem', s_zh: '防爆柜与锡膏冷藏柜', s_en: 'Paste Fridge & Chem' },
   STR_DRY_CABINET_01:   { vi: 'Tủ chống ẩm linh kiện ESD (Dry Cabinet)', zh: 'ESD 元器件防潮柜', en: 'ESD Dry Storage Cabinet', s_vi: 'Tủ chống ẩm ESD', s_zh: 'ESD 防潮柜', s_en: 'ESD Dry Cabinet' },
@@ -139,6 +149,7 @@ export const ASSET_NAMES_I18N = {
   STR_JIG_CART_01:      { vi: 'Xe đẩy kệ chứa Jig chuyên dụng', zh: '治具专用周转推车', en: 'Dedicated Jig Storage Cart', s_vi: 'Xe đẩy chứa Jig', s_zh: '治具推车', s_en: 'Jig Storage Cart' },
   STR_MAT_SHELF_01:     { vi: 'Kệ giá liệu mái nhà (1-2T)', zh: '产线人字形物料架 (1-2层)', en: 'Line-Side Material Shelf Rack (1-2T)', s_vi: 'Kệ giá liệu 1-2T', s_zh: '人字物料架', s_en: 'Material Rack' },
   STR_PALLET_RACK_01:   { vi: 'Kệ kho Selective 3 tầng (Heavy Pallet Rack)', zh: '重型三层横梁式托盘货架', en: '3-Tier Heavy Selective Pallet Rack', s_vi: 'Kệ Pallet 3 tầng', s_zh: '重型托盘货架', s_en: 'Selective Rack' },
+  STR_PCB_RACK_CART_01: { vi: 'Xe đẩy rack bản mạch PCB ESD', zh: 'ESD PCB 插板周转推车', en: 'ESD PCB Slotted Rack Cart', s_vi: 'Xe đẩy PCB ESD', s_zh: 'PCB 周转车', s_en: 'PCB Rack Cart' },
   STR_SHELF_MEDIUM_01:  { vi: 'Kệ trung tải 4 tầng đựng linh kiện', zh: '四层中型元器件货架', en: '4-Tier Medium-Duty Parts Shelf', s_vi: 'Kệ trung tải 4T', s_zh: '四层中型货架', s_en: '4-Tier Shelf' },
   STR_SMD_REEL_RACK_01: { vi: 'Kệ cuộn SMD', zh: 'SMD料盘货架', en: 'SMD Reel Rack', s_vi: 'Kệ cuộn SMD', s_zh: 'SMD料盘货架', s_en: 'SMD Reel Rack' },
   STR_TOOL_CABINET_01:  { vi: 'Tủ dụng cụ cơ khí 7 ngăn có khóa', zh: '七抽带锁机械工具柜', en: '7-Drawer Lockable Tool Cabinet', s_vi: 'Tủ dụng cụ 7 ngăn', s_zh: '七抽工具柜', s_en: 'Tool Cabinet' },

@@ -2235,6 +2235,13 @@ export async function loadAssetContracts(store) {
 function shapeHintFromContract(c) {
   if (c.parametric?.moduleId) return 'parametric_module';
   const id = String(c.asset_id || '');
+  if (c.traits?.wall_opening === 'window' || id === 'FAC_WINDOW_ALU_DARK_01') return 'window';
+  if (
+    c.traits?.wall_opening === 'door' ||
+    id === 'FAC_DOOR_STEEL_DBL_01' ||
+    id === 'FAC_DOOR_GLASS_FROST_DBL_01' ||
+    id === 'FAC_DOOR_WOOD_SIDELITE_01'
+  ) return 'door';
   if (id === 'OPR_CROWD_GROUP_01' || c.traits?.crowd_group) return 'crowd_group';
   if (id === 'FAC_FREIGHT_ELEVATOR_01' || c.traits?.elevator) return 'elevator';
   if (id === 'OPR_MULTI_LOGISTICS_01' || c.traits?.multi_purpose_op) return 'forklift';
@@ -2248,7 +2255,7 @@ function shapeHintFromContract(c) {
   if (id.startsWith('STR_') && id.includes('_CART_')) return 'cart';
   if (id.startsWith('STR_')) return 'rack';
   if (id.includes('STOOL') || id.includes('CHAIR')) return 'stool';
-  if (id.startsWith('STN_ESD_TABLE')) return 'aux_table';
+  if (id.startsWith('STN_ESD_TABLE') || id === 'STN_SMALL_ESD_TABLE_01' || id === 'STN_LOW_ESD_STAND_01') return 'aux_table';
   if (id.startsWith('STN_IONIZER')) return 'accessory';
   if (id.startsWith('STN_')) return 'workstation';
   if (id.includes('REFLOW') || id.includes('CURING') || id.includes('BURNIN') || id.includes('WAVE_SOLDER')) return 'oven';
@@ -2440,6 +2447,11 @@ export function contractToTemplate(contract) {
   const ports = traits.snap_ports || [];
 
   const isOffice = Boolean(traits.office || String(contract.asset_id || '').startsWith('FAC_OFFICE_'));
+  const wallOpening = traits.wall_opening || null;
+  const mount = wallOpening ? 'wall' : 'floor';
+  const elevation = wallOpening
+    ? Math.max(0, Math.round((Number(traits.default_elevation_m) || (wallOpening === 'window' ? 1.0 : 0)) * 1000))
+    : 0;
   const domain = isOffice
     ? 'office'
     : (contract.group_id === 1 || contract.group_id === 2 || contract.group_id === 8)
@@ -2464,13 +2476,13 @@ export function contractToTemplate(contract) {
     contract: JSON.parse(JSON.stringify(contract)),
     name: contract.name || contract.display_name || contract.asset_id,
     codePrefix: contract.asset_id.split('_')[0] || 'EQ',
-    layer: isOffice ? '9_OFFICE' : grp.layer,
+    layer: isOffice && !wallOpening ? '9_OFFICE' : grp.layer,
     color: contract.placeholder?.color || grp.color,
     l,
     w,
     h,
-    mount: 'floor',
-    elevation: 0,
+    mount,
+    elevation,
     hasInOutPorts: ports.length > 0,
     containerKind: traits.container_kind || (traits.auto_input ? 'input' : undefined),
     autoInput: false,
@@ -2488,13 +2500,133 @@ export function contractToTemplate(contract) {
       ...(traits.elevator ? ['thang may', 'elevator', 'lift', 'da tang', 'nang ha'] : []),
       ...(traits.container_kind === 'jig' ? ['jig', 'khay jig', 'xe jig'] : []),
       ...(isOffice ? ['van phong', 'ban', 'may tinh', 'office', 'desk', 'pc'] : []),
+      ...(wallOpening === 'window' ? ['cua so', 'window', 'kinh'] : []),
+      ...(wallOpening === 'door' ? ['cua di', 'door', 'cua'] : []),
       ...(contract.group_id === 10 ? ['ha tang', 'nha xuong', 'phong sach', 'cua', 'dock'] : []),
       ...(contract.group_id === 9 ? ['5s', 'an toan', 'pccc', 'andon', 'plc', 'sac'] : [])
     ],
-    workers: contract.group_id === 6 && contract.asset_id.startsWith('STN_') ? 1 : 0,
+    workers:
+      contract.group_id === 6 &&
+      contract.asset_id.startsWith('STN_') &&
+      !contract.asset_id.includes('TABLE') &&
+      !contract.asset_id.includes('STAND') &&
+      !contract.asset_id.includes('STOOL') &&
+      !contract.asset_id.includes('CHAIR') &&
+      !contract.asset_id.includes('IONIZER') &&
+      !contract.asset_id.includes('HOOD')
+        ? 1
+        : 0,
     cycle: traits.processor?.cycle_time_s ?? 0,
     power: 0.5
   };
+}
+
+/**
+ * Danh sách kiểu thân / vỏ tùy chọn không phình danh mục (Wave 58) cho băng tải và bàn test.
+ * Trả về mảng `[{ value, i18nKey }]` hoặc `null` nếu thiết bị không có biến thể vỏ.
+ */
+export function getBodyStyleOptionsForPart(part) {
+  if (!part) return null;
+  const aid = String(part.assetId || '');
+  if (aid === 'CNV_CURVE_90_01' || aid === 'CNV_CURVE_180_01' || part.moduleId === 'curved_conveyor') {
+    return [
+      { value: 'default', i18nKey: 'style_conv_curve_belt' },
+      { value: 'curve_roller', i18nKey: 'style_conv_curve_roller' }
+    ];
+  }
+  if (
+    aid === 'CNV_JIG_XFER_CROSS_01' ||
+    aid === 'CNV_JIG_RETURN_HORIZ_01' ||
+    aid === 'CNV_TRANSFER_T_01' ||
+    aid === 'CNV_BELT_1M_01' ||
+    aid === 'CNV_PTH_CHAIN_01' ||
+    aid === 'CNV_ROLLER_2M_01' ||
+    part.moduleId === 'belt_conveyor_1m' ||
+    part.moduleId === 'jig_xfer_cross_conveyor' ||
+    part.moduleId === 'jig_return_horiz_conveyor' ||
+    part.moduleId === 'pth_chain_conveyor'
+  ) {
+    return [
+      { value: 'default', i18nKey: 'style_conv_default' },
+      { value: 'enclosure_closed', i18nKey: 'style_conv_enclosure_closed' },
+      { value: 'enclosure_open_hmi', i18nKey: 'style_conv_enclosure_open_hmi' },
+      { value: 'chain_track', i18nKey: 'style_conv_chain_track' }
+    ];
+  }
+  if (
+    aid === 'STN_BENCH_ASM_01' ||
+    aid === 'STN_ESD_TABLE_01' ||
+    aid === 'STN_PACKING_BENCH_01' ||
+    aid === 'STN_QC_MICROSCOPE_01' ||
+    aid === 'STN_SOLDER_HAND_01'
+  ) {
+    return [
+      { value: 'default', i18nKey: 'style_bench_default' },
+      { value: 'test_bench_light', i18nKey: 'style_bench_test_light' },
+      { value: 'test_bench_dark', i18nKey: 'style_bench_test_dark' }
+    ];
+  }
+  return null;
+}
+
+const _NO_AUTO_RISER_IDS = new Set([
+  'MCH_LABEL_PRINTER_01',
+  'MCH_CLAMSHELL_ICT_01',
+  'MCH_DEPANEL_V_CUT_01',
+  'MCH_MANUAL_JIG_BENCH_01',
+  'MCH_RF_SHIELD_BOX_01',
+  'MCH_PRESS_PNEU_01',
+  'STN_IONIZER_01',
+  'STN_SOLDER_FUME_HOOD_01',
+  'STN_ESD_STOOL_01',
+  'STN_ESD_CHAIR_01',
+  'STN_LOW_ESD_STAND_01',
+  'CNV_CHAIN_TRACK_01'
+]);
+
+const _NO_AUTO_RISER_SHAPES = new Set([
+  'door', 'roller_door', 'window', 'column',
+  'stairs', 'stairs_l', 'stairs_u', 'railing',
+  'partition', 'partition_door', 'trash_chute', 'elevator',
+  'operator', 'crowd_group', 'multi_op_vehicle', 'waypoint_pin',
+  'forklift', 'agv', 'pallet', 'pallet_empty', 'carton', 'tote',
+  'stool', 'chair', 'accessory'
+]);
+
+/**
+ * Xác định thiết bị đặt sàn có hỗ trợ tự động kê 4 trụ thép nâng cao độ khi `z >= 20 mm`.
+ */
+export function supportsAutoRiserPillars(part) {
+  if (!part) return false;
+  if (part.mount === 'wall' || part.mount === 'ceiling') return false;
+  if (part.supportPartId || part.upperDeck || part.deckPos === 'upper') return false;
+  if (_NO_AUTO_RISER_SHAPES.has(String(part.shape || ''))) return false;
+  const aid = String(part.assetId || '');
+  if (_NO_AUTO_RISER_IDS.has(aid)) return false;
+  if (
+    aid.startsWith('PRD_') ||
+    aid.startsWith('CNT_') ||
+    aid.startsWith('JIG_') ||
+    aid.startsWith('OPR_') ||
+    aid.startsWith('VEH_') ||
+    aid.startsWith('LGC_') ||
+    aid.startsWith('FAC_')
+  ) {
+    return false;
+  }
+  if (Math.max(Number(part.l) || 0, Number(part.w) || 0) < 500) return false;
+  return Boolean(
+    aid.startsWith('MCH_') ||
+    aid.startsWith('STN_') ||
+    aid.startsWith('STR_') ||
+    aid.startsWith('CNV_') ||
+    part.shape === 'machine' ||
+    part.shape === 'oven' ||
+    part.shape === 'robot' ||
+    part.shape === 'workstation' ||
+    part.shape === 'conveyor' ||
+    part.shape === 'parametric_module'
+  );
 }
 
 const _effContractMemo = new WeakMap();
@@ -2507,6 +2639,7 @@ function _buildEffContractSig(part) {
   return (
     `${part.assetId || ''}|${part.tplId || ''}|${part.moduleId || ''}|${part.shape || ''}|${part.groupId || ''}|` +
     `${part.l || 0}|${part.w || 0}|${part.h || 0}|${part.hEnd ?? ''}|${part.color || ''}|${part.meshUrl || ''}|` +
+    `${part.bodyStyle || ''}|${part.autoRiserPillars ?? ''}|` +
     `${part.pitchCm ?? ''}|${part.pitchSec ?? ''}|${part.speedM_s ?? ''}|` +
     `${part.curveAngleDeg ?? ''}|${part.curveRadiusMm ?? ''}|${part.curveDir ?? ''}|${part.manualPush ?? ''}|` +
     `${part.hasInOutPorts ?? ''}|${part.cycle ?? ''}|${part.cycleTimeSec ?? ''}|${part.inputCycleSec ?? ''}|` +
@@ -2728,20 +2861,36 @@ function _computeEffectiveContractUncached(part) {
     const traits = part.traits
       ? JSON.parse(JSON.stringify({ ...base.traits, ...part.traits }))
       : JSON.parse(JSON.stringify(base.traits || {}));
-    const isBaseConv = String(base.asset_id || part.assetId || '').startsWith('CNV_');
+    const baseAid = String(base.asset_id || part.assetId || '');
+    const isBaseConv = baseAid.startsWith('CNV_');
+    const isChainTrack = baseAid === 'CNV_CHAIN_TRACK_01';
     if (isBaseConv) {
       ph.dimensions_m[1] = Hm;
+      if (isChainTrack) {
+        ph.dimensions_m[0] = Lm;
+        ph.dimensions_m[2] = Wm;
+      }
+      const effPortY = isChainTrack ? Math.max(0.05, Hm - 0.005) : Hm;
       if (Array.isArray(traits.snap_ports)) {
         for (const sp of traits.snap_ports) {
           if (sp && Array.isArray(sp.pos_m) && sp.pos_m.length >= 2) {
-            sp.pos_m[1] = Hm;
+            sp.pos_m[1] = effPortY;
+            if (isChainTrack) {
+              const sgn = (sp.dir?.[0] || 0) < 0 ? -1 : 1;
+              sp.pos_m[0] = Number((sgn * Lm * 0.5).toFixed(4));
+            }
           }
         }
       }
       if (Array.isArray(traits.conveyor_path?.waypoints_m)) {
-        for (const wp of traits.conveyor_path.waypoints_m) {
+        const wps = traits.conveyor_path.waypoints_m;
+        for (let wi = 0; wi < wps.length; wi++) {
+          const wp = wps[wi];
           if (Array.isArray(wp) && wp.length >= 2) {
-            wp[1] = Hm;
+            wp[1] = effPortY;
+            if (isChainTrack && wps.length === 2) {
+              wp[0] = Number(((wi === 0 ? -0.5 : 0.5) * Lm).toFixed(4));
+            }
           }
         }
       }
@@ -2964,6 +3113,14 @@ export function computeClearanceZonesAndClashes(parts, paths = [], filterLevelId
         const pz0 = p.z || 0, pz1 = pz0 + p.h;
         const oz0 = other.z || 0, oz1 = oz0 + other.h;
         if (oz0 >= pz1 - 30 || pz0 >= oz1 - 30) continue;
+
+        // Skip straddle-conveyor inspection machines (e.g. MCH_PREFLUX_AOI_01) spanning over a conveyor
+        const pStraddle = String(p.assetId || '') === 'MCH_PREFLUX_AOI_01' || Boolean(c.traits?.straddle_conveyor);
+        const oContract = getEffectiveContract(other);
+        const oStraddle = String(other.assetId || '') === 'MCH_PREFLUX_AOI_01' || Boolean(oContract.traits?.straddle_conveyor);
+        const pIsConv = String(p.assetId || '').startsWith('CNV_') || Boolean(c.traits?.conveyor_path && p.groupId === 5);
+        const oIsConv = String(other.assetId || '').startsWith('CNV_') || Boolean(oContract.traits?.conveyor_path && other.groupId === 5);
+        if ((pStraddle && oIsConv) || (oStraddle && pIsConv)) continue;
 
         // Skip mated port neighbor on the side where a snap_port faces them
         const ports = c.traits?.snap_ports || [];

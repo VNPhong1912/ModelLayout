@@ -74,6 +74,13 @@ export function createPartFromTemplate(tpl, overrides = {}) {
   const seqNum = overrides.seqNum || Math.floor(10 + Math.random() * 89);
   const cleanMoiRef = sanitizeMoiRef(overrides.moiRef ?? tpl?.moiRef);
   const cleanChutePath = sanitizeChutePath(overrides.chutePath ?? tpl?.chutePath);
+  const rawBodyStyle = overrides.bodyStyle !== undefined ? overrides.bodyStyle : tpl?.bodyStyle;
+  const cleanBodyStyle =
+    rawBodyStyle !== undefined && rawBodyStyle !== null
+      ? String(rawBodyStyle).trim().slice(0, 48)
+      : '';
+  const rawAutoRiser =
+    overrides.autoRiserPillars !== undefined ? overrides.autoRiserPillars : tpl?.autoRiserPillars;
   const rawHEnd = overrides.hEnd !== undefined ? overrides.hEnd : tpl?.hEnd;
   const hEndNum =
     rawHEnd !== undefined && rawHEnd !== null && rawHEnd !== '' && typeof rawHEnd !== 'boolean'
@@ -233,6 +240,8 @@ export function createPartFromTemplate(tpl, overrides = {}) {
         }
       : {}),
     ...((overrides.domain || tpl.domain) ? { domain: overrides.domain || tpl.domain } : {}),
+    ...(cleanBodyStyle ? { bodyStyle: cleanBodyStyle } : {}),
+    ...(typeof rawAutoRiser === 'boolean' ? { autoRiserPillars: rawAutoRiser } : {}),
     ...(Boolean(overrides.officeTag ?? tpl.officeTag) ? { officeTag: true } : {}),
     workers: overrides.workers ?? tpl.workers ?? 0,
     cycle: overrides.cycle ?? tpl.cycle ?? 0,
@@ -430,6 +439,14 @@ export function ensureMultiFloorSchema(project) {
       } else {
         p.hEnd = Math.max(200, Math.min(1800, Math.round(Number(p.hEnd))));
       }
+    }
+    if (p.bodyStyle !== undefined) {
+      const cleanStyle = typeof p.bodyStyle === 'string' ? p.bodyStyle.trim().slice(0, 48) : '';
+      if (cleanStyle) p.bodyStyle = cleanStyle;
+      else delete p.bodyStyle;
+    }
+    if (p.autoRiserPillars !== undefined && typeof p.autoRiserPillars !== 'boolean') {
+      delete p.autoRiserPillars;
     }
     if (
       p.shape === 'trash_chute' ||

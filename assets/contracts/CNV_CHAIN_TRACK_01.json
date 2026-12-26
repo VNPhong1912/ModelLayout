@@ -1,0 +1,72 @@
+{
+  "asset_id": "CNV_CHAIN_TRACK_01",
+  "group_id": 5,
+  "name": "Máng băng tải xích kẹp biên viền vàng",
+  "display_name": "Máng băng tải xích kẹp biên viền vàng",
+  "mesh_url": "./assets/glb/CNV_CHAIN_TRACK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      2.002,
+      0.13,
+      0.424
+    ],
+    "color": "#ca8a04"
+  },
+  "clearance_m": {
+    "front": 0.15,
+    "back": 0.15,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "editable_size": "lw",
+    "snap_ports": [
+      {
+        "id": "in_1",
+        "type": "inlet",
+        "pos_m": [
+          -1.0,
+          0.125,
+          0.0
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "out_1",
+        "type": "outlet",
+        "pos_m": [
+          1.0,
+          0.125,
+          0.0
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ]
+      }
+    ],
+    "conveyor_path": {
+      "waypoints_m": [
+        [
+          -1.0,
+          0.125,
+          0.0
+        ],
+        [
+          1.0,
+          0.125,
+          0.0
+        ]
+      ],
+      "speed_m_s": 0.32,
+      "pitch_cm": 30
+    }
+  }
+}

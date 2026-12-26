@@ -1,0 +1,52 @@
+{
+  "asset_id": "STN_SMALL_ESD_TABLE_01",
+  "group_id": 6,
+  "name": "Bàn Inox nhỏ 2 tầng mặt ESD",
+  "display_name": "Bàn Inox nhỏ 2 tầng mặt ESD",
+  "mesh_url": "./assets/glb/STN_SMALL_ESD_TABLE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.784,
+      0.76,
+      0.564
+    ],
+    "color": "#0f7b53"
+  },
+  "clearance_m": {
+    "front": 0.45,
+    "back": 0.15,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "editable_size": "lw",
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          0.0,
+          0.76,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      },
+      {
+        "id": "low_slot",
+        "pos_m": [
+          0.0,
+          0.19,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      }
+    ]
+  }
+}

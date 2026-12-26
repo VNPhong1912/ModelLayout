@@ -1,0 +1,28 @@
+{
+  "asset_id": "FAC_WINDOW_ALU_DARK_01",
+  "group_id": 10,
+  "name": "Cửa sổ khung nhôm kính tối màu",
+  "display_name": "Cửa sổ khung nhôm kính tối màu",
+  "mesh_url": "./assets/glb/FAC_WINDOW_ALU_DARK_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.8,
+      1.0,
+      0.14
+    ],
+    "color": "#334155"
+  },
+  "clearance_m": {
+    "front": 0.1,
+    "back": 0.1,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "wall_opening": "window",
+    "default_elevation_m": 1.0,
+    "editable_size": "lwh"
+  }
+}

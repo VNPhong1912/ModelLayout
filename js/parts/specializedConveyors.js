@@ -38,7 +38,8 @@ function getSpecializedMats(THREE) {
   };
   pool = {
     rollerTeal: mk('#0f5c5c', 0.36, 0.38),
-    transferTeal: mk('#0d6e6e', 0.34, 0.38)
+    transferTeal: mk('#0d6e6e', 0.34, 0.38),
+    rollerFrameWhite: mk('#e4e7ec', 0.12, 0.36)
   };
   _specMatCache.set(THREE, pool);
   return pool;
@@ -904,13 +905,169 @@ export const CURVED_CONVEYOR_MODULE = {
   name: 'Băng tải cong tham số (30°–180°)',
   build3D(THREE, part) {
     const mats = getMechanicalMaterials(THREE);
+    const specMats = getSpecializedMats(THREE);
     const spec = computeCurvedConveyorSpec(part);
+    const isRollerCurve = String(part?.bodyStyle || '') === 'curve_roller';
     const g = new THREE.Group();
     const arcGroup = new THREE.Group();
     arcGroup.position.set(spec.pivotX, 0, spec.pivotZ);
     g.add(arcGroup);
 
     const segs = Math.max(14, Math.round(spec.angleDeg / 4));
+
+    if (isRollerCurve) {
+      // ======================================================================
+      // BIẾN THỂ BĂNG TẢI CONG CON LĂN CÔN INOX (bodyStyle: 'curve_roller')
+      // Khung thép chữ C sơn tĩnh điện xám sáng + yếm che truyền động ngoài
+      // + dãy con lăn côn Inox xước bố trí theo bán kính (đỉnh phẳng đúng spec.hM)
+      // ======================================================================
+      const railThk = 0.032;
+      const skirtThk = 0.014;
+      const railH = 0.096;
+      const yRailTop = spec.hM - 0.004;
+      const yRailBot = yRailTop - railH;
+      const legTopY = Math.max(0.062, yRailBot);
+      const flangeH = 0.012;
+      const webThk = 0.013;
+
+      // 1. Khung sườn chữ C cong mép ngoài & mép trong (sơn tĩnh điện trắng xám #e4e7ec)
+      // Mép ngoài (C-channel)
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut, spec.rOut + railThk, spec.a0, spec.a1, flangeH, yRailTop - flangeH, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut, spec.rOut + railThk, spec.a0, spec.a1, flangeH, yRailBot, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut + railThk - webThk, spec.rOut + railThk, spec.a0, spec.a1, railH, yRailBot, segs, specMats.rollerFrameWhite));
+      // Yếm che hộp truyền động dọc cung ngoài + chỉ viền thép tối phía dưới
+      const skirtH = Math.min(0.116, Math.max(railH, spec.hM - 0.088));
+      const skirtTopY = yRailTop + 0.008;
+      const skirtBotY = Math.max(0.060, skirtTopY - skirtH);
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut + railThk, spec.rOut + railThk + skirtThk, spec.a0, spec.a1, Math.max(0.04, skirtTopY - skirtBotY), skirtBotY, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut + railThk + skirtThk - 0.004, spec.rOut + railThk + skirtThk + 0.003, spec.a0, spec.a1, 0.014, skirtBotY + 0.006, segs, mats.darkCharcoal));
+      // Viền gờ Inox chắn sản phẩm mép ngoài
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rOut + 0.004, spec.rOut + 0.016, spec.a0, spec.a1, 0.018, spec.hM - 0.004, segs, mats.stainless));
+
+      // Mép trong (C-channel)
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rIn - railThk, spec.rIn, spec.a0, spec.a1, flangeH, yRailTop - flangeH, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rIn - railThk, spec.rIn, spec.a0, spec.a1, flangeH, yRailBot, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rIn - railThk, spec.rIn - railThk + webThk, spec.a0, spec.a1, railH, yRailBot, segs, specMats.rollerFrameWhite));
+      arcGroup.add(makeArcExtrudeMesh(THREE, spec.rIn - 0.016, spec.rIn - 0.004, spec.a0, spec.a1, 0.012, spec.hM - 0.004, segs, mats.galvanizedSteel));
+
+      // 2. Dầm giằng hướng tâm đầu vào/ra & sườn gia cường gầm dưới dãy con lăn
+      const nRibs = Math.max(3, Math.round(spec.angleDeg / 30) + 1);
+      const ribLen = Math.max(0.20, spec.beltW + railThk * 1.4);
+      for (let i = 0; i < nRibs; i++) {
+        const a = spec.a0 + (spec.theta * i) / (nRibs - 1);
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const isEnd = i === 0 || i === nRibs - 1;
+        const rib = addBox(
+          THREE,
+          arcGroup,
+          ribLen,
+          isEnd ? 0.036 : 0.022,
+          isEnd ? 0.026 : 0.024,
+          spec.radiusM * ca,
+          yRailBot + (isEnd ? 0.022 : 0.016),
+          spec.radiusM * sa,
+          isEnd ? specMats.rollerFrameWhite : mats.galvanizedSteel
+        );
+        rib.rotation.y = -a;
+      }
+
+      // 3. Dãy con lăn côn Inox xước bố trí theo bán kính (đỉnh con lăn phẳng ngang đúng spec.hM)
+      const rStart = spec.rIn + 0.008;
+      const rEnd = spec.rOut - 0.008;
+      const rollerLen = Math.max(0.22, rEnd - rStart);
+      const rMid = (rStart + rEnd) * 0.5;
+      const rMidCone = 0.025;
+      const rInnerCone = Math.max(0.015, Math.min(0.024, rMidCone * (rStart / Math.max(0.20, rMid))));
+      const rOuterCone = Math.max(rInnerCone + 0.006, Math.min(0.036, rMidCone * (rEnd / Math.max(0.20, rMid))));
+
+      // Nghiêng trục côn 1 góc alpha = atan2(rOuterCone - rInnerCone, rollerLen) để đường sinh đỉnh nằm ngang 100% tại y = spec.hM
+      const taperAlpha = Math.atan2(rOuterCone - rInnerCone, rollerLen);
+      const topLocalY = ((rInnerCone + rOuterCone) * 0.5) * Math.cos(taperAlpha);
+      const rollerCenterY = spec.hM - topLocalY;
+
+      const coneGeo = new THREE.CylinderGeometry(rInnerCone, rOuterCone, rollerLen, 12);
+      coneGeo.rotateZ(Math.PI * 0.5 - taperAlpha);
+      const axleGeo = new THREE.CylinderGeometry(0.007, 0.007, spec.beltW + railThk * 0.8, 8);
+      axleGeo.rotateZ(Math.PI * 0.5 - taperAlpha);
+      const collarGeo = new THREE.CylinderGeometry(rInnerCone * 0.72, rInnerCone * 0.72, 0.012, 10);
+      collarGeo.rotateZ(Math.PI * 0.5 - taperAlpha);
+
+      const dThetaOut = (rOuterCone * 2 + 0.018) / Math.max(0.25, rEnd);
+      const dThetaIn = (rInnerCone * 2 + 0.010) / Math.max(0.12, rStart);
+      const minDTheta = Math.max(dThetaOut, dThetaIn);
+      const nRollers = Math.max(4, Math.min(36, Math.floor(spec.theta / minDTheta) + 1));
+      const angPad = Math.min(0.045, spec.theta * 0.08);
+      const angSpan = Math.max(0.08, spec.theta - angPad * 2);
+
+      const rg = new THREE.Group();
+      rg.name = 'roller_group';
+      rg.userData.localAxlePivot = false;
+      for (let i = 0; i < nRollers; i++) {
+        const a = nRollers === 1
+          ? (spec.a0 + spec.theta * 0.5)
+          : (spec.a0 + angPad + (angSpan * i) / (nRollers - 1));
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const rx = rMid * ca;
+        const rz = rMid * sa;
+
+        const rol = new THREE.Mesh(coneGeo, mats.stainless);
+        rol.position.set(rx, rollerCenterY, rz);
+        rol.rotation.y = -a;
+        rol.castShadow = true;
+        rol.receiveShadow = true;
+        rg.add(rol);
+
+        const axle = new THREE.Mesh(axleGeo, mats.galvanizedSteel);
+        axle.position.set(rx, rollerCenterY, rz);
+        axle.rotation.y = -a;
+        rg.add(axle);
+
+        // Bạc ổ bi đầu trong con lăn
+        const col = new THREE.Mesh(collarGeo, mats.bearingCast);
+        col.position.set((rStart - 0.002) * ca, rollerCenterY + (rollerLen * 0.5) * Math.sin(taperAlpha), (rStart - 0.002) * sa);
+        col.rotation.y = -a;
+        rg.add(col);
+      }
+      arcGroup.add(rg);
+
+      // 4. Chân khung ống lồng tăng chỉnh theo bán kính (tương thích 220–1800mm)
+      const nLegPairs = Math.max(2, Math.min(6, Math.round(spec.angleDeg / 45) + 1));
+      for (let i = 0; i < nLegPairs; i++) {
+        const t = nLegPairs === 1 ? 0.5 : (0.06 + (0.88 * i) / (nLegPairs - 1));
+        const a = spec.a0 + spec.theta * t;
+        addProportionalCurvedLegPair(THREE, arcGroup, a, spec.rIn - 0.014, spec.rOut + 0.014, legTopY, mats, {
+          postW: 0.038,
+          matPost: specMats.rollerFrameWhite,
+          matCross: specMats.rollerFrameWhite,
+          matGusset: mats.castAluminum
+        });
+      }
+
+      // 5. Động cơ truyền động con lăn treo gọn dưới cung giữa (giới hạn an toàn >= 0.065m trên sàn)
+      const midA = spec.a0 + spec.theta * 0.5;
+      const isLowCurve = spec.hM < 0.45;
+      const motRPos = spec.radiusM + spec.beltW * 0.12;
+      const motX = motRPos * Math.cos(midA);
+      const motZ = motRPos * Math.sin(midA);
+      if (isLowCurve) {
+        const motY = Math.max(0.065, Math.min(legTopY - 0.036, spec.hM - 0.145));
+        const mot = addCyl(THREE, arcGroup, 0.032, 0.15, motX, motY, motZ, mats.motorBody, 'z', 14);
+        mot.rotation.y = -midA;
+      } else {
+        const motH = 0.16;
+        const motY = Math.max(0.065 + motH * 0.5, legTopY - 0.090);
+        addCyl(THREE, arcGroup, 0.052, motH, motX, motY, motZ, mats.motorBody, 'y', 14);
+        const gb = addBox(THREE, arcGroup, 0.088, 0.068, 0.088, motX, Math.min(legTopY - 0.036, motY + 0.065), motZ, mats.gearbox);
+        gb.rotation.y = -midA;
+      }
+
+      const cacheSig = `curved_conv_roller|${spec.angleDeg.toFixed(2)}|${spec.radiusM.toFixed(4)}|${spec.beltW.toFixed(4)}|${spec.hM.toFixed(4)}`;
+      mergeConveyorStaticMeshes(THREE, g, cacheSig);
+      return g;
+    }
+
     const railThk = 0.036;
     const legTopY = Math.max(0.062, spec.hM - 0.104);
 
@@ -968,6 +1125,7 @@ export const CURVED_CONVEYOR_MODULE = {
   },
   build2D(part) {
     const spec = computeCurvedConveyorSpec(part);
+    const isRollerCurve = String(part?.bodyStyle || '') === 'curve_roller';
     const steps = Math.max(12, Math.round(spec.angleDeg / 8));
     const outerPts = [];
     const innerPts = [];
@@ -979,11 +1137,27 @@ export const CURVED_CONVEYOR_MODULE = {
       innerPts.push([(spec.pivotX + (spec.rIn - 0.036) * ca) * 1000, (spec.pivotZ + (spec.rIn - 0.036) * sa) * 1000]);
     }
     const ringPts = [...outerPts, ...innerPts.slice().reverse()];
+    const polylines = [
+      { pts: ringPts, closed: true },
+      { pts: spec.waypoints.map(wp => [wp[0] * 1000, wp[2] * 1000]), closed: false }
+    ];
+    if (isRollerCurve) {
+      const nLines = Math.max(4, Math.min(28, Math.round(spec.angleDeg / 7) + 1));
+      for (let i = 0; i < nLines; i++) {
+        const a = spec.a0 + (spec.theta * (0.05 + (0.90 * i) / Math.max(1, nLines - 1)));
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        polylines.push({
+          pts: [
+            [(spec.pivotX + (spec.rIn + 0.01) * ca) * 1000, (spec.pivotZ + (spec.rIn + 0.01) * sa) * 1000],
+            [(spec.pivotX + (spec.rOut - 0.01) * ca) * 1000, (spec.pivotZ + (spec.rOut - 0.01) * sa) * 1000]
+          ],
+          closed: false
+        });
+      }
+    }
     return {
-      polylines: [
-        { pts: ringPts, closed: true },
-        { pts: spec.waypoints.map(wp => [wp[0] * 1000, wp[2] * 1000]), closed: false }
-      ],
+      polylines,
       circles: []
     };
   }

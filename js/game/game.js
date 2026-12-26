@@ -63,6 +63,8 @@ import {
   isOperatorPushedVehicle,
   isChairPart,
   getEditableSizeMode,
+  getBodyStyleOptionsForPart,
+  supportsAutoRiserPillars,
   isCrowdGroupPart,
   isWaypointPinPart,
   isSemiAutoGlueDispenserPart,
@@ -1387,6 +1389,13 @@ function findBlocker(cand, excludeSet = new Set(), supportPartId = null) {
       if (centerDist >= minSpan) continue;
     }
 
+    // Cho phép máy kiểm tra chui gầm băng tải (VD: MCH_PREFLUX_AOI_01) đặt trùm trực tiếp lên băng tải
+    const candStraddle = cand.assetId === 'MCH_PREFLUX_AOI_01' || Boolean(cand.traits?.straddle_conveyor || cand.contract?.traits?.straddle_conveyor);
+    const effStraddle = effP.assetId === 'MCH_PREFLUX_AOI_01' || Boolean(effP.traits?.straddle_conveyor || effP.contract?.traits?.straddle_conveyor);
+    if ((candStraddle && isAnyConveyorPart(effP)) || (effStraddle && isAnyConveyorPart(cand))) {
+      continue;
+    }
+
     // Cho phép lan can / vách ngăn nối góc 90° hoặc đầu-cuối, và cầu thang nối chiếu nghỉ không báo va chạm giả
     if ((isRailingPart(cand) && (isRailingPart(effP) || isStairPart(effP))) ||
         (isPartitionPart(cand) && isPartitionPart(effP)) ||
@@ -1554,8 +1563,8 @@ function setGhostValid(valid) {
 }
 
 function defaultElevationFor(spec) {
-  if (spec.mount === 'ceiling') return spec.elevation || 2800;
-  if (spec.mount === 'wall') return spec.elevation ?? 0;
+  if (spec.mount === 'ceiling') return spec.elevation ?? spec.z ?? 2800;
+  if (spec.mount === 'wall') return spec.elevation ?? spec.z ?? 0;
   return 0;
 }
 
@@ -1648,7 +1657,9 @@ function updateCandidate(clientX, clientY, spec, excludeSet = new Set(), altBypa
 
   let elevZ = isMovingSlimAux
     ? (spec.z || (st.moveOrigDeckPos === 'lower' ? 580 : 800))
-    : defaultElevationFor(spec);
+    : (st.mode === 'movePart' && !spec.supportPartId && Number(spec.z) > 0)
+      ? Number(spec.z)
+      : defaultElevationFor(spec);
 
   const cand = {
     ...spec,
@@ -3374,7 +3385,7 @@ function isStretchableConveyor(part) {
   if (!part) return false;
   if (isFixedNonStretchConveyor(part) || isCurvedConveyorPart(part)) return false;
   const aid = String(part.assetId || '');
-  if (aid === 'CNV_BALL_TRANSFER_01') return false; // Chỉnh bằng hàng Dài × Rộng chuẩn
+  if (aid === 'CNV_BALL_TRANSFER_01' || aid === 'CNV_CHAIN_TRACK_01') return false; // Chỉnh bằng hàng Dài × Rộng chuẩn
   if (
     aid === 'CNV_PTH_CHAIN_01' ||
     aid === 'CNV_WHEEL_MANUAL_01' ||
@@ -4313,6 +4324,115 @@ function updateSelToolbar() {
         if (document.activeElement !== selEl && selEl.value !== curVal) {
           selEl.value = curVal;
         }
+      }
+    }
+  }
+
+  // Chọn nhanh Kiểu thân / vỏ cho Băng tải (Vỏ kín đầu chuyền, Vỏ hở HMI, Con lăn côn, Máng xích) & Bàn Test (Sáng / Tối)
+  const bodyStyleOpts = getBodyStyleOptionsForPart(p);
+  const showBodyStyle = Array.isArray(bodyStyleOpts) && bodyStyleOpts.length > 0;
+  let bodyStyleRow = document.getElementById('selBodyStyleRow');
+  if (showBodyStyle && !bodyStyleRow && singleBody) {
+    bodyStyleRow = document.createElement('div');
+    bodyStyleRow.id = 'selBodyStyleRow';
+    bodyStyleRow.className = 'sel-mini-row';
+    bodyStyleRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;';
+    bodyStyleRow.innerHTML = `<span id="lblBodyStyle" style="opacity:.78;white-space:nowrap;"></span><select id="selBodyStyle" style="flex:1;min-width:128px;padding:2px 6px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;"></select>`;
+    singleBody.appendChild(bodyStyleRow);
+    bodyStyleRow.querySelector('#selBodyStyle')?.addEventListener('change', (ev) => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1) return;
+      const target = curSel[0];
+      const val = String(ev.target.value || 'default').trim();
+      store.snapshot();
+      if (!val || val === 'default') delete target.bodyStyle;
+      else {
+        target.bodyStyle = val;
+        if (val === 'enclosure_closed' || val === 'enclosure_open_hmi' || val === 'chain_track') {
+          delete target.hEnd;
+        }
+      }
+      store.emit('geometry');
+      if (isAnyConveyorPart(target) && (workspaceMode === 'sim' || simEngine.simTime > 0)) {
+        simEngine.rebuildNetwork();
+      }
+      updateSelToolbar();
+    });
+  }
+  if (bodyStyleRow) {
+    bodyStyleRow.classList.toggle('hidden', !showBodyStyle);
+    if (showBodyStyle) {
+      const lbl = bodyStyleRow.querySelector('#lblBodyStyle');
+      const selEl = bodyStyleRow.querySelector('#selBodyStyle');
+      if (lbl) lbl.textContent = t('prop_body_style');
+      if (selEl) {
+        const sig = bodyStyleOpts.map(o => `${o.value}:${t(o.i18nKey)}`).join('|');
+        if (selEl.dataset.styleSig !== sig) {
+          selEl.dataset.styleSig = sig;
+          selEl.innerHTML = bodyStyleOpts
+            .map(o => `<option value="${_escRes(o.value)}">${_escRes(t(o.i18nKey))}</option>`)
+            .join('');
+        }
+        const curStyle = p.bodyStyle || 'default';
+        if (document.activeElement !== selEl && selEl.value !== curStyle) {
+          selEl.value = curStyle;
+        }
+      }
+    }
+  }
+
+  // Cao độ chân Z (m) + Trụ thép kê chân tự động (mặc định BẬT khi Z > 0) cho máy & thiết bị đặt sàn
+  const showElevRiser = supportsAutoRiserPillars(p);
+  let elevRiserRow = document.getElementById('selElevRiserRow');
+  if (showElevRiser && !elevRiserRow && singleBody) {
+    elevRiserRow = document.createElement('div');
+    elevRiserRow.id = 'selElevRiserRow';
+    elevRiserRow.className = 'sel-mini-row';
+    elevRiserRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;';
+    elevRiserRow.innerHTML = `
+      <span id="lblEquipElevZ" style="opacity:.78;white-space:nowrap;"></span>
+      <input type="number" id="inpEquipElevZM" step="0.05" min="0" max="4" style="width:62px;padding:2px 5px;border-radius:6px;font-size:11px;border:1px solid rgba(148,163,184,0.45);background:rgba(255,255,255,0.88);color:#0f172a;" />
+      <span style="opacity:.65;">m</span>
+      <button type="button" id="btnToggleRiserPillars" class="mini-btn" style="padding:2px 7px;font-size:11px;border-radius:6px;cursor:pointer;"></button>
+    `;
+    singleBody.appendChild(elevRiserRow);
+    elevRiserRow.querySelector('#inpEquipElevZM')?.addEventListener('change', (ev) => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1) return;
+      const target = curSel[0];
+      const raw = parseFloat(String(ev.target.value).replace(',', '.'));
+      if (Number.isNaN(raw) || raw < 0) return;
+      const mm = raw >= 150 ? Math.round(raw) : Math.round(raw * 1000);
+      const nextZ = Math.max(0, Math.min(4000, mm));
+      store.updatePart(target.id, { z: nextZ }, true);
+      updateSelToolbar();
+    });
+    elevRiserRow.querySelector('#btnToggleRiserPillars')?.addEventListener('click', () => {
+      const curSel = store.getSelectedParts();
+      if (curSel.length !== 1) return;
+      const target = curSel[0];
+      const curOn = target.autoRiserPillars !== false;
+      store.updatePart(target.id, { autoRiserPillars: !curOn }, true);
+      updateSelToolbar();
+    });
+  }
+  if (elevRiserRow) {
+    elevRiserRow.classList.toggle('hidden', !showElevRiser);
+    if (showElevRiser) {
+      const lblZ = elevRiserRow.querySelector('#lblEquipElevZ');
+      const inpZ = elevRiserRow.querySelector('#inpEquipElevZM');
+      const btnRiser = elevRiserRow.querySelector('#btnToggleRiserPillars');
+      const curZMm = Math.max(0, Math.round(Number(p.z) || 0));
+      if (lblZ) lblZ.textContent = t('prop_elev_z');
+      if (inpZ && document.activeElement !== inpZ) {
+        inpZ.value = (curZMm / 1000).toFixed(2).replace(/\.?0+$/, '');
+      }
+      if (btnRiser) {
+        const hasElev = curZMm >= 20;
+        const riserOn = p.autoRiserPillars !== false;
+        btnRiser.classList.toggle('hidden', !hasElev);
+        btnRiser.classList.toggle('active', hasElev && riserOn);
+        btnRiser.textContent = `${t('prop_auto_riser')}: ${riserOn ? 'ON' : 'OFF'}`;
       }
     }
   }

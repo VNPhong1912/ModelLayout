@@ -1,0 +1,27 @@
+{
+  "asset_id": "FAC_DOOR_GLASS_FROST_DBL_01",
+  "group_id": 10,
+  "name": "Cửa kính mờ khung Inox 2 cánh",
+  "display_name": "Cửa kính mờ khung Inox 2 cánh",
+  "mesh_url": "./assets/glb/FAC_DOOR_GLASS_FROST_DBL_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.72,
+      2.264,
+      0.168
+    ],
+    "color": "#94a3b8"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.9,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "wall_opening": "door",
+    "editable_size": "lwh"
+  }
+}

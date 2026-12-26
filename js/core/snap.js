@@ -4211,11 +4211,16 @@ export function cleanAndMergeWallPathMm(newPoints = [], existingWallPaths = [], 
 export function isDoorPassThroughPart(part) {
   if (!part) return false;
   const aid = String(part.assetId || '');
+  const wallOpening = part.traits?.wall_opening || part.contract?.traits?.wall_opening;
+  if (wallOpening === 'door') return true;
   if (part.shape === 'door' || part.shape === 'roller_door') return true;
   if (
     aid === 'FAC_HIGHSPEED_DOOR_01' ||
     aid === 'FAC_HIGH_SPEED_DOOR_01' ||
     aid === 'FAC_CLEANROOM_DOOR_01' ||
+    aid === 'FAC_DOOR_STEEL_DBL_01' ||
+    aid === 'FAC_DOOR_GLASS_FROST_DBL_01' ||
+    aid === 'FAC_DOOR_WOOD_SIDELITE_01' ||
     aid === 'CNV_GATE_PASS_01'
   ) {
     return true;
@@ -4255,12 +4260,28 @@ export function isStaticParkedVehiclePart(part) {
 function _getDoorOpeningSpecM(part) {
   const aid = String(part.assetId || '');
   const isHighSpeed = aid === 'FAC_HIGHSPEED_DOOR_01' || aid === 'FAC_HIGH_SPEED_DOOR_01';
+  const isDoubleDoor = aid === 'FAC_DOOR_STEEL_DBL_01' || aid === 'FAC_DOOR_GLASS_FROST_DBL_01';
+  const isSideliteDoor = aid === 'FAC_DOOR_WOOD_SIDELITE_01';
+  const isFacDoor = aid.startsWith('FAC_DOOR_');
+  const phDims = part.contract?.placeholder?.dimensions_m || part.placeholder?.dimensions_m;
   const defL = isHighSpeed
     ? 3180
-    : (part.shape === 'roller_door' ? 3000 : (aid === 'FAC_CLEANROOM_DOOR_01' ? 1200 : 950));
+    : part.shape === 'roller_door'
+      ? 3000
+      : isDoubleDoor
+        ? 1800
+        : isSideliteDoor
+          ? 1400
+          : (aid === 'FAC_CLEANROOM_DOOR_01' || isFacDoor)
+            ? 1200
+            : 950;
   const defW = isHighSpeed ? 465 : 240;
-  const lM = Math.max(0.2, (Number(part.l) || defL) * 0.001);
-  const wM = Math.max(0.1, (Number(part.w) || defW) * 0.001);
+  const defH = isHighSpeed ? 3400 : (isFacDoor ? 2200 : 2150);
+  const phLmm = Array.isArray(phDims) && Number(phDims[0]) > 0 ? Number(phDims[0]) * 1000 : 0;
+  const phHmm = Array.isArray(phDims) && Number(phDims[1]) > 0 ? Number(phDims[1]) * 1000 : 0;
+  const phWmm = Array.isArray(phDims) && Number(phDims[2]) > 0 ? Number(phDims[2]) * 1000 : 0;
+  const lM = Math.max(0.2, (Number(part.l) || phLmm || defL) * 0.001);
+  const wM = Math.max(0.1, (Number(part.w) || phWmm || defW) * 0.001);
   const rad = degToRad(Number(part.rotDeg) || 0);
   const cosR = Math.cos(rad);
   const sinR = Math.sin(rad);
@@ -4270,7 +4291,7 @@ function _getDoorOpeningSpecM(part) {
   const openAxisX = useLocalX ? cosR : -sinR;
   const openAxisZ = useLocalX ? sinR : cosR;
   const openHalfM = Math.max(0.42, spanM * 0.5 - 0.05);
-  const hM = Math.max(1.8, (Number(part.h) || (isHighSpeed ? 3400 : 2150)) * 0.001);
+  const hM = Math.max(1.8, (Number(part.h) || phHmm || defH) * 0.001);
   return {
     cx: (Number(part.x) || 0) * 0.001,
     cz: (Number(part.y) || 0) * 0.001,
@@ -4449,15 +4470,23 @@ export function computeWallSegmentCutoutsMm(segA, segB, wallThkMm, wallHMm, part
     if (!p || p.id === '__ghost__') continue;
     if ((p.levelId || 'lv-1') !== targetLv) continue;
 
-    const isWindow = p.shape === 'window';
     const aid = String(p.assetId || '');
+    const wallOpening = p.traits?.wall_opening || p.contract?.traits?.wall_opening;
+    const isWindow =
+      p.shape === 'window' ||
+      aid === 'FAC_WINDOW_ALU_DARK_01' ||
+      wallOpening === 'window';
     const isWallDoor =
       !isWindow &&
       (p.shape === 'door' ||
         p.shape === 'roller_door' ||
         aid === 'FAC_HIGHSPEED_DOOR_01' ||
         aid === 'FAC_HIGH_SPEED_DOOR_01' ||
-        aid === 'FAC_CLEANROOM_DOOR_01') &&
+        aid === 'FAC_CLEANROOM_DOOR_01' ||
+        aid === 'FAC_DOOR_STEEL_DBL_01' ||
+        aid === 'FAC_DOOR_GLASS_FROST_DBL_01' ||
+        aid === 'FAC_DOOR_WOOD_SIDELITE_01' ||
+        wallOpening === 'door') &&
       (Number(p.z) || 0) < 500;
     if (!isWindow && !isWallDoor) continue;
 

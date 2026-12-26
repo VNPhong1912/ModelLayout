@@ -1,0 +1,27 @@
+{
+  "asset_id": "FAC_DOOR_STEEL_DBL_01",
+  "group_id": 10,
+  "name": "Cửa thép công nghiệp 2 cánh có ô kính",
+  "display_name": "Cửa thép công nghiệp 2 cánh có ô kính",
+  "mesh_url": "./assets/glb/FAC_DOOR_STEEL_DBL_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.8,
+      2.263,
+      0.199
+    ],
+    "color": "#cbd5e1"
+  },
+  "clearance_m": {
+    "front": 0.9,
+    "back": 0.9,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "wall_opening": "door",
+    "editable_size": "lwh"
+  }
+}

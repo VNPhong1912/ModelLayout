@@ -1707,6 +1707,78 @@
       "display_name": "Băng tải PVC 1M (Kéo giãn + Phụ kiện)"
     },
     {
+      "asset_id": "CNV_CHAIN_TRACK_01",
+      "group_id": 5,
+      "name": "Máng băng tải xích kẹp biên viền vàng",
+      "display_name": "Máng băng tải xích kẹp biên viền vàng",
+      "mesh_url": "./assets/glb/CNV_CHAIN_TRACK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.002,
+          0.13,
+          0.424
+        ],
+        "color": "#ca8a04"
+      },
+      "clearance_m": {
+        "front": 0.15,
+        "back": 0.15,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "editable_size": "lw",
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.0,
+              0.125,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.0,
+              0.125,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.0,
+              0.125,
+              0.0
+            ],
+            [
+              1.0,
+              0.125,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.32,
+          "pitch_cm": 30
+        }
+      }
+    },
+    {
       "asset_id": "CNV_CURVE_180_01",
       "group_id": 5,
       "display_name": "Băng tải cong chữ U 180°",
@@ -2675,6 +2747,98 @@
       "mesh_url": "./assets/glb/MCH_ATE_RACK_STATION_01.glb"
     },
     {
+      "asset_id": "MCH_AUTO_TEST_CELL_01",
+      "group_id": 6,
+      "name": "Máy Test tự động 2 khoang kính xanh (Inline FCT)",
+      "display_name": "Máy Test tự động 2 khoang kính xanh (Inline FCT)",
+      "mesh_url": "./assets/glb/MCH_AUTO_TEST_CELL_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          2.164,
+          2.27,
+          1.203
+        ],
+        "color": "#0e7490"
+      },
+      "clearance_m": {
+        "front": 0.8,
+        "back": 0.45,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -1.08,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              1.08,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -1.08,
+              0.8,
+              0.0
+            ],
+            [
+              1.08,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 35
+        },
+        "processor": {
+          "cycle_time_s": 6.0,
+          "output_stage": "TESTED",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ],
+        "test_handling_s": 0.6,
+        "test_time_s": 5.4
+      }
+    },
+    {
       "asset_id": "MCH_BUFFER_NG_01",
       "group_id": 6,
       "name": "Bộ đệm & Phân loại NG (Buffer)",
@@ -3322,9 +3486,9 @@
       "placeholder": {
         "shape": "box",
         "dimensions_m": [
-          1.1,
-          1.7,
-          1.05
+          1.12,
+          1.56,
+          0.912
         ],
         "color": "#94a3b8"
       },
@@ -3341,7 +3505,7 @@
             "id": "in_1",
             "type": "inlet",
             "pos_m": [
-              -0.55,
+              -0.56,
               0.8,
               0.0
             ],
@@ -3355,7 +3519,7 @@
             "id": "out_1",
             "type": "outlet",
             "pos_m": [
-              0.55,
+              0.56,
               0.8,
               0.0
             ],
@@ -3369,12 +3533,12 @@
         "conveyor_path": {
           "waypoints_m": [
             [
-              -0.55,
+              -0.56,
               0.8,
               0.0
             ],
             [
-              0.55,
+              0.56,
               0.8,
               0.0
             ]
@@ -3836,6 +4000,96 @@
       "mesh_url": "./assets/glb/MCH_MANUAL_JIG_BENCH_01.glb"
     },
     {
+      "asset_id": "MCH_ODD_FORM_INSERTER_01",
+      "group_id": 6,
+      "name": "Máy cắm liệu tự động (có xe cấp liệu rời)",
+      "display_name": "Máy cắm liệu tự động (có xe cấp liệu rời)",
+      "mesh_url": "./assets/glb/MCH_ODD_FORM_INSERTER_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.2,
+          1.939,
+          2.015
+        ],
+        "color": "#e2e8f0"
+      },
+      "clearance_m": {
+        "front": 0.75,
+        "back": 0.4,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.6,
+              0.8,
+              -0.47
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.6,
+              0.8,
+              -0.47
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.6,
+              0.8,
+              -0.47
+            ],
+            [
+              0.6,
+              0.8,
+              -0.47
+            ]
+          ],
+          "speed_m_s": 0.42,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 4.5,
+          "output_stage": "INSERTED",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              -0.47
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
       "asset_id": "MCH_PALLETIZER_01",
       "group_id": 6,
       "display_name": "Robot 6 trục xếp Pallet (Palletizer)",
@@ -4002,6 +4256,97 @@
           }
         ],
         "supports_smt_feeder_acc": true
+      }
+    },
+    {
+      "asset_id": "MCH_PREFLUX_AOI_01",
+      "group_id": 6,
+      "name": "Máy AOI Pre-Flux xuyên gầm băng tải",
+      "display_name": "Máy AOI Pre-Flux xuyên gầm băng tải",
+      "mesh_url": "./assets/glb/MCH_PREFLUX_AOI_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.143,
+          1.682,
+          1.157
+        ],
+        "color": "#3b82f6"
+      },
+      "clearance_m": {
+        "front": 0.65,
+        "back": 0.35,
+        "left": 0.2,
+        "right": 0.2
+      },
+      "movable_nodes": [],
+      "traits": {
+        "straddle_conveyor": true,
+        "snap_ports": [
+          {
+            "id": "in_1",
+            "type": "inlet",
+            "pos_m": [
+              -0.57,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              -1,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "out_1",
+            "type": "outlet",
+            "pos_m": [
+              0.57,
+              0.8,
+              0.0
+            ],
+            "dir": [
+              1,
+              0,
+              0
+            ]
+          }
+        ],
+        "conveyor_path": {
+          "waypoints_m": [
+            [
+              -0.57,
+              0.8,
+              0.0
+            ],
+            [
+              0.57,
+              0.8,
+              0.0
+            ]
+          ],
+          "speed_m_s": 0.45,
+          "pitch_cm": 30
+        },
+        "processor": {
+          "cycle_time_s": 3.0,
+          "output_stage": "AOI_OK",
+          "requires_operator": false
+        },
+        "slots": [
+          {
+            "id": "work_slot_1",
+            "pos_m": [
+              0.0,
+              0.8,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 1,
+            "trigger_level": 0
+          }
+        ]
       }
     },
     {
@@ -5321,6 +5666,50 @@
       "name": "Trạm điều hành Line Leader (PC MES)"
     },
     {
+      "asset_id": "STN_LOW_ESD_STAND_01",
+      "group_id": 6,
+      "name": "Đôn thấp Inox mặt gỗ phủ ESD",
+      "display_name": "Đôn thấp Inox mặt gỗ phủ ESD",
+      "mesh_url": "./assets/glb/STN_LOW_ESD_STAND_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.681,
+          0.25,
+          0.521
+        ],
+        "color": "#15803d"
+      },
+      "clearance_m": {
+        "front": 0.25,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "editable_size": "lw",
+        "stackable": {
+          "max_stack": 2,
+          "top_offset_m": 0.25
+        },
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              0.0,
+              0.25,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ]
+      }
+    },
+    {
       "asset_id": "STN_PACKING_BENCH_01",
       "group_id": 6,
       "display_name": "Bàn đóng gói cuối chuyền (Full phụ kiện)",
@@ -5414,6 +5803,58 @@
         "editable_size": "lw"
       },
       "name": "Bàn QC Kính hiển vi & Đèn lúp"
+    },
+    {
+      "asset_id": "STN_SMALL_ESD_TABLE_01",
+      "group_id": 6,
+      "name": "Bàn Inox nhỏ 2 tầng mặt ESD",
+      "display_name": "Bàn Inox nhỏ 2 tầng mặt ESD",
+      "mesh_url": "./assets/glb/STN_SMALL_ESD_TABLE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          0.784,
+          0.76,
+          0.564
+        ],
+        "color": "#0f7b53"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.15,
+        "left": 0.15,
+        "right": 0.15
+      },
+      "movable_nodes": [],
+      "traits": {
+        "editable_size": "lw",
+        "slots": [
+          {
+            "id": "top_slot",
+            "pos_m": [
+              0.0,
+              0.76,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          },
+          {
+            "id": "low_slot",
+            "pos_m": [
+              0.0,
+              0.19,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 2,
+            "trigger_level": 0
+          }
+        ]
+      }
     },
     {
       "asset_id": "STN_SOLDER_FUME_HOOD_01",
@@ -6119,6 +6560,46 @@
       "name": "Kệ kho Selective 3 tầng (Heavy Pallet Rack)"
     },
     {
+      "asset_id": "STR_PCB_RACK_CART_01",
+      "group_id": 8,
+      "name": "Xe đẩy rack bản mạch PCB ESD",
+      "display_name": "Xe đẩy rack bản mạch PCB ESD",
+      "mesh_url": "./assets/glb/STR_PCB_RACK_CART_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.223,
+          1.274,
+          0.62
+        ],
+        "color": "#1e293b"
+      },
+      "clearance_m": {
+        "front": 0.45,
+        "back": 0.3,
+        "left": 0.25,
+        "right": 0.25
+      },
+      "movable_nodes": [],
+      "traits": {
+        "grabbable": true,
+        "slots": [
+          {
+            "id": "pcb_rack_slot_1",
+            "pos_m": [
+              0.0,
+              0.72,
+              0.0
+            ],
+            "accepts_asset_ids": [],
+            "accepts_stages": [],
+            "capacity": 30,
+            "trigger_level": 4
+          }
+        ]
+      }
+    },
+    {
       "asset_id": "STR_SHELF_MEDIUM_01",
       "group_id": 8,
       "display_name": "Kệ trung tải 4 tầng đựng linh kiện",
@@ -6631,6 +7112,88 @@
       "name": "Cửa Dock xuất nhập hàng + Đệm chắn xe"
     },
     {
+      "asset_id": "FAC_DOOR_GLASS_FROST_DBL_01",
+      "group_id": 10,
+      "name": "Cửa kính mờ khung Inox 2 cánh",
+      "display_name": "Cửa kính mờ khung Inox 2 cánh",
+      "mesh_url": "./assets/glb/FAC_DOOR_GLASS_FROST_DBL_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.72,
+          2.264,
+          0.168
+        ],
+        "color": "#94a3b8"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.9,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "wall_opening": "door",
+        "editable_size": "lwh"
+      }
+    },
+    {
+      "asset_id": "FAC_DOOR_STEEL_DBL_01",
+      "group_id": 10,
+      "name": "Cửa thép công nghiệp 2 cánh có ô kính",
+      "display_name": "Cửa thép công nghiệp 2 cánh có ô kính",
+      "mesh_url": "./assets/glb/FAC_DOOR_STEEL_DBL_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          2.263,
+          0.199
+        ],
+        "color": "#cbd5e1"
+      },
+      "clearance_m": {
+        "front": 0.9,
+        "back": 0.9,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "wall_opening": "door",
+        "editable_size": "lwh"
+      }
+    },
+    {
+      "asset_id": "FAC_DOOR_WOOD_SIDELITE_01",
+      "group_id": 10,
+      "name": "Cửa gỗ văn phòng kèm ô kính bên",
+      "display_name": "Cửa gỗ văn phòng kèm ô kính bên",
+      "mesh_url": "./assets/glb/FAC_DOOR_WOOD_SIDELITE_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.26,
+          2.2,
+          0.196
+        ],
+        "color": "#b47842"
+      },
+      "clearance_m": {
+        "front": 0.85,
+        "back": 0.85,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "wall_opening": "door",
+        "office": true,
+        "editable_size": "lwh"
+      }
+    },
+    {
       "asset_id": "FAC_ESD_TURNSTILE_01",
       "group_id": 10,
       "display_name": "Cổng kiểm tra tĩnh điện ESD (Turnstile)",
@@ -6971,6 +7534,34 @@
         "grabbable": true
       },
       "mesh_url": "./assets/glb/FAC_OFFICE_PC_01.glb"
+    },
+    {
+      "asset_id": "FAC_WINDOW_ALU_DARK_01",
+      "group_id": 10,
+      "name": "Cửa sổ khung nhôm kính tối màu",
+      "display_name": "Cửa sổ khung nhôm kính tối màu",
+      "mesh_url": "./assets/glb/FAC_WINDOW_ALU_DARK_01.glb",
+      "placeholder": {
+        "shape": "box",
+        "dimensions_m": [
+          1.8,
+          1.0,
+          0.14
+        ],
+        "color": "#334155"
+      },
+      "clearance_m": {
+        "front": 0.1,
+        "back": 0.1,
+        "left": 0.05,
+        "right": 0.05
+      },
+      "movable_nodes": [],
+      "traits": {
+        "wall_opening": "window",
+        "default_elevation_m": 1.0,
+        "editable_size": "lwh"
+      }
     }
   ]
 }

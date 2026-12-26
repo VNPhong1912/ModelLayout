@@ -1,0 +1,28 @@
+{
+  "asset_id": "FAC_DOOR_WOOD_SIDELITE_01",
+  "group_id": 10,
+  "name": "Cửa gỗ văn phòng kèm ô kính bên",
+  "display_name": "Cửa gỗ văn phòng kèm ô kính bên",
+  "mesh_url": "./assets/glb/FAC_DOOR_WOOD_SIDELITE_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      1.26,
+      2.2,
+      0.196
+    ],
+    "color": "#b47842"
+  },
+  "clearance_m": {
+    "front": 0.85,
+    "back": 0.85,
+    "left": 0.05,
+    "right": 0.05
+  },
+  "movable_nodes": [],
+  "traits": {
+    "wall_opening": "door",
+    "office": true,
+    "editable_size": "lwh"
+  }
+}

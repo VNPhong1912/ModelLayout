@@ -355,13 +355,15 @@ export class StudioThumbRenderer {
       return this._buildBatchOperatorsPreview(THREE, modelCache, onGlbReady);
     }
 
-    // 1b. Cầu thang (S1–S6), Lan can (R1–R6), Vách ngăn (P1–P6), Cột thép H, Cửa & Cửa sổ — render 3D thật chuẩn PBR
+    // 1b. Cầu thang (S1–S6), Lan can (R1–R6), Vách ngăn (P1–P6), Cột thép H, Cửa & Cửa sổ thủ tục — render 3D thật chuẩn PBR
+    // Lưu ý: bỏ qua cửa/cửa sổ có file .glb thật (VD: FAC_DOOR_STEEL_DBL_01, FAC_WINDOW_ALU_DARK_01) để bước 3 chụp đúng mô hình GLB!
+    const hasCustomGlb = Boolean(tpl.meshUrl || tpl.contract?.mesh_url || tpl.glbUrl);
     if (
       isStairPart(tpl) ||
       isRailingPart(tpl) ||
       isPartitionPart(tpl) ||
       isTrashChutePart(tpl) ||
-      ['column', 'door', 'roller_door', 'window'].includes(tpl.shape)
+      (!hasCustomGlb && ['column', 'door', 'roller_door', 'window'].includes(tpl.shape))
     ) {
       try {
         const sample = { ...tpl, id: '__thumb__' };

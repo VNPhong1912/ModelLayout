@@ -37,6 +37,8 @@ import {
   isMultiPurposeOpPart,
   isChairPart,
   isVehicleCapablePart,
+  getBodyStyleOptionsForPart,
+  supportsAutoRiserPillars,
   buildLineZonesIndex,
   getRoutingForLine
 } from '../core/assetContract.js';
@@ -2376,6 +2378,73 @@ export class FactoryScene3D {
     g.add(sh);
   }
 
+  _resolveBodyStyleGlb(part) {
+    const style = String(part?.bodyStyle || '').trim();
+    if (!style || style === 'default') return null;
+    if (style === 'enclosure_closed') {
+      return { key: 'OPT_JIG_XFER_CLOSED_01', url: './assets/glb/variants/OPT_JIG_XFER_CLOSED_01.glb', mode: 'fill', heightMult: 1.184 / 0.8 };
+    }
+    if (style === 'enclosure_open_hmi') {
+      return { key: 'OPT_JIG_XFER_OPEN_HMI_01', url: './assets/glb/variants/OPT_JIG_XFER_OPEN_HMI_01.glb', mode: 'fill', heightMult: 1.382 / 0.8 };
+    }
+    if (style === 'chain_track') {
+      return { key: 'CNV_CHAIN_TRACK_01', url: './assets/glb/CNV_CHAIN_TRACK_01.glb', mode: 'top_track', heightMult: 1.0 };
+    }
+    if (style === 'test_bench_light') {
+      return { key: 'OPT_TEST_BENCH_LIGHT_01', url: './assets/glb/variants/OPT_TEST_BENCH_LIGHT_01.glb', mode: 'fill', heightMult: 1.0, fixedHeightM: 0.80 };
+    }
+    if (style === 'test_bench_dark') {
+      return { key: 'OPT_TEST_BENCH_DARK_01', url: './assets/glb/variants/OPT_TEST_BENCH_DARK_01.glb', mode: 'fill', heightMult: 1.0, fixedHeightM: 0.80 };
+    }
+    return null;
+  }
+
+  _attachAutoRiserPillars(THREE, g, L, W, part, state) {
+    if (!part || part.id === '__ghost__' || state === 'ghost') return;
+    const zMm = Number(part.z) || 0;
+    if (zMm < 20 || part.autoRiserPillars === false || !supportsAutoRiserPillars(part)) return;
+    const zM = zMm * MM_TO_M;
+    const insetX = Math.min(L * 0.22, Math.max(0.11, L * 0.10));
+    const insetZ = Math.min(W * 0.22, Math.max(0.11, W * 0.10));
+    const px = Math.max(0.08, L * 0.5 - insetX);
+    const pz = Math.max(0.08, W * 0.5 - insetZ);
+    const footSpan = Math.max(0.14, Math.min(0.28, Math.min(L, W) * 0.22));
+    const coords = [
+      [-px, -pz],
+      [px, -pz],
+      [-px, pz],
+      [px, pz]
+    ];
+    if (L >= 2.2) {
+      coords.push([0, -pz], [0, pz]);
+    }
+    for (let i = 0; i < coords.length; i++) {
+      const [cx, cz] = coords[i];
+      const pRes = this.modelCache.instantiateFromUrl(
+        THREE,
+        'OPT_MACHINE_RISER_PILLAR_01',
+        './assets/glb/variants/OPT_MACHINE_RISER_PILLAR_01.glb',
+        { x: footSpan, y: zM, z: footSpan },
+        part.id,
+        false,
+        null,
+        () => this._scheduleGlbReadyRebuild(),
+        []
+      );
+      if (pRes && pRes.object) {
+        pRes.object.position.set(cx, -zM, cz);
+        pRes.object.userData.isAutoRiserPillar = true;
+        pRes.object.traverse(o => {
+          if (o.isMesh) {
+            o.userData.partId = part.id;
+            o.userData.isAutoRiserPillar = true;
+          }
+        });
+        g.add(pRes.object);
+      }
+    }
+  }
+
   _getPickProxyMat(THREE) {
     if (this._pickProxyMat) return this._pickProxyMat;
     const mat = new THREE.MeshBasicMaterial({ visible: false });
@@ -2394,8 +2463,10 @@ export class FactoryScene3D {
     let py = sy * 0.5;
     const isBench = aid.startsWith('STN_') || part.shape === 'workstation';
     const isOfficeDesk = aid.startsWith('FAC_OFFICE_') && Boolean(part.traits?.workbench || part.canSupportTop);
+    const isEnclosedConv = part.bodyStyle === 'enclosure_closed' || part.bodyStyle === 'enclosure_open_hmi';
     const isElevatedMainConv = (aid.startsWith('CNV_') || part.shape === 'conveyor' || part.moduleId === 'belt_conveyor_1m')
       && H >= 0.55
+      && !isEnclosedConv
       && aid !== 'CNV_JIG_RETURN_01'
       && !part.traits?.is_return_conveyor;
     if (isOfficeDesk && H > 0.80) {
@@ -7311,8 +7382,78 @@ export class FactoryScene3D {
 
     // Nếu là Khối dụng cụ rời chi tiết cao (Parametric Module hoặc Băng tải co giãn đoạn giữa)
     // Kiểm tra trước meshUrl/libDef.model để các mẫu đã ghép phụ kiện hoặc CNV_BELT_1M_01 vẫn co giãn L/W được!
+    const styleGlbSpec = part.id !== '__ghost__' ? this._resolveBodyStyleGlb(part) : null;
     const paramMod = getParametricModuleForPart(part) ||
       ((part.shape === 'conveyor' || part.assetId === 'CNV_JIG_RETURN_01') ? BELT_CONVEYOR_1M_MODULE : null);
+    if (paramMod && styleGlbSpec) {
+      const targetH = styleGlbSpec.mode === 'top_track'
+        ? Math.min(H, 0.14)
+        : Math.max(0.25, H * (styleGlbSpec.heightMult || 1.0));
+      const styleRes = this.modelCache.instantiateFromUrl(
+        THREE,
+        styleGlbSpec.key,
+        styleGlbSpec.url,
+        { x: L, y: targetH, z: W },
+        part.id,
+        isSel,
+        targetPickables,
+        () => this._scheduleGlbReadyRebuild(),
+        []
+      );
+      if (styleRes) {
+        if (styleGlbSpec.mode === 'top_track') {
+          styleRes.object.position.y = Math.max(0, H - targetH);
+        }
+        g.add(styleRes.object);
+        const effH = Math.max(0.25, H, targetH);
+        if (canPick && !isHollowPickPart) {
+          this._attachPartPickProxy(THREE, g, L, effH, W, part);
+        }
+        if (isStraightConveyorPart(part)) {
+          const accGrp = buildConveyorAccessoriesStandalone(THREE, part);
+          mergeConveyorStaticMeshes(THREE, accGrp);
+          accGrp.traverse(obj => {
+            if (obj.name === 'end_sensor_led') {
+              if (obj.material) {
+                obj.material = obj.material.clone();
+                obj.material.userData = { ...(obj.material.userData || {}), _sharedCached: false };
+              }
+              styleRes.movableNodes.end_sensor_led = obj;
+            }
+            if (obj.name === 'end_sensor_beam') styleRes.movableNodes.end_sensor_beam = obj;
+            if (obj.name && obj.name.startsWith('rail_dev_led_')) {
+              styleRes.movableNodes[obj.name] = obj;
+            }
+            if (obj.isMesh) {
+              const isAuxShadow = obj.material?.depthWrite === false || obj.name === 'end_sensor_beam' || obj.name?.startsWith('rail_dev_beam_') || obj.name?.startsWith('rail_dev_hit_');
+              obj.castShadow = !isAuxShadow;
+              obj.receiveShadow = !isAuxShadow;
+              obj.userData.partId = part.id;
+              if (canPick && obj.userData?.railDevice) {
+                this.railDevicePickables.push(obj);
+              }
+            }
+          });
+          g.add(accGrp);
+        }
+        this._attachContactShadow(THREE, g, L, W, part);
+        this._attachAutoRiserPillars(THREE, g, L, W, part, state);
+        this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, effH, styleRes.object, state);
+        this.partGroups.set(part.id, { group: g, movableNodes: styleRes.movableNodes || {}, part });
+        if (
+          isSel &&
+          state === 'full' &&
+          this.store.selectedIds.size === 1 &&
+          isStraightConveyorPart(part) &&
+          part.assetId !== 'CNV_BALL_TRANSFER_01' &&
+          part.assetId !== 'CNV_GATE_PASS_01' &&
+          part.assetId !== 'CNV_TRANSFER_T_01'
+        ) {
+          this._attachConveyorEndHandles(THREE, g, part, L, H);
+        }
+        return g;
+      }
+    }
     if (paramMod) {
       const built = paramMod.build3D(THREE, part);
       const movableNodes = {};
@@ -7367,6 +7508,7 @@ export class FactoryScene3D {
         this._attachPartPickProxy(THREE, g, L, effH, W, part);
       }
       this._attachContactShadow(THREE, g, L, W, part);
+      this._attachAutoRiserPillars(THREE, g, L, W, part, state);
       this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, effH, built, state);
       if (part.id !== '__ghost__') this.partGroups.set(part.id, { group: g, movableNodes, part });
       if (isSel && part.id !== '__ghost__') {
@@ -7500,11 +7642,20 @@ export class FactoryScene3D {
           return g;
         }
       }
+      const effCacheKey = styleGlbSpec ? styleGlbSpec.key : (part.assetId || cleanUrl);
+      const effMeshUrl = styleGlbSpec ? styleGlbSpec.url : cleanUrl;
+      const effTargetH = styleGlbSpec
+        ? (styleGlbSpec.mode === 'top_track'
+            ? Math.min(H, 0.14)
+            : (styleGlbSpec.fixedHeightM > 0
+                ? styleGlbSpec.fixedHeightM
+                : Math.max(0.25, H * (styleGlbSpec.heightMult || 1.0))))
+        : H;
       const realRes = this.modelCache.instantiateFromUrl(
         THREE,
-        part.assetId || cleanUrl,
-        cleanUrl,
-        { x: L, y: H, z: W },
+        effCacheKey,
+        effMeshUrl,
+        { x: L, y: effTargetH, z: W },
         part.id,
         isSel,
         targetPickables,
@@ -7512,9 +7663,12 @@ export class FactoryScene3D {
         part.movableNodes || []
       );
       if (realRes) {
+        if (styleGlbSpec && styleGlbSpec.mode === 'top_track') {
+          realRes.object.position.y = Math.max(0, H - effTargetH);
+        }
         g.add(realRes.object);
         if (canPick && !isHollowPickPart) {
-          this._attachPartPickProxy(THREE, g, L, H, W, part);
+          this._attachPartPickProxy(THREE, g, L, Math.max(H, effTargetH), W, part);
         }
         // Gắn trọn bộ phụ kiện băng tải thẳng (Thái bản, Rãnh 10cm, Thanh treo SOP/Đèn/Vít/Hộp ESD, Cảm biến, Nút START trượt) cho băng tải thẳng dạng GLB (VD: Con lăn CNV_ROLLER_2M_01)!
         if (isStraightConveyorPart(part)) {
@@ -7603,7 +7757,8 @@ export class FactoryScene3D {
           g.add(this._buildWaypointPinRadiusZone3D(THREE, part, isSel));
         }
         this._attachContactShadow(THREE, g, L, W, part);
-        this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, H, realRes.object, state);
+        this._attachAutoRiserPillars(THREE, g, L, W, part, state);
+        this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, Math.max(H, effTargetH), realRes.object, state);
         this.partGroups.set(part.id, { group: g, movableNodes: realRes.movableNodes, part });
         return g;
       }
@@ -7628,6 +7783,7 @@ export class FactoryScene3D {
       );
       if (realInst) {
         g.add(realInst);
+        this._attachAutoRiserPillars(THREE, g, L, W, part, state);
         this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, H, realInst, state);
         this.partGroups.set(part.id, { group: g, movableNodes: {}, part });
         return g;
@@ -7777,6 +7933,7 @@ export class FactoryScene3D {
 
     if (part.id !== '__ghost__') {
       this._attachContactShadow(THREE, g, L, W, part);
+      this._attachAutoRiserPillars(THREE, g, L, W, part, state);
       this._attachPartBadgesOrRoofPlaque(THREE, g, part, L, W, H, g, state);
       this.partGroups.set(part.id, { group: g, movableNodes: {}, part });
     }

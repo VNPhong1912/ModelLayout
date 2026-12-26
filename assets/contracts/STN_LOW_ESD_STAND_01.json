@@ -1,0 +1,44 @@
+{
+  "asset_id": "STN_LOW_ESD_STAND_01",
+  "group_id": 6,
+  "name": "Đôn thấp Inox mặt gỗ phủ ESD",
+  "display_name": "Đôn thấp Inox mặt gỗ phủ ESD",
+  "mesh_url": "./assets/glb/STN_LOW_ESD_STAND_01.glb",
+  "placeholder": {
+    "shape": "box",
+    "dimensions_m": [
+      0.681,
+      0.25,
+      0.521
+    ],
+    "color": "#15803d"
+  },
+  "clearance_m": {
+    "front": 0.25,
+    "back": 0.15,
+    "left": 0.15,
+    "right": 0.15
+  },
+  "movable_nodes": [],
+  "traits": {
+    "editable_size": "lw",
+    "stackable": {
+      "max_stack": 2,
+      "top_offset_m": 0.25
+    },
+    "slots": [
+      {
+        "id": "top_slot",
+        "pos_m": [
+          0.0,
+          0.25,
+          0.0
+        ],
+        "accepts_asset_ids": [],
+        "accepts_stages": [],
+        "capacity": 2,
+        "trigger_level": 0
+      }
+    ]
+  }
+}
